@@ -14,6 +14,12 @@ prints it.
   the functions near the change and take the rest from the build cache. The binary is the
   same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
   ([#645](https://github.com/pacolang/paco/issues/645)).
+- Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
+  `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
+  `selfhost/` takes a third less time
+  ([#538](https://github.com/pacolang/paco/issues/538)).
+- A `StringBuf` grows, and memory is freed, with less work
+  ([#539](https://github.com/pacolang/paco/issues/539)).
 
 ### Fixed
 

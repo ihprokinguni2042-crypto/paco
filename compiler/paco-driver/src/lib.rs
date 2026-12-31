@@ -470,7 +470,8 @@ const REGISTRY: &str = include_str!("../../../docs/diagnostics/registry.toml");
 /// `paco explain` against a registry's text: the code's message, what it
 /// means, its cause, its fix and the rules it enforces.
 pub fn explain_in(registry: &str, code: &str) -> Result<String, String> {
-    let code = code.strip_prefix("PACO-").unwrap_or(code);
+    let code = code.to_ascii_uppercase();
+    let code = code.strip_prefix("PACO-").unwrap_or(&code);
     let table: toml::Table =
         registry.parse().map_err(|error| format!("the diagnostics registry is malformed: {error}"))?;
     let Some(entry) = table.get(code).and_then(toml::Value::as_table) else {

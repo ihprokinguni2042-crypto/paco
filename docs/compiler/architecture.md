@@ -1007,8 +1007,9 @@ struct Diagnostic {
 }
 ```
 
-`paco explain <code>` prints a code's registry entry (embedded at build time),
-and `paco shapes <file>` prints the type of every `let` with dimensions and where
+`paco explain <code>` prints a code's registry entry (embedded at build time).
+Codes are case-insensitive; the `PACO-` prefix is optional. `paco shapes <file>`
+prints the type of every `let` with dimensions and where
 each name in it was bound. Every command but `paco run` has a form for tools
 (§17.3).
 
