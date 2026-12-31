@@ -11798,7 +11798,7 @@ fn is_assignable_field_base(expr: &Expr, program: &Program, context: &FunctionCo
 fn place_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Ident(name, _) => Some(name),
-        Expr::Field { base, .. } => place_name(base),
+        Expr::Field { base, .. } | Expr::Index { base, .. } => place_name(base),
         _ => None,
     }
 }
