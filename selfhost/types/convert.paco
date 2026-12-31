@@ -1,0 +1,487 @@
+module types;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/span;
+use stdlib::string;
+
+/// The type parameters where a type is written.
+#[derive(Clone)]
+pub struct Scope {
+    /// What each name stands for, `Self` and `Self::Item` included.
+    names: Map<string, Type>,
+    /// The `dim` parameters: values known only at run time.
+    rigid: Set<string>,
+
+    pub fn new() -> Scope {
+        Scope { names: Map::new(), rigid: Set::new() }
+    }
+
+    pub fn bind(&mut self, name: string, ty: Type) {
+        self.names.insert(name, ty);
+    }
+
+    /// Declares `params`, each standing for itself.
+    pub fn declare(&mut self, params: &Vec<ast::GenericParam>) {
+        for name in ast::generic_names(params) {
+            self.names.insert(name.clone(), Type::Generic(name));
+        }
+    }
+
+    pub fn declare_dims(&mut self, params: &Vec<ast::GenericParam>) {
+        for param in params {
+            if param.is_dim() {
+                self.rigid.insert(param.name.clone());
+            }
+        }
+    }
+
+    /// Whether `ty` is a dimension known only at run time.
+    fn is_symbolic(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Generic(name) => self.is_symbolic_name(name),
+            Type::Dim(Dim::Const(expr)) => expr.any_name(|name| self.is_symbolic_name(name)),
+            _ => false,
+        }
+    }
+
+    fn is_symbolic_name(&self, name: &string) -> bool {
+        self.rigid.contains(name) || is_existential(name)
+    }
+}
+
+pub methods Program {
+    pub fn ty_from_ast(&self, ty: &ast::Ty, scope: &Scope, reporter: &mut diag::Reporter) -> Type {
+        match ty {
+            ast::Ty::Path(path, span) => self.path_ty_from_ast(path, *span, scope, reporter),
+            ast::Ty::Borrow { mutable, ty: inner, .. } => {
+                let referent = match &**inner {
+                    ast::Ty::Dyn { trait_path, args, span } => self.dyn_trait(trait_path, args, *span, reporter),
+                    inner => self.ty_from_ast(inner, scope, reporter),
+                };
+                Type::Borrow { mutable: *mutable, ty: Box::new(referent) }
+            }
+            ast::Ty::Dyn { trait_path, span, .. } => {
+                reporter.push(unsized_dyn(&trait_path.join(&"::"), *span));
+                Type::Error
+            }
+            ast::Ty::Slice(elem, _) => Type::Slice(Box::new(self.ty_from_ast(elem, scope, reporter))),
+            ast::Ty::Array(args, _) => {
+                let elem = self.ty_from_ast(&args[0], scope, reporter);
+                Type::array(elem, self.array_len(&args[1], scope, reporter))
+            }
+            ast::Ty::Tuple(items, _) if items.is_empty() => Type::Unit,
+            ast::Ty::Tuple(items, _) => Type::Tuple(self.tys_from_ast(items, scope, reporter)),
+            ast::Ty::RawPointer { mutable, ty: inner, .. } => {
+                Type::RawPointer { mutable: *mutable, ty: Box::new(self.ty_from_ast(inner, scope, reporter)) }
+            }
+            // shortcut: #551, a C signature may name only types that C can
+            // take, which the port of `c_values.rs` checks.
+            ast::Ty::Fn { params, return_ty, extern_abi, is_unsafe, is_move, .. } => {
+                let params = self.tys_from_ast(params, scope, reporter);
+                let return_ty = match return_ty {
+                    Some(ty) => self.ty_from_ast(ty, scope, reporter),
+                    None => Type::Unit,
+                };
+                Type::Fn {
+                    params,
+                    return_ty: Box::new(return_ty),
+                    abi: extern_abi.clone(),
+                    is_unsafe: *is_unsafe,
+                    is_move: *is_move
+                }
+            }
+            ast::Ty::Generic { path, args, span } => self.generic_ty_from_ast(path, args, *span, scope, reporter),
+            _ => {
+                reporter.push(diag::Diagnostic::error("PACO-E0306", ty.span(), "type is not supported yet"));
+                Type::Error
+            }
+        }
+    }
+
+    fn tys_from_ast(&self, types: &Vec<ast::Ty>, scope: &Scope, reporter: &mut diag::Reporter) -> Vec<Type> {
+        let mut resolved: Vec<Type> = Vec::new();
+        for ty in types {
+            resolved.push(self.ty_from_ast(ty, scope, reporter));
+        }
+        resolved
+    }
+
+    /// The trait `dyn path<args>` names, checked to fit a vtable.
+    fn dyn_trait(
+        &self,
+        path: &Vec<string>,
+        args: &Vec<ast::Ty>,
+        span: span::Span,
+        reporter: &mut diag::Reporter,
+    ) -> Type {
+        let name = match self.trait_key(path) {
+            Some(name) => name,
+            None => {
+                let message = "`" + path.join(&"::") + "` is not a trait";
+                reporter.push(diag::Diagnostic::error("PACO-E0349", span, message));
+                return Type::Error;
+            }
+        };
+        let info = match self.traits.get(&name) {
+            Some(info) => info,
+            None => return Type::Error,
+        };
+        let reason = if info.generics.is_empty() {
+            info.vtable_unsafe.clone()
+        } else {
+            Some("it has type parameters")
+        };
+        if let Some(reason) = reason {
+            let message = "trait `" + name + "` cannot be used as `dyn`: " + reason;
+            let note = "a call through `dyn` passes only the value's address, so each method needs a `&self` or "
+                + "`&mut self` receiver, no type parameters, and no `Self` outside the receiver";
+            reporter.push(diag::Diagnostic::error("PACO-E0362", span, message).with_note(note));
+            return Type::Error;
+        }
+        for arg in args {
+            if let ast::Ty::AssocBinding(assoc, _, _) = arg {
+                let message = "`dyn " + name + "` cannot fix the associated type `" + *assoc + "`";
+                let note = "values of different types share a `dyn` type, and nothing in it says what each one's "
+                    + "associated types are";
+                reporter.push(diag::Diagnostic::error("PACO-E0362", span, message).with_note(note));
+                return Type::Error;
+            }
+        }
+        if !args.is_empty() {
+            check_generic_arity(&name, 0, args.len(), span, reporter);
+            return Type::Error;
+        }
+        Type::Dyn(name)
+    }
+
+    /// A bare type path: a primitive, a generic in scope, an associated-type
+    /// projection, or a struct/enum written without its generic arguments.
+    fn path_ty_from_ast(
+        &self,
+        path: &Vec<string>,
+        span: span::Span,
+        scope: &Scope,
+        reporter: &mut diag::Reporter,
+    ) -> Type {
+        if path.len() == 1 {
+            if let Some(ty) = primitive(&path[0], span, reporter) {
+                return ty;
+            }
+        }
+        let name = path.join(&"::");
+        if path.len() <= 2 {
+            if let Some(ty) = scope.names.get(&name) {
+                return ty.clone();
+            }
+        }
+        // An associated-type projection (`Self::Output`, `T::Item`) on a
+        // generic/`Self` parameter already in scope: not resolved to a
+        // concrete binding here (that happens at instantiation), just a
+        // distinct, stable name.
+        if path.len() == 2 && scope.names.contains_key(&path[0]) {
+            return Type::Generic(name);
+        }
+        let key = self.resolve_type_key(path);
+        let (info, is_enum) = match self.type_info(&key) {
+            Some(found) => found,
+            None => return unsupported_type(path, span, reporter),
+        };
+        if !info.generics.is_empty() {
+            check_generic_arity(&key, info.generics.len(), 0, span, reporter);
+        }
+        let mut args: Vec<Type> = Vec::new();
+        for generic in &info.generics {
+            args.push(Type::Generic(generic.clone()));
+        }
+        nominal(key, args, is_enum)
+    }
+
+    /// What `key` declares, and whether it is an enum.
+    fn type_info(&self, key: &string) -> Option<(&TypeInfo, bool)> {
+        if let Some(info) = self.structs.get(key) {
+            return Some((info, false));
+        }
+        match self.enums.get(key) {
+            Some(info) => Some((info, true)),
+            None => None,
+        }
+    }
+
+    /// A struct/enum path applied to explicit generic arguments.
+    fn generic_ty_from_ast(
+        &self,
+        path: &Vec<string>,
+        args: &Vec<ast::Ty>,
+        span: span::Span,
+        scope: &Scope,
+        reporter: &mut diag::Reporter,
+    ) -> Type {
+        let key = self.resolve_type_key(path);
+        if args.len() == 1 && self.owns_dyn(&key) {
+            if let ast::Ty::Dyn { trait_path, args, span } = &args[0] {
+                let mut object: Vec<Type> = Vec::new();
+                match self.dyn_trait(trait_path, args, *span, reporter) {
+                    Type::Error => return Type::Error,
+                    ty => object.push(ty),
+                }
+                return Type::Struct(key, object);
+            }
+        }
+        let (info, is_enum) = match self.type_info(&key) {
+            Some(found) => found,
+            None => return unsupported_type(path, span, reporter),
+        };
+        let args = self.generic_args_from_ast(&key, &info.kinds, args, scope, span, reporter);
+        nominal(key, args, is_enum)
+    }
+
+    // shortcut: #551, what the arguments must satisfy, and what a cell may
+    // hold, comes with the port of `traits.rs` and `cells.rs`.
+    fn generic_args_from_ast(
+        &self,
+        key: &string,
+        kinds: &Vec<ParamKind>,
+        args: &Vec<ast::Ty>,
+        scope: &Scope,
+        span: span::Span,
+        reporter: &mut diag::Reporter,
+    ) -> Vec<Type> {
+        let mut fixed = kinds.len();
+        if let Some(ParamKind::Pack) = kinds.last() {
+            fixed -= 1;
+            if args.len() < fixed {
+                let message = "generic arity mismatch for `" + *key + "`: expected at least " + fixed.to_string()
+                    + ", found " + args.len().to_string();
+                reporter.push(diag::Diagnostic::error("PACO-E0316", span, message));
+            }
+        } else {
+            check_generic_arity(key, kinds.len(), args.len(), span, reporter);
+        }
+        let mut out: Vec<Type> = Vec::new();
+        for index in 0..(if args.len() < fixed { args.len() } else { fixed }) {
+            let arg = &args[index];
+            out.push(match kinds[index] {
+                ParamKind::Const => {
+                    let dimension = self.const_arg_from_ast(arg, scope, reporter);
+                    if scope.is_symbolic(&dimension) {
+                        let message = "a `const` parameter of `" + *key + "` cannot take the run-time dimension `"
+                            + dimension.name() + "`; declare the parameter `dim`";
+                        reporter.push(diag::Diagnostic::error("PACO-E0347", arg.span(), message));
+                    }
+                    dimension
+                }
+                ParamKind::Dim => self.const_arg_from_ast(arg, scope, reporter),
+                _ => self.type_arg_from_ast(arg, scope, reporter),
+            });
+        }
+        if fixed < kinds.len() {
+            out.push(self.pack_from_ast(args, fixed, scope, reporter));
+        }
+        out
+    }
+
+    /// The arguments from `fixed` on, which a const parameter pack takes.
+    fn pack_from_ast(&self, args: &Vec<ast::Ty>, fixed: i64, scope: &Scope, reporter: &mut diag::Reporter) -> Type {
+        let mut pack: Vec<Type> = Vec::new();
+        for index in fixed..args.len() {
+            match &args[index] {
+                ast::Ty::Expand(name, span) if index + 1 == args.len() => match scope.names.get(name) {
+                    Some(Type::Generic(param)) => pack.push(Type::Spread(param.clone())),
+                    Some(Type::Pack(items)) => pack.extend(items.clone()),
+                    _ => {
+                        let message = "`" + *name + "...` does not name a const parameter pack in scope";
+                        reporter.push(diag::Diagnostic::error("PACO-E0338", *span, message));
+                        pack.push(Type::Error);
+                    }
+                },
+                other => pack.push(self.const_arg_from_ast(other, scope, reporter)),
+            }
+        }
+        pack_type(pack)
+    }
+
+    fn type_arg_from_ast(&self, arg: &ast::Ty, scope: &Scope, reporter: &mut diag::Reporter) -> Type {
+        match arg {
+            ast::Ty::Const(_, _) | ast::Ty::DynDim(_) | ast::Ty::Expand(_, _) => {
+                let message = "expected a type argument, found a constant dimension";
+                reporter.push(diag::Diagnostic::error("PACO-E0338", arg.span(), message));
+                Type::Error
+            }
+            _ => self.ty_from_ast(arg, scope, reporter),
+        }
+    }
+
+    fn const_arg_from_ast(&self, arg: &ast::Ty, scope: &Scope, reporter: &mut diag::Reporter) -> Type {
+        let found = match arg {
+            ast::Ty::DynDim(_) => return Type::Dim(Dim::Dyn),
+            ast::Ty::Const(expr, _) => {
+                return match const_expr_from_ast(expr, scope, reporter) {
+                    Some(dim) => dim_type(dim),
+                    None => Type::Error,
+                };
+            }
+            ast::Ty::Path(path, _) if path.len() == 1 => match scope.names.get(&path[0]) {
+                Some(Type::Generic(name)) => return Type::Generic(name.clone()),
+                Some(Type::Dim(dim)) => return Type::Dim(dim.clone()),
+                Some(Type::Error) => return Type::Error,
+                _ => "expected a constant dimension or `Dyn`, found `" + path[0] + "`",
+            },
+            ast::Ty::Existential(name, _) => return Type::Generic("?" + *name),
+            ast::Ty::Expand(name, _) => {
+                "`" + *name + "...` may only appear last, in a const parameter pack position"
+            }
+            _ => "expected a constant dimension or `Dyn`, found a type",
+        };
+        reporter.push(diag::Diagnostic::error("PACO-E0338", arg.span(), found));
+        Type::Error
+    }
+
+    /// The length of an array type: a constant that is not negative, or an
+    /// expression over const generic parameters.
+    fn array_len(&self, len: &ast::Ty, scope: &Scope, reporter: &mut diag::Reporter) -> Type {
+        match len {
+            ast::Ty::DynDim(_) => return invalid_len(len, "`Dyn`", reporter),
+            ast::Ty::Path(path, _) if !scope.names.contains_key(&path[0]) => {
+                return invalid_len(len, "`" + path[0] + "`", reporter);
+            }
+            _ => {}
+        }
+        let resolved = self.const_arg_from_ast(len, scope, reporter);
+        if scope.is_symbolic(&resolved) {
+            return invalid_len(len, "`" + resolved.name() + "`, which is known only at run time", reporter);
+        }
+        if let Type::Dim(Dim::Const(expr)) = &resolved {
+            if let Some(value) = expr.as_lit() {
+                if value < 0 {
+                    let message = "an array's length cannot be negative, found `" + value.to_string() + "`";
+                    reporter.push(diag::Diagnostic::error("PACO-E0338", len.span(), message));
+                    return Type::Error;
+                }
+            }
+        }
+        resolved
+    }
+}
+
+/// The type that a word of the language names. Reports the ones another
+/// language has.
+fn primitive(name: &string, span: span::Span, reporter: &mut diag::Reporter) -> Option<Type> {
+    if let Some(width) = IntWidth::from_name(name) {
+        return Some(Type::Int(width));
+    }
+    if let Some(width) = FloatWidth::from_name(name) {
+        return Some(Type::Float(width));
+    }
+    let instead = match *name {
+        "char" => return Some(Type::Char),
+        "bool" => return Some(Type::Bool),
+        "string" => return Some(Type::String),
+        "type" => return Some(Type::TypeValue(Box::new(Type::Unknown))),
+        "Code" => return Some(Type::Code),
+        "int" => "i64",
+        "uint" => "u64",
+        "byte" => "u8",
+        _ => return None,
+    };
+    let message = "`" + *name + "` is not a Paco type; use `" + instead + "`";
+    reporter.push(diag::Diagnostic::error("PACO-E0328", span, message));
+    Some(Type::Error)
+}
+
+fn nominal(name: string, args: Vec<Type>, is_enum: bool) -> Type {
+    if is_enum { Type::Enum(name, args) } else { Type::Struct(name, args) }
+}
+
+/// The type `Self` names in the declaration of `name`: `Pair<T>`.
+pub fn nominal_self_type(name: &string, params: &Vec<ast::GenericParam>, is_enum: bool) -> Type {
+    let mut args: Vec<Type> = Vec::new();
+    for generic in ast::generic_names(params) {
+        args.push(Type::Generic(generic));
+    }
+    nominal(name.clone(), args, is_enum)
+}
+
+fn unsupported_type(path: &Vec<string>, span: span::Span, reporter: &mut diag::Reporter) -> Type {
+    let message = "type is not supported yet: " + path.join(&"::");
+    reporter.push(diag::Diagnostic::error("PACO-E0306", span, message));
+    Type::Error
+}
+
+fn unsized_dyn(name: &string, span: span::Span) -> diag::Diagnostic {
+    let message = "`dyn " + *name + "` is only usable behind `&`, `&mut`, `Box`, `Rc` or `Arc`";
+    let note = "its size depends on the value's concrete type, known only at run time";
+    diag::Diagnostic::error("PACO-E0361", span, message).with_note(note)
+}
+
+fn check_generic_arity(
+    name: &string,
+    expected: i64,
+    actual: i64,
+    span: span::Span,
+    reporter: &mut diag::Reporter,
+) {
+    if expected != actual {
+        let message = "generic arity mismatch for `" + *name + "`: expected " + expected.to_string() + ", found "
+            + actual.to_string();
+        reporter.push(diag::Diagnostic::error("PACO-E0316", span, message));
+    }
+}
+
+fn invalid_len(len: &ast::Ty, found: string, reporter: &mut diag::Reporter) -> Type {
+    let message = "an array's length must be a constant `i64` that is not negative, found " + found;
+    reporter.push(diag::Diagnostic::error("PACO-E0338", len.span(), message));
+    Type::Error
+}
+
+fn const_expr_from_ast(expr: &ast::Expr, scope: &Scope, reporter: &mut diag::Reporter) -> Option<Dim> {
+    match expr {
+        ast::Expr::Literal(ast::Literal::Int { negative, magnitude }, span) => {
+            check_i64_literal(*negative, *magnitude, *span, reporter);
+            let bits = *magnitude as i64;
+            return Some(Dim::Const(ConstExpr::lit(if *negative { 0.wrapping_sub(bits) } else { bits })));
+        }
+        ast::Expr::Ident(name, span) => {
+            return match scope.names.get(name) {
+                Some(Type::Generic(param)) => Some(Dim::Const(ConstExpr::param(param.clone()))),
+                Some(Type::Dim(dim)) => Some(dim.clone()),
+                _ => {
+                    let message = "`" + *name + "` is not a const generic parameter in scope";
+                    reporter.push(diag::Diagnostic::error("PACO-E0338", *span, message));
+                    None
+                }
+            };
+        }
+        ast::Expr::Unary { op: ast::UnaryOp::Neg, expr: inner, .. } => {
+            if let Dim::Const(inner) = const_expr_from_ast(inner, scope, reporter)? {
+                return Some(Dim::Const(ConstExpr::neg(&inner)));
+            }
+        }
+        ast::Expr::Binary { op, left, right, .. } => {
+            let left = const_expr_from_ast(left, scope, reporter)?;
+            let right = const_expr_from_ast(right, scope, reporter)?;
+            match (left, right) {
+                (Dim::Const(left), Dim::Const(right)) => {
+                    if let Some(op) = DimOp::of(*op) {
+                        return Some(Dim::Const(ConstExpr::binary(op, &left, &right)));
+                    }
+                }
+                _ => return Some(Dim::Dyn),
+            }
+        }
+        _ => {}
+    }
+    let message = "a const generic argument must be an integer expression over literals and const parameters";
+    reporter.push(diag::Diagnostic::error("PACO-E0338", expr.span(), message));
+    None
+}
+
+fn check_i64_literal(negative: bool, magnitude: u64, span: span::Span, reporter: &mut diag::Reporter) {
+    let limit: u64 = if negative { 9223372036854775808 } else { 9223372036854775807 };
+    if magnitude > limit {
+        let sign = if negative { "-" } else { "" };
+        let message = "integer literal `" + sign + magnitude.to_string()
+            + "` does not fit in `i64` (range -9223372036854775808..=9223372036854775807)";
+        reporter.push(diag::Diagnostic::error("PACO-E0329", span, message));
+    }
+}

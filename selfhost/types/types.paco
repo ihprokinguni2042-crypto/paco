@@ -1,0 +1,177 @@
+module types;
+
+use stdlib::string;
+
+#[derive(Copy, Clone)]
+pub enum IntWidth {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+
+    pub fn name(self) -> string {
+        match self {
+            IntWidth::I8 => "i8",
+            IntWidth::I16 => "i16",
+            IntWidth::I32 => "i32",
+            IntWidth::I64 => "i64",
+            IntWidth::U8 => "u8",
+            IntWidth::U16 => "u16",
+            IntWidth::U32 => "u32",
+            IntWidth::U64 => "u64",
+        }
+    }
+
+    pub fn from_name(name: &string) -> Option<IntWidth> {
+        match *name {
+            "i8" => Some(IntWidth::I8),
+            "i16" => Some(IntWidth::I16),
+            "i32" => Some(IntWidth::I32),
+            "i64" => Some(IntWidth::I64),
+            "u8" => Some(IntWidth::U8),
+            "u16" => Some(IntWidth::U16),
+            "u32" => Some(IntWidth::U32),
+            "u64" => Some(IntWidth::U64),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+pub enum FloatWidth {
+    F64,
+    F32,
+    F16,
+    BF16,
+    F8E4M3,
+    F8E5M2,
+
+    pub fn name(self) -> string {
+        match self {
+            FloatWidth::F64 => "float",
+            FloatWidth::F32 => "f32",
+            FloatWidth::F16 => "f16",
+            FloatWidth::BF16 => "bf16",
+            FloatWidth::F8E4M3 => "f8e4m3",
+            FloatWidth::F8E5M2 => "f8e5m2",
+        }
+    }
+
+    pub fn from_name(name: &string) -> Option<FloatWidth> {
+        match *name {
+            "float" | "f64" => Some(FloatWidth::F64),
+            "f32" => Some(FloatWidth::F32),
+            "f16" => Some(FloatWidth::F16),
+            "bf16" => Some(FloatWidth::BF16),
+            "f8e4m3" => Some(FloatWidth::F8E4M3),
+            "f8e5m2" => Some(FloatWidth::F8E5M2),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Type {
+    Int(IntWidth),
+    Float(FloatWidth),
+    Bool,
+    String,
+    Char,
+    Unit,
+    Struct(string, Vec<Type>),
+    Enum(string, Vec<Type>),
+    Borrow { mutable: bool, ty: Box<Type> },
+    RawPointer { mutable: bool, ty: Box<Type> },
+    /// `dyn Trait`: a value whose concrete type is known only at run time,
+    /// only ever the pointee of a `Borrow` (`&dyn Trait`, `&mut dyn Trait`).
+    Dyn(string),
+    Slice(Box<Type>),
+    Tuple(Vec<Type>),
+    /// `[T; N]`: its two arguments, the element type and the length, which is
+    /// a const generic argument.
+    Array(Vec<Type>),
+    /// A function value's type. `abi` is the one it was declared
+    /// `extern "<abi>"` with. A `move fn` owns what it captured.
+    Fn { params: Vec<Type>, return_ty: Box<Type>, abi: Option<string>, is_unsafe: bool, is_move: bool },
+    Generic(string),
+    /// `type`: a comptime-only value that is itself a type, not yet known
+    /// where it is only declared.
+    TypeValue(Box<Type>),
+    /// What a `quote { .. }` expression gives.
+    Code,
+    Dim(Dim),
+    Pack(Vec<Type>),
+    /// `R...` as the last element of a pack: the rest of the dimensions,
+    /// bound as a whole to the pack parameter `R`.
+    Spread(string),
+    Unknown,
+    Error,
+
+    /// `[elem; len]`.
+    pub fn array(elem: Type, len: Type) -> Type {
+        let mut args: Vec<Type> = Vec::new();
+        args.push(elem);
+        args.push(len);
+        Type::Array(args)
+    }
+
+    /// A human-readable name (`"Vec<i64>"`, `"&mut Foo"`, ...).
+    pub fn name(&self) -> string {
+        match self {
+            Type::Int(width) => width.name(),
+            Type::Float(width) => width.name(),
+            Type::Bool => "bool",
+            Type::String => "string",
+            Type::Char => "char",
+            Type::Unit => "unit",
+            Type::Struct(name, args) | Type::Enum(name, args) => {
+                if args.is_empty() { name.clone() } else { *name + "<" + names_of(args) + ">" }
+            }
+            Type::Borrow { mutable, ty } => (if *mutable { "&mut " } else { "&" }) + ty.name(),
+            Type::RawPointer { mutable, ty } => (if *mutable { "*mut " } else { "*const " }) + ty.name(),
+            Type::Dyn(name) => "dyn " + *name,
+            Type::Slice(ty) => "[]" + ty.name(),
+            Type::Array(args) => "[" + args[0].name() + "; " + args[1].name() + "]",
+            Type::Tuple(items) => "(" + names_of(items) + ")",
+            Type::Fn { params, return_ty, abi, is_unsafe, is_move } => {
+                let mut text = if *is_move { "move " } else { "" };
+                if *is_unsafe {
+                    text = text + "unsafe ";
+                }
+                if let Some(abi) = abi {
+                    text = text + "extern \"" + *abi + "\" ";
+                }
+                text + "fn(" + names_of(params) + ") -> " + return_ty.name()
+            }
+            Type::Generic(name) => name.clone(),
+            Type::Dim(dim) => dim.name(),
+            Type::Pack(items) => names_of(items),
+            Type::Spread(name) => *name + "...",
+            Type::TypeValue(_) => "type",
+            Type::Code => "Code",
+            Type::Unknown => "unknown",
+            Type::Error => "error",
+        }
+    }
+}
+
+fn names_of(types: &Vec<Type>) -> string {
+    let mut names: Vec<string> = Vec::new();
+    for ty in types {
+        names.push(ty.name());
+    }
+    names.join(&", ")
+}
+
+fn pack_type(items: Vec<Type>) -> Type {
+    if items.len() == 1 {
+        if let Type::Spread(name) = &items[0] {
+            return Type::Generic(name.clone());
+        }
+    }
+    Type::Pack(items)
+}

@@ -25,6 +25,7 @@ mod task_safe;
 mod traits;
 mod unions;
 mod unsettled;
+mod written;
 
 pub use boxes::{BOX, Coercion, CoercionKind, SeeThrough, dyn_owner};
 pub use captures::{CaptureMode, Captures};
@@ -41,6 +42,7 @@ pub use traits::{
     AssocEntry, ImplBlock, Projection, TraitCall, TraitId, match_types, names_autodiff_trait, trait_name,
 };
 use traits::{Bound, Bounds, Definers, ImplInfo, Member, TraitHead, match_template, same_type};
+pub use written::written_types;
 
 use paco_diag::{Diagnostic, Reporter, Severity};
 use paco_match::{Constructor, Shape, Signature, analyze_match, empty_range, missed_by};

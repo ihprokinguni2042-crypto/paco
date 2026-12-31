@@ -30,7 +30,7 @@ fn default_block(decl: &ast::TraitDecl) -> Option<ast::MethodsBlock> {
     }
     let mut args: Vec<ast::Ty> = Vec::new();
     for param in &decl.generics {
-        if takes_argument(param) {
+        if param.takes_argument() {
             let span = param.span;
             args.push(ast::Ty::Path(one(param.name.clone()), span));
         }
@@ -73,13 +73,5 @@ fn default_method(decl: &ast::TraitDecl, method: &ast::FnSignature, body: &ast::
         extern_abi: None,
         attrs,
         span
-    }
-}
-
-/// Whether a use of the item gives `param` an argument.
-fn takes_argument(param: &ast::GenericParam) -> bool {
-    match &param.kind {
-        ast::GenericParamKind::Lifetime | ast::GenericParamKind::Projection => false,
-        _ => true,
     }
 }
