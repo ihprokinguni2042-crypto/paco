@@ -215,6 +215,17 @@ impl Workspace {
             Some(root) => collect_files(&canonical(&root), &mut files),
             None => files.push(path.to_path_buf()),
         }
+        self.programs_with(&files)
+    }
+
+    /// The programs that have the files below the directory `dir`.
+    pub(crate) fn programs_in(&mut self, dir: &Path) -> Vec<Rc<Result<Program, String>>> {
+        let mut files = Vec::new();
+        collect_files(dir, &mut files);
+        self.programs_with(&files)
+    }
+
+    fn programs_with(&mut self, files: &[PathBuf]) -> Vec<Rc<Result<Program, String>>> {
         let mut entries: Vec<PathBuf> = files.iter().map(|file| self.entry_of(file)).collect();
         entries.sort();
         entries.dedup();

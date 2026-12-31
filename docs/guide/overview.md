@@ -94,6 +94,7 @@ paco query doc <symbol>          declaration and documentation
 paco query refs <symbol>         every use in the project
 paco query type main.paco:6:9    the type of an expression
 paco query outline main.paco     what a file declares
+paco query todos                 each `todo()`, with the type that belongs there
 paco rename <symbol> <name>      the edits of a rename; --write makes them
 ```
 

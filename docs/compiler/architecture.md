@@ -1093,6 +1093,7 @@ program's.
 | `refs` | `def`, and `refs`, each with `location`, `in_test` and `kind`: `call`, `read`, `write`, `type` or `pattern` |
 | `sig` | `path`, `generics` (`name`, `bounds`), `params` (`name`, `ty`, `mode`), `returns`, `pub`, `doc` |
 | `doc` | `path`, `signature`, `doc`, `examples` |
+| `todos` | `todos`, each with `location`, `message`, `expected_type` and `function`; the last three can be `null` |
 | `outline` | `module`, and `items`, each with `kind`, `name`, `pub`, `location`, `signature` and `children` |
 
 A parameter's `mode` is `copy`, `move`, `borrow` or `borrow_mut`.
@@ -1115,7 +1116,8 @@ It is one line in the output. Lines and columns start at 1 and columns count
 bytes; `start` and `end` are byte offsets. Applying a fix's edits to the
 unchanged source yields the repaired program. `applicability` is always `review`
 until #285. A lint has one more field, `"lint":"unhandled_result"`, the name
-`#[allow]` takes.
+`#[allow]` takes. The warning for a `todo()` has `expected_type`, the type that
+belongs there, and `todo_message`, when they are known.
 
 Adding a field or a `type` is compatible, so a reader skips what it doesn't know.
 Removing or renaming a field, or changing what one means, raises `schema`.
