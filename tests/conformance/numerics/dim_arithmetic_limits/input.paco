@@ -1,0 +1,57 @@
+struct Extent<const D: int...> {
+    size: i64,
+
+    pub fn extent(&self, axis: i64) -> i64 {
+        self.size
+    }
+}
+
+fn value<dim N>() -> i64 {
+    N
+}
+
+fn next<dim B>(b: &Extent<B>) -> i64 {
+    value<B + 1>()
+}
+
+fn previous<dim B>(b: &Extent<B>) -> i64 {
+    value<B - 1>()
+}
+
+fn product<dim B, dim C>(b: &Extent<B>, c: &Extent<C>) -> i64 {
+    value<B * C>()
+}
+
+fn next_of(size: i64) -> i64 {
+    next(&Extent<Dyn> { size: size })
+}
+
+fn previous_of(size: i64) -> i64 {
+    previous(&Extent<Dyn> { size: size })
+}
+
+fn product_of(left: i64, right: i64) -> i64 {
+    product(&Extent<Dyn> { size: left }, &Extent<Dyn> { size: right })
+}
+
+fn report(result: Result<i64, TaskPanic>) {
+    match result {
+        Ok(value) => print(value),
+        Err(panic) => print(panic.message()),
+    }
+}
+
+fn main() {
+    let max = 9223372036854775807;
+    let min = -max - 1;
+    report((spawn next_of(max - 1)).join());
+    report((spawn next_of(max)).join());
+    report((spawn previous_of(min)).join());
+    report((spawn product_of(min, -1)).join());
+    report((spawn product_of(-1, min)).join());
+    report((spawn product_of(max, 2)).join());
+    report((spawn product_of(min, 0)).join());
+    report((spawn product_of(0, min)).join());
+    report((spawn product_of(1, max)).join());
+    report((spawn product_of(-1, -max)).join());
+}

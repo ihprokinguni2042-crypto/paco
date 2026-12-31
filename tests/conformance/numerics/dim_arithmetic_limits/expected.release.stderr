@@ -1,0 +1,5 @@
+panic at input.paco:14:5: dimension `N` = `B + 1` overflows i64 or divides by zero
+panic at input.paco:18:5: dimension `N` = `B - 1` overflows i64 or divides by zero
+panic at input.paco:22:5: dimension `N` = `B * C` overflows i64 or divides by zero
+panic at input.paco:22:5: dimension `N` = `B * C` overflows i64 or divides by zero
+panic at input.paco:22:5: dimension `N` = `B * C` overflows i64 or divides by zero
