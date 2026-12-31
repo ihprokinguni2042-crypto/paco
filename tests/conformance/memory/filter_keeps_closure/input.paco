@@ -1,0 +1,26 @@
+module main;
+
+use stdlib::string;
+
+// A result that has room for a closure, or for what it borrows, still holds it.
+
+fn closures(numbers: &Vec<i64>) -> Vec<fn(i64) -> i64> {
+    let step = 1;
+    numbers.iter().map(|_| |x: i64| x + step).collect()
+}
+
+fn captured(names: &Vec<string>) -> Vec<&string> {
+    let other = "a" + "b";
+    names.iter().map(|_| &other).collect()
+}
+
+fn captured_generic<T>(numbers: &Vec<i64>, item: T) -> Vec<&T> {
+    numbers.iter().map(|_| &item).collect()
+}
+
+fn items_of_a_local() -> Option<&string> {
+    let own = ["a"].into_iter().collect<Vec<string>>();
+    own.iter().find(|name| name.len() > 0)
+}
+
+fn main() {}
