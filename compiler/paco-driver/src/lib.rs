@@ -2682,12 +2682,10 @@ fn write_object_files<'a>(
     Ok(files)
 }
 
+type CachedGroup = (cache::Object, Vec<paco_codegen_cranelift::FunctionCode>);
+
 /// The code of a group from the cache, when it has `functions` functions.
-fn cached_group(
-    cache: Option<&cache::Cache>,
-    key: u128,
-    functions: usize,
-) -> Option<(cache::Object, Vec<paco_codegen_cranelift::FunctionCode>)> {
+fn cached_group(cache: Option<&cache::Cache>, key: u128, functions: usize) -> Option<CachedGroup> {
     let object = cache?.object(key)?;
     let code = paco_codegen_cranelift::FunctionCode::decode(&object.info)?;
     (code.len() == functions).then_some((object, code))
@@ -2718,12 +2716,20 @@ fn write_groups<'a>(
     let mut files = ObjectFiles::default();
     let mut functions = BTreeMap::new();
     let mut keys = BTreeMap::new();
-    let mut generated = 0;
+    let mut missing = Vec::new();
     for group in 0..groups.len() {
         let key = groups.key(group);
-        let (path, code) = write_group(&groups, group, cache.as_ref(), &mut generated).map_err(failed)?;
         keys.insert(groups.number(group), key);
-        functions.insert(groups.number(group), (path, code));
+        match cached_group(cache.as_ref(), key, groups.functions(group).len()) {
+            Some((object, code)) if !verifies_cache() => {
+                functions.insert(groups.number(group), (GroupObject::Cached(object.path), code));
+            }
+            cached => missing.push((group, cached)),
+        }
+    }
+    let generated = missing.len();
+    for (group, code) in generate_groups(&groups, &missing, cache.as_ref(), layouts, sources) {
+        functions.insert(groups.number(group), code.map_err(failed)?);
     }
     if let (Some(affected), Some(plan), Some(last)) = (&affected, &plan, last) {
         for (group, symbols) in plan.groups() {
@@ -2785,24 +2791,59 @@ enum GroupObject {
 
 type GroupCode = (GroupObject, Vec<paco_codegen_cranelift::FunctionCode>);
 
-/// The code of `group`, from `cache` or generated and stored there.
-fn write_group(
+/// The stack of a thread that generates code. The deepest program needs 21 MiB
+/// for the whole build in an unoptimised compiler.
+const GENERATOR_STACK_SIZE: usize = 32 << 20;
+
+/// The code of the groups in `missing`, in their order, from as many threads
+/// as there are cores. This one works too, so one group starts no other.
+fn generate_groups(
+    groups: &paco_codegen_cranelift::Groups<'_>,
+    missing: &[(usize, Option<CachedGroup>)],
+    cache: Option<&cache::Cache>,
+    layouts: &paco_mir::TypeLayouts<'_>,
+    sources: &SourceMap,
+) -> Vec<(usize, Result<GroupCode, String>)> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = |layouts: &paco_mir::TypeLayouts<'_>| {
+        let locator = paco_mir::SourceLocator::new(sources);
+        let mut done = Vec::new();
+        while let Some((group, cached)) = missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let code = groups.generate(*group, layouts, &locator);
+            done.push((*group, code.and_then(|code| store_group(groups, *group, code, cached.as_ref(), cache))));
+        }
+        done
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(missing.len());
+    let mut done = std::thread::scope(|scope| {
+        let start = |_| {
+            let (work, layouts) = (&work, layouts.clone());
+            let builder = std::thread::Builder::new().name("paco".to_string()).stack_size(GENERATOR_STACK_SIZE);
+            // With no room for one more thread, the others do its work.
+            builder.spawn_scoped(scope, move || work(&layouts)).ok()
+        };
+        let others: Vec<_> = (1..threads).filter_map(start).collect();
+        let mut done = work(layouts);
+        for other in others {
+            done.extend(other.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        done
+    });
+    done.sort_by_key(|(group, _)| *group);
+    done
+}
+
+/// Stores the code of `group` in `cache`. `cached` is what was there, which has
+/// to be the same.
+fn store_group(
     groups: &paco_codegen_cranelift::Groups<'_>,
     group: usize,
+    code: paco_codegen_cranelift::Code,
+    cached: Option<&CachedGroup>,
     cache: Option<&cache::Cache>,
-    generated: &mut usize,
 ) -> Result<GroupCode, String> {
-    let key = groups.key(group);
-    let cached = cached_group(cache, key, groups.functions(group).len());
-    if let Some((object, code)) = &cached
-        && !verifies_cache()
-    {
-        return Ok((GroupObject::Cached(object.path.clone()), code.clone()));
-    }
-    let code = groups.generate(group)?;
-    *generated += 1;
     if let Some((object, functions)) = cached
-        && (object.bytes != code.object || functions != code.functions)
+        && (object.bytes != code.object || *functions != code.functions)
     {
         let names: Vec<_> = groups.functions(group).map(|(name, _)| name.as_str()).collect();
         return Err(format!(
@@ -2812,7 +2853,7 @@ fn write_group(
         ));
     }
     let info = paco_codegen_cranelift::FunctionCode::encode(&code.functions);
-    let object = match cache.and_then(|cache| cache.store_object(key, &code.object, &info).ok()) {
+    let object = match cache.and_then(|cache| cache.store_object(groups.key(group), &code.object, &info).ok()) {
         Some(path) => GroupObject::Cached(path),
         None => GroupObject::New(code.object),
     };
@@ -2931,7 +2972,7 @@ fn module_contexts<'a>(
 /// Lets every module's lowering reach the qualified blocks of all of them.
 fn share_impls(contexts: &mut [ModuleContext<'_>]) {
     let modules: Vec<_> = contexts.iter().map(|context| (&context.typed, context.symbol_prefix.as_str())).collect();
-    let impls = std::rc::Rc::new(paco_mir::ImplTable::new(&modules));
+    let impls = std::sync::Arc::new(paco_mir::ImplTable::new(&modules));
     for context in contexts {
         context.registry.set_impls(impls.clone());
     }
@@ -3125,7 +3166,8 @@ fn generate(
 ) -> Result<(), String> {
     let target = paco_mir::Target { triple: None, profile: paco_mir::Profile::Debug };
     let groups = paco_codegen_cranelift::Groups::new(bodies, externs, layouts, sources, &target, "", None)?;
-    (0..groups.len()).try_for_each(|group| groups.generate(group).map(drop))
+    let locator = paco_mir::SourceLocator::new(sources);
+    (0..groups.len()).try_for_each(|group| groups.generate(group, layouts, &locator).map(drop))
 }
 
 fn format_file(file: PathBuf, write: bool) -> Result<DriverOutput, String> {

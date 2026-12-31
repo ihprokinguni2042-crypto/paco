@@ -113,7 +113,7 @@ pub struct TypeRegistry<'a> {
     array_generics: &'a [GenericParam],
     /// The program's qualified blocks; `None` outside the driver, where the
     /// module being lowered is the whole program.
-    impls: Option<std::rc::Rc<ImplTable<'a>>>,
+    impls: Option<std::sync::Arc<ImplTable<'a>>>,
     /// User types that derive `Copy`, by plain and qualified name. Kept empty
     /// for now: the shared predicate already reports them, but MIR treating a
     /// derived type as `Copy` exposes a drop-glue leak for `Vec<V>`
@@ -304,7 +304,7 @@ impl<'a> TypeRegistry<'a> {
         self
     }
 
-    pub fn set_impls(&mut self, impls: std::rc::Rc<ImplTable<'a>>) {
+    pub fn set_impls(&mut self, impls: std::sync::Arc<ImplTable<'a>>) {
         self.impls = Some(impls);
     }
 
@@ -312,7 +312,7 @@ impl<'a> TypeRegistry<'a> {
         self.impls.as_deref()
     }
 
-    pub fn shared_impls(&self) -> Option<std::rc::Rc<ImplTable<'a>>> {
+    pub fn shared_impls(&self) -> Option<std::sync::Arc<ImplTable<'a>>> {
         self.impls.clone()
     }
 

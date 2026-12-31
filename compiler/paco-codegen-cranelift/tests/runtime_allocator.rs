@@ -32,7 +32,7 @@ fn compiled_objects_allocate_through_the_runtime_not_libc() {
         let target = Target { triple: None, profile: Profile::Debug };
         let groups = Groups::new(&bodies, &[], &layouts, &sources, &target, "test", None).unwrap();
         assert_eq!(groups.len(), 1);
-        let bytes = groups.generate(0).unwrap().object;
+        let bytes = groups.generate(0, &layouts, &paco_mir::SourceLocator::new(&sources)).unwrap().object;
         let object = object::File::parse(&*bytes).unwrap();
         let undefined = crate::symbol_names(&object, |symbol| symbol.is_undefined());
         for libc in ["malloc", "calloc", "realloc", "free"] {

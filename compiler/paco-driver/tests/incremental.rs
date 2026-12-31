@@ -440,6 +440,28 @@ fn groups(cache: &Path) -> Vec<PathBuf> {
     groups
 }
 
+/// `taskset` gives the compiler one core, so it starts no threads.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_number_of_threads_does_not_change_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.paco");
+    let program = Program::new(&mut Random(7));
+    fs::write(&source, program.source()).unwrap();
+    fs::write(dir.path().join("shared.paco"), program.shared()).unwrap();
+    let built = |cache: &str, prefix: &[&str]| {
+        let command = [prefix, &[env!("CARGO_BIN_EXE_paco"), "build"]].concat();
+        let cache = dir.path().join(cache);
+        let run = Command::new(command[0]).args(&command[1..]).arg(&source).env("PACO_CACHE", &cache).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        let names: Vec<_> = groups(&cache).iter().map(|path| path.file_name().unwrap().to_owned()).collect();
+        assert!(names.len() > 1);
+        (names, fs::read(source.with_extension("")).unwrap())
+    };
+    let several = built("several", &[]);
+    assert!(built("one", &["taskset", "-c", "0"]) == several, "one thread gives another program");
+}
+
 #[test]
 fn an_edit_generates_only_the_group_it_is_in() {
     let dir = tempfile::tempdir().unwrap();
