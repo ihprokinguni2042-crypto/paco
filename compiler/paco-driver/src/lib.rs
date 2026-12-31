@@ -4596,6 +4596,32 @@ fn synthesize_test_main(names: &[String], should_panic: &[String], bench: bool) 
     source
 }
 
+/// Reports each function `paco test` would call that it can't: a `#[test]`
+/// takes nothing and a `#[bench]` one `&mut Bencher`. Left to the generated
+/// entry, the error would point at a call in a file that doesn't exist.
+fn check_test_signatures(module: &Module, bench: bool, reporter: &mut Reporter) {
+    let attribute = if bench { "bench" } else { "test" };
+    for item in &module.items {
+        let Item::Fn(function) = item else { continue };
+        if !has_attribute(function, attribute) {
+            continue;
+        }
+        let (valid, parameters) = if bench {
+            (matches!(function.params.as_slice(), [param] if is_mut_bencher(&param.ty)), "b: &mut Bencher")
+        } else {
+            (function.params.is_empty(), "")
+        };
+        if !valid {
+            let message = format!("a `#[{attribute}]` function must be `fn {}({parameters})`", function.name);
+            reporter.push(Diagnostic::error("PACO-E0305", function.span, message));
+        }
+    }
+}
+
+fn is_mut_bencher(ty: &Ty) -> bool {
+    matches!(ty, Ty::Borrow { mutable: true, ty, .. } if matches!(&**ty, Ty::Path(path, _) if path == &["Bencher"]))
+}
+
 /// The binary of one test file and the functions it can run, by index:
 /// every `#[test]` of the file, or every `#[bench]` with `bench`. It comes
 /// from `cache` when nothing it was built from changed. Which functions to
@@ -4611,6 +4637,10 @@ pub fn build_test_binary(
     let mut sources = SourceMap::new();
     let mut reporter = Reporter::new();
     let ParsedFile { module, qualified_heads: heads, .. } = parse_file(test_file, &mut sources, &mut reporter)?;
+    check_test_signatures(&module, bench, &mut reporter);
+    if reporter.has_errors() {
+        return Err(emit(&reporter, &sources));
+    }
     let names = test_function_names(&module, if bench { "bench" } else { "test" });
 
     let root = project_root(parent_dir(test_file)).unwrap_or_else(|| searched.to_path_buf());

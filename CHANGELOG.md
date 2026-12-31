@@ -108,6 +108,9 @@ prints it.
 
 ### Fixed
 
+- A `#[test]` or `#[bench]` function with the wrong signature is reported at the function, in
+  its own file. The error pointed into `<paco test main>`, a file the compiler makes
+  ([#625](https://github.com/pacolang/paco/issues/625)).
 - A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
   of the value it was called on, and no longer that of a copy that is gone
   ([#734](https://github.com/pacolang/paco/issues/734)).
