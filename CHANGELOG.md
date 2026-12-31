@@ -131,6 +131,8 @@ prints it.
 - `let names = if ready { load() } else { Vec::new() };` needs no type annotation: a branch
   that leaves the type of its value open takes it from another, in a `match` too
   ([#711](https://github.com/pacolang/paco/issues/711)).
+- `time::SystemTime::now` gives the start of 1970 when the clock of the machine is set to
+  an earlier date; it ended the program ([#749](https://github.com/pacolang/paco/issues/749)).
 - `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
   constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
 - Calling a method added with `methods f64` no longer crashes the compiler
