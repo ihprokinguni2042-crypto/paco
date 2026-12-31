@@ -2042,6 +2042,12 @@ iter fn drain_view(queue: &mut Vec<string>) -> &string {
   time. `min`/`max` return NaN if either operand is NaN and order `-0.0` below
   `0.0`; `f16`/`bf16` compute in `f64` and round. FP8 has none (`PACO-E0339`).
   Each has a derivative rule, so gradients flow through it.
+- **Everyday number methods** come from the prelude. Every integer type has `min`,
+  `max`, `clamp(low, high)` and `pow(exponent: i64)`; the signed ones also have `abs`,
+  `signum` and `rem_euclid`. `pow` and `abs` overflow like the operators, and a negative
+  exponent panics. `f64` and `f32` have `floor`, `ceil`, `trunc`, `round` (a half goes
+  away from zero), `clamp`, `is_nan` and `to_fixed(digits)`, the text with 0 to 100
+  decimals, rounded from the exact value.
 - **Operators on arrays/slices via traits** (`Add`, `Mul`...), allowing clean math
   notation on vectors and matrices with no runtime cost.
 - **Overflow checked in debug, wrapping in release.** `paco build` panics on

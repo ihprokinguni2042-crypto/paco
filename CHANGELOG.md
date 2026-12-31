@@ -48,6 +48,10 @@ prints it.
   `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
   like, `to_digit` and `len_utf8` on `char`
   ([#699](https://github.com/pacolang/paco/issues/699)).
+- Integers have `min`, `max`, `clamp`, `pow`, `abs`, `signum` and `rem_euclid`. `f64` and
+  `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
+  the text with that many decimals. `collect` joins an iterator of `string` into one
+  `string` ([#704](https://github.com/pacolang/paco/issues/704)).
 - `drop(value)` drops a value before the end of its block, such as the last sender of a
   channel ([#702](https://github.com/pacolang/paco/issues/702)).
 - `char::from_u32(code)` gives the character of a code point, or `None`
@@ -75,6 +79,10 @@ prints it.
 
 ### Fixed
 
+- `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
+  constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
+- Calling a method added with `methods f64` no longer crashes the compiler
+  ([#706](https://github.com/pacolang/paco/issues/706)).
 - `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
   `place` that is not in the program
   ([#701](https://github.com/pacolang/paco/issues/701)).

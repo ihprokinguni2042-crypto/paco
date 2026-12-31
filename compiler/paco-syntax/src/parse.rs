@@ -1040,11 +1040,17 @@ impl Parser<'_, '_> {
         match self.peek().kind {
             TokenKind::Integer => true,
             TokenKind::Identifier => is_operator(next),
+            // `(N + 1) * 2`, `((N + 1) * 2)`; `((i64, i64), i64)` is a type.
             TokenKind::LeftParen => {
-                let after = self.tokens.get(self.current + 2).map(|token| token.kind);
-                next == Some(TokenKind::Integer)
-                    || next == Some(TokenKind::LeftParen)
-                    || (next == Some(TokenKind::Identifier) && is_operator(after))
+                let mut inside = self.tokens[self.current..]
+                    .iter()
+                    .map(|token| token.kind)
+                    .skip_while(|kind| *kind == TokenKind::LeftParen);
+                match inside.next() {
+                    Some(TokenKind::Integer) => true,
+                    Some(TokenKind::Identifier) => is_operator(inside.next()),
+                    _ => false,
+                }
             }
             _ => false,
         }

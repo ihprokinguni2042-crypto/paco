@@ -2098,76 +2098,29 @@ impl Program {
                 extern_abi: None,
             },
         );
-        self.functions.insert(
-            "uint_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Int(IntWidth::U64)],
-                body_params: vec![Type::Int(IntWidth::U64)],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "int_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Int(IntWidth::I64)],
-                body_params: vec![Type::Int(IntWidth::I64)],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "bool_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Bool],
-                body_params: vec![Type::Bool],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "float_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Float(FloatWidth::F64)],
-                body_params: vec![Type::Float(FloatWidth::F64)],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "char_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Char],
-                body_params: vec![Type::Char],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
+        for (name, params) in [
+            ("uint_to_string", vec![Type::Int(IntWidth::U64)]),
+            ("int_to_string", vec![Type::Int(IntWidth::I64)]),
+            ("bool_to_string", vec![Type::Bool]),
+            ("float_to_string", vec![Type::Float(FloatWidth::F64)]),
+            ("float_to_fixed", vec![Type::Float(FloatWidth::F64), Type::Int(IntWidth::I64)]),
+            ("char_to_string", vec![Type::Char]),
+        ] {
+            self.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    param_names: Rc::from([]),
+                    generics: Vec::new(),
+                    body_params: params.clone(),
+                    params,
+                    return_ty: Type::String,
+                    receiver: None,
+                    requires_unsafe: false,
+                    requires_comptime: false,
+                    extern_abi: None,
+                },
+            );
+        }
     }
 
     fn register_prelude_arg_builtins(&mut self) {

@@ -221,3 +221,13 @@ methods<T> []T: FromIter<T> {
         items.data
     }
 }
+
+methods string: FromIter<string> {
+    fn from_iter<I: Iter<Item = string>>(it: I) -> string {
+        let mut result = StringBuf::new();
+        for piece in it {
+            result.push_str(piece);
+        }
+        result.to_string()
+    }
+}
