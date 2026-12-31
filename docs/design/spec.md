@@ -829,6 +829,10 @@ it. The parts of a type with its own `Drop` can't be moved out one by one
 (`PACO-E0503`). An arm whose guard is false gives back what its pattern bound,
 so the next arm still finds the whole value. A panic runs the drops of every frame it unwinds (§8).
 
+`drop(value)`, from the prelude, moves a value in and drops it there, before the end of its
+scope. `&mut` of a temporary, as in `fill(&mut Vec::new())`, borrows it until the end of the
+statement, like `&`; `&mut` of a constant is `PACO-E0307`.
+
 A type opts into custom cleanup with the prelude trait `Drop`:
 
 ```paco

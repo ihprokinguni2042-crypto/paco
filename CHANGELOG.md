@@ -48,6 +48,8 @@ prints it.
   `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
   like, `to_digit` and `len_utf8` on `char`
   ([#699](https://github.com/pacolang/paco/issues/699)).
+- `drop(value)` drops a value before the end of its block, such as the last sender of a
+  channel ([#702](https://github.com/pacolang/paco/issues/702)).
 - `char::from_u32(code)` gives the character of a code point, or `None`
   ([#649](https://github.com/pacolang/paco/issues/649)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
@@ -73,6 +75,9 @@ prints it.
 
 ### Fixed
 
+- `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
+  `place` that is not in the program
+  ([#701](https://github.com/pacolang/paco/issues/701)).
 - A function that a `methods` block gives a primitive can be generic or return a type with
   arguments, such as `Option<char>`. It crashed the compiler
   ([#700](https://github.com/pacolang/paco/issues/700)).

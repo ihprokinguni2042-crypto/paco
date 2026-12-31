@@ -1,7 +1,8 @@
 # Ownership
 
 A value has one owner. Assigning it, passing it or returning it moves it, and the
-old name can't be used again. It is dropped when its owner goes out of scope.
+old name can't be used again. It is dropped when its owner goes out of scope,
+or earlier with `drop(value)`.
 
 ```paco,error=E0501
 module main;

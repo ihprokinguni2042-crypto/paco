@@ -4,7 +4,7 @@ These are in scope everywhere, without an import:
 
 | Kind | Names |
 |---|---|
-| Functions | `print` `panic` `channel` `spawn_blocking` |
+| Functions | `print` `panic` `drop` `channel` `spawn_blocking` |
 | Results | `Option` `Some` `None` `Result` `Ok` `Err` |
 | Collections | `Vec` `Map` `Set` `StringBuf` |
 | Ownership | `Box` `Rc` `Arc` `Cell` `RefCell` `Mutex` `RwLock` |
