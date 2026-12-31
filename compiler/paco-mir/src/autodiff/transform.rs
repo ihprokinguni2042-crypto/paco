@@ -138,6 +138,33 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
         }
     }
 
+    /// Gives each call in `name` the dimensions its callee takes. The transform
+    /// calls a method (`pullback`, `zero_tangent`, `add`) with the arguments it
+    /// declares, and an instance over `Dyn` takes that dimension too, hidden and
+    /// before them: `-1`, as for any `Dyn` that nothing names.
+    ///
+    /// shortcut: a dimension that the function names is `-1` too, because MIR no
+    /// longer has its name; pass its value when a method needs it.
+    fn add_hidden_dimensions(&mut self, name: &str) {
+        let Some(&at) = self.index.get(name) else { return };
+        let missing: Vec<(usize, usize)> = self.bodies[at]
+            .1
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(block, content)| {
+                let Terminator::Call { target, args, .. } = &content.terminator else { return None };
+                let missing = self.body(&target.0)?.param_count.checked_sub(args.len())?;
+                (missing > 0).then_some((block, missing))
+            })
+            .collect();
+        for (block, missing) in missing {
+            if let Terminator::Call { args, .. } = &mut self.bodies[at].1.blocks[block].terminator {
+                args.splice(0..0, vec![int(-1); missing]);
+            }
+        }
+    }
+
     /// Lowers, ahead of `Job::custom`'s own lookup, the `#[derivative]` (and
     /// its residual's `pullback`) of every function `body` calls directly —
     /// a generic instantiation is lowered lazily by the host, too late for
@@ -268,11 +295,13 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
             let output = job.generate();
             self.errors.extend(output.errors);
             pending.extend(output.requests);
-            if let Some((primal, pullback)) = output.bodies {
-                self.add_body(primal_name(&name, &mask), primal);
-                self.add_body(pullback_name(&name, &mask), pullback);
-            }
             self.absorb_host_bodies();
+            if let Some((primal, pullback)) = output.bodies {
+                for (name, body) in [(primal_name(&name, &mask), primal), (pullback_name(&name, &mask), pullback)] {
+                    self.add_body(name.clone(), body);
+                    self.add_hidden_dimensions(&name);
+                }
+            }
         }
         self.errors.len() == before
     }
@@ -379,6 +408,7 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
         let body = builder.into_body();
         self.add_body(name.to_string(), body);
         self.absorb_host_bodies();
+        self.add_hidden_dimensions(name);
     }
 
     /// Writes `(output, gradients)` into the `grad` call's destination, if

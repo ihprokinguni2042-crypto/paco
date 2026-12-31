@@ -163,6 +163,9 @@ prints it.
 - A function that a `methods` block gives a primitive can be generic or return a type with
   arguments, such as `Option<char>`. It crashed the compiler
   ([#700](https://github.com/pacolang/paco/issues/700)).
+- The gradient of a function that calls an operation with a `#[derivative]` works on a type
+  with `Dyn` extents; it crashed the compiler
+  ([#760](https://github.com/pacolang/paco/issues/760)).
 - A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
   another iterator gives can be used again after it went into a tuple or an array
   ([#696](https://github.com/pacolang/paco/issues/696)).
