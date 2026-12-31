@@ -21,19 +21,109 @@ fn written_bound(bound: &ast::Ty) -> Option<WrittenBound> {
 }
 
 pub methods Program {
-    /// The bounds of `param`, with their arguments resolved. A bound that
+    /// The bounds of each of `params`, with their arguments resolved, and those
+    /// that their traits give its associated types, as `T::Item`. A bound that
     /// names no trait is left out: `check_bounds_declared` reports it.
-    pub fn resolve_bounds(&self, param: &ast::GenericParam, scope: &Scope) -> Vec<Bound> {
+    pub fn resolve_bounds(&self, params: &Vec<&ast::GenericParam>, scope: &Scope) -> Vec<(string, Vec<Bound>)> {
+        let mut out: Vec<(string, Vec<Bound>)> = Vec::new();
+        for param in params {
+            if !param.bounds.is_empty() {
+                out.push((param.name.clone(), self.resolve_bound_list(&param.bounds, scope)));
+            }
+        }
+        let mut of_traits: Vec<(string, Vec<Bound>)> = Vec::new();
+        for (param, bounds) in &out {
+            for bound in bounds {
+                self.assoc_bounds(param, bound, &mut of_traits);
+            }
+        }
+        for (name, bounds) in of_traits {
+            let mut found = out.len();
+            for index in 0..out.len() {
+                let (param, _) = &out[index];
+                if found == out.len() && *param == name {
+                    found = index;
+                }
+            }
+            if found == out.len() {
+                out.push((name, bounds));
+            } else {
+                let (_, own) = &mut out[found];
+                self.add_missing(own, bounds);
+            }
+        }
+        out
+    }
+
+    /// Adds to `own` each of `bounds` that it did not have.
+    fn add_missing(&self, own: &mut Vec<Bound>, bounds: Vec<Bound>) {
+        let mut missing: Vec<Bound> = Vec::new();
+        for bound in bounds {
+            let mut known = false;
+            for other in &*own {
+                known = known || self.same_bound(other, &bound);
+            }
+            if !known {
+                missing.push(bound);
+            }
+        }
+        for bound in missing {
+            own.push(bound);
+        }
+    }
+
+    fn same_bound(&self, a: &Bound, b: &Bound) -> bool {
+        if a.id != b.id || a.assoc.len() != b.assoc.len() || !self.same_types(&a.args, &b.args) {
+            return false;
+        }
+        for index in 0..a.assoc.len() {
+            let (name, ty) = &a.assoc[index];
+            let (other, fixed) = &b.assoc[index];
+            if *name != *other || !self.same_type(ty, fixed) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn resolve_bound_list(&self, bounds: &Vec<ast::Ty>, scope: &Scope) -> Vec<Bound> {
         let mut quiet = diag::Reporter::new();
-        let mut bounds: Vec<Bound> = Vec::new();
-        for bound in &param.bounds {
+        let mut out: Vec<Bound> = Vec::new();
+        for bound in bounds {
             if let Some(written) = written_bound(bound) {
                 if let Some(id) = self.trait_id(written.path) {
-                    bounds.push(self.resolve_bound(id, &written, scope, &mut quiet));
+                    out.push(self.resolve_bound(id, &written, scope, &mut quiet));
                 }
             }
         }
-        bounds
+        out
+    }
+
+    /// Adds to `out` what the trait of `bound` requires of its associated
+    /// types, each as the projection of the parameter `param`.
+    fn assoc_bounds(&self, param: &string, bound: &Bound, out: &mut Vec<(string, Vec<Bound>)>) {
+        let head = match self.trait_heads.get(&bound.id) {
+            Some(head) => head,
+            None => return,
+        };
+        if head.assoc_bounds.is_empty() {
+            return;
+        }
+        // shortcut: #551, the names in the bounds are read in the module being
+        // checked; those of an imported trait need its module.
+        let mut scope = Scope::new();
+        for index in 0..head.generics.len() {
+            if index < bound.args.len() {
+                scope.bind(head.generics[index].clone(), bound.args[index].clone());
+            }
+        }
+        scope.bind("Self", Type::Generic(param.clone()));
+        for assoc in &head.assoc {
+            scope.bind("Self::" + *assoc, Type::Generic(*param + "::" + *assoc));
+        }
+        for (assoc, bounds) in &head.assoc_bounds {
+            out.push((*param + "::" + *assoc, self.resolve_bound_list(bounds, &scope)));
+        }
     }
 
     fn resolve_bound(&self, id: string, bound: &WrittenBound, scope: &Scope, reporter: &mut diag::Reporter) -> Bound {
@@ -83,10 +173,15 @@ pub methods Program {
         reporter: &mut diag::Reporter,
     ) {
         for param in params {
-            for bound in &param.bounds {
-                if let Some(written) = written_bound(bound) {
-                    self.check_bound_declared(&written, scope, reporter);
-                }
+            self.check_bound_list(&param.bounds, scope, reporter);
+        }
+    }
+
+    /// The same for the bounds of one parameter or associated type.
+    pub fn check_bound_list(&self, bounds: &Vec<ast::Ty>, scope: &Scope, reporter: &mut diag::Reporter) {
+        for bound in bounds {
+            if let Some(written) = written_bound(bound) {
+                self.check_bound_declared(&written, scope, reporter);
             }
         }
     }
@@ -134,11 +229,11 @@ pub methods Program {
         // is read, so a fixed type needs no substitution; an instance of the
         // declaration will.
         let mut found: Vec<(string, Type)> = Vec::new();
-        for param in params {
-            for bound in self.resolve_bounds(*param, scope) {
+        for (param, bounds) in self.resolve_bounds(params, scope) {
+            for bound in bounds {
                 if let Some(head) = self.trait_heads.get(&bound.id) {
                     for assoc in &head.assoc {
-                        let name = param.name + "::" + *assoc;
+                        let name = param + "::" + *assoc;
                         found.push((name.clone(), bound.fixed(assoc).unwrap_or(Type::Generic(name))));
                     }
                 }

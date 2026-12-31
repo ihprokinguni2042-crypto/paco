@@ -353,3 +353,11 @@ trait Gives {
 
     fn gives<U: Shows<Self::Item>, V: Shows<Gone>>(&self, x: U);
 }
+
+/// A trait's bounds on its associated types are the parameter's too.
+trait Graph<E> {
+    type Node: Shows<Self> + Source<E, Self::Edge>;
+    type Edge: Nope + Shows<Gone>;
+}
+
+fn walk<G: Graph<bool>>(graph: &G, start: G::Node) where G::Node: Shows<G> + Eq + Clone {}

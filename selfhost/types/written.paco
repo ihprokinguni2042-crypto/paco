@@ -52,8 +52,12 @@ struct Walk {
     fn bounds(&mut self, params: &Vec<ast::GenericParam>, scope: &Scope) {
         self.program.check_bounds_declared(params, scope, self.reporter);
         for param in params {
-            for bound in self.program.resolve_bounds(param, scope) {
-                self.written.push((param.span, Written::Bound { param: param.name.clone(), bound }));
+            let mut one: Vec<&ast::GenericParam> = Vec::new();
+            one.push(param);
+            for (name, bounds) in self.program.resolve_bounds(&one, scope) {
+                for bound in bounds {
+                    self.written.push((param.span, Written::Bound { param: name.clone(), bound }));
+                }
             }
         }
     }
@@ -88,6 +92,7 @@ struct Walk {
                     if let Some(default) = &assoc.default {
                         let _ = self.ty(default, &scope);
                     }
+                    self.program.check_bound_list(&assoc.bounds, &scope, self.reporter);
                 }
                 self.bounds(&decl.generics, &scope);
                 scope.declare_dims(&decl.generics);

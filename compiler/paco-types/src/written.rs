@@ -158,8 +158,11 @@ impl Walk<'_> {
             Item::Trait(decl) => {
                 let mut env = generic_substitutions(&ast::generic_names(&decl.generics));
                 env.insert("Self".to_string(), Type::Generic("Self".to_string()));
-                for default in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
-                    self.ty(default, &env);
+                for assoc in &decl.assoc_types {
+                    if let Some(default) = &assoc.default {
+                        self.ty(default, &env);
+                    }
+                    self.program.check_bounds_declared([&assoc.bounds], &env, self.reporter);
                 }
                 self.bounds(&decl.generics, &env);
                 for method in &decl.methods {

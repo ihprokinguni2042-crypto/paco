@@ -65,13 +65,19 @@ struct TraitHead {
     generics: Vec<string>,
     kinds: Vec<ParamKind>,
     assoc: Vec<string>,
+    /// What the trait requires of its associated types, as written.
+    assoc_bounds: Vec<(string, Vec<ast::Ty>)>,
 
     fn declared(decl: &ast::TraitDecl) -> TraitHead {
         let mut assoc: Vec<string> = Vec::new();
+        let mut assoc_bounds: Vec<(string, Vec<ast::Ty>)> = Vec::new();
         for declared in &decl.assoc_types {
             assoc.push(declared.name.clone());
+            if !declared.bounds.is_empty() {
+                assoc_bounds.push((declared.name.clone(), declared.bounds.clone()));
+            }
         }
-        TraitHead { generics: ast::generic_names(&decl.generics), kinds: param_kinds(&decl.generics), assoc }
+        TraitHead { generics: ast::generic_names(&decl.generics), kinds: param_kinds(&decl.generics), assoc, assoc_bounds }
     }
 }
 
