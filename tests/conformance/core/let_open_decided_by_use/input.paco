@@ -1,0 +1,94 @@
+module main;
+
+use stdlib::mem;
+
+// What a variable leaves open is decided by where it is used, also when that is
+// another variable, a field or a function with a type parameter of its own.
+
+enum Slot<T> {
+    Full(T),
+    Free(i64),
+}
+
+struct Table<T> {
+    slot: Slot<T>,
+    rows: Vec<T>,
+    last: Option<T>,
+    groups: Map<i64, Vec<T>>,
+
+    fn new() -> Table<T> {
+        let slot = Slot::Free(0);
+        let rows = Vec::new();
+        let last = None;
+        let groups = Map::new();
+        Table { slot, rows, last, groups }
+    }
+
+    fn fill(&mut self, item: T) {
+        let mut row = Vec::new();
+        row.push(item);
+        self.groups.insert(1, row);
+        let empty = Vec::new();
+        self.groups.insert(2, empty);
+    }
+
+    fn clear(&mut self) {
+        let slot = Slot::Free(1);
+        self.slot = slot;
+        let rows = Vec::new();
+        self.rows = rows;
+        let last = None;
+        self.last = last;
+    }
+
+    fn take(&mut self) -> Slot<T> {
+        let empty = Slot::Free(2);
+        mem::replace(&mut self.slot, empty)
+    }
+}
+
+fn first<T>(a: T, _b: T) -> T {
+    a
+}
+
+// These name the parameter `T` as `first` does, or otherwise.
+fn same_name<T>(rows: Vec<T>) -> Vec<T> {
+    let empty = Vec::new();
+    first(rows, empty)
+}
+
+fn other_name<U>(rows: Vec<Vec<U>>) -> Vec<Vec<U>> {
+    let empty = Vec::new();
+    first(rows, empty)
+}
+
+fn pairs<T, K>(rows: Vec<(K, T)>) -> Vec<(K, T)> {
+    let empty = Vec::new();
+    first(rows, empty)
+}
+
+fn main() {
+    let mut table = Table::new();
+    table.slot = Slot::Full("full");
+    table.rows.push("row");
+    table.last = Some("last");
+    table.fill("item");
+    if let Slot::Full(text) = table.take() {
+        print(text);
+    }
+    if let Slot::Free(next) = &table.slot {
+        print(*next);
+    }
+    table.clear();
+    print((table.rows.len(), table.last.is_none(), table.groups.len()));
+
+    let mut outer = Vec::new();
+    outer.push([1, 2].into_iter().collect<Vec<i64>>());
+    let empty = Vec::new();
+    outer.push(empty);
+    print(other_name(outer));
+    print(same_name([3].into_iter().collect<Vec<i64>>()));
+    let mut both = Vec::new();
+    both.push((1, "one"));
+    print(pairs(both).len());
+}

@@ -37,6 +37,9 @@ use tasks::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BorrowError;
 
+/// The hidden field that holds what a generator was given.
+const GENERATOR_STATE: &str = "$state";
+
 const TEMPORARY_BORROW_OWNER: &str = "<temporary>";
 
 /// The result of [`analyze_module`]: for every scope-exit point in the
@@ -506,7 +509,7 @@ impl Program {
             };
             self.methods.insert(key("next"), next);
             self.type_params.insert(name.to_string(), vec!["T".to_string()]);
-            self.fields.insert(key("$state"), borrow(true, Ty::Tuple(Vec::new(), root)));
+            self.fields.insert(key(GENERATOR_STATE), borrow(true, Ty::Tuple(Vec::new(), root)));
             self.drop_types.insert(name.to_string());
         }
     }
@@ -4153,7 +4156,7 @@ fn signature_borrow_origins(
 ) -> Vec<BorrowOrigin> {
     let Some(return_ty) = &signature.return_ty else { return Vec::new() };
     let mut lenders = lenders::lenders(&signature.params, return_ty, receiver.is_some(), program);
-    match return_ty {
+    let mut origins = match return_ty {
         Ty::Borrow { mutable, .. } => {
             let receiver = receiver.map(|(receiver, _)| receiver);
             borrow_origins_from_params(&signature.params, &lenders, args, receiver, *mutable, program, state)
@@ -4166,7 +4169,14 @@ fn signature_borrow_origins(
             }
             held_borrow_origins(call, receiver, signature, &lenders, args, program, state)
         }
+    };
+    let checked = program.expr_types.get(call).and_then(|ty| type_to_ty(ty, expr_span(call)));
+    if !origins.is_empty()
+        && let Some(holder) = checked.or_else(|| expr_ty(call, program, state))
+    {
+        origins.retain(|origin| program.has_room_for_borrow_of(&holder, &origin.owner, state));
     }
+    origins
 }
 
 fn held_borrow_origins(
