@@ -7488,10 +7488,11 @@ fn infer_closure_call(
         return (**ret).clone();
     }
     if args.len() != params.len() {
+        let noun = if params.len() == 1 { "argument" } else { "arguments" };
         reporter.push(Diagnostic::error(
             "PACO-E0305",
             span,
-            format!("closure expects {} arguments, found {}", params.len(), args.len()),
+            format!("closure expects {} {noun}, found {}", params.len(), args.len()),
         ));
     }
     for (arg, param) in args.iter().zip(params) {
@@ -10775,11 +10776,9 @@ fn check_args_with_secondary(
 ) {
     let callee = callee.map(|(name, generics)| (span, name, generics));
     if args.len() != expected.len() {
-        let diagnostic = Diagnostic::error(
-            "PACO-E0305",
-            span,
-            format!("expected {} arguments, found {}", expected.len(), args.len()),
-        );
+        let noun = if expected.len() == 1 { "argument" } else { "arguments" };
+        let diagnostic =
+            Diagnostic::error("PACO-E0305", span, format!("expected {} {noun}, found {}", expected.len(), args.len()));
         reporter.push(match secondary {
             Some(declaration) => diagnostic.with_secondary(declaration, "declared here"),
             None => diagnostic,

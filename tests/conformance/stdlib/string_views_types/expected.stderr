@@ -3,7 +3,7 @@ error[PACO-E0302] input.paco:7:5: type mismatch: expected string, found &string
 error[PACO-E0302] input.paco:8:10: type mismatch: expected string, found &string
   note: a `&string` is part of another string; `.clone()` copies it into its own
 error[PACO-E0307] input.paco:11:5: cannot assign through immutable binding or shared borrow
-error[PACO-E0305] input.paco:12:11: expected 1 arguments, found 2
+error[PACO-E0305] input.paco:12:11: expected 1 argument, found 2
 error[PACO-E0302] input.paco:12:20: type mismatch: expected Range<i64>, found i64
 error[PACO-E0301] input.paco:13:11: type mismatch: `+` joins two strings, found string and i64
   note: convert the right operand first: `x.to_string()`
