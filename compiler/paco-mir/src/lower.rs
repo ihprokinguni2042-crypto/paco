@@ -4542,6 +4542,8 @@ impl<'a> Lowerer<'a> {
             None => {
                 let mut symbolic = match self.typed.call_target(call_expr) {
                     Some(target) => nominal_type_args(&self.symbolic(target)).to_vec(),
+                    // `char::from_u32` gives an `Option<char>`, whose argument isn't one of `char`.
+                    None if self.registry.owner_generics(type_name).is_empty() => Vec::new(),
                     None => nominal_type_args(&self.symbolic_type_of(call_expr)).to_vec(),
                 };
                 symbolic.extend(self.own_generic_args(call_expr));
