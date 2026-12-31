@@ -826,10 +826,17 @@ struct Parser {
         match self.peek().kind {
             lex::TokenKind::Integer => true,
             lex::TokenKind::Identifier => is_arithmetic(next),
-            lex::TokenKind::LeftParen => match next {
-                lex::TokenKind::Integer | lex::TokenKind::LeftParen => true,
-                lex::TokenKind::Identifier => is_arithmetic(self.kind_at(self.current + 2)),
-                _ => false,
+            // `(N + 1) * 2`, `((N + 1) * 2)`; `((i64, i64), i64)` is a type.
+            lex::TokenKind::LeftParen => {
+                let mut inside = self.current + 1;
+                while self.kind_at(inside) == lex::TokenKind::LeftParen {
+                    inside += 1;
+                }
+                match self.kind_at(inside) {
+                    lex::TokenKind::Integer => true,
+                    lex::TokenKind::Identifier => is_arithmetic(self.kind_at(inside + 1)),
+                    _ => false,
+                }
             },
             _ => false,
         }

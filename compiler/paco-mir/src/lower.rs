@@ -31,7 +31,7 @@ use crate::body::{
 };
 use crate::comptime::{ComptimeKey, ComptimeValue, splice_sites};
 use crate::generator::RESUME_PARAMS;
-use crate::impls::{ImplTable, block_owner, is_qualified, method_symbol};
+use crate::impls::{ImplTable, block_owner, is_qualified, method_symbol, primitive_owner};
 use crate::type_layout::TypeLayouts;
 use closure::Captured;
 
@@ -4529,6 +4529,7 @@ impl<'a> Lowerer<'a> {
             let call_args = self.lower_operand_values(args);
             return self.cell_call("new", call_args, ty);
         }
+        let type_name = primitive_owner(type_name);
         let qualified = format!("{type_name}::{function}");
         if self.registry.function(&qualified).is_some_and(is_builtin_grad) {
             return self.lower_grad(args, call_expr);

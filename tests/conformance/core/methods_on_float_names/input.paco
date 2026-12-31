@@ -1,0 +1,26 @@
+module main;
+
+methods f64 {
+    fn twice(&self) -> f64 {
+        self * 2.0
+    }
+
+    fn half() -> f64 {
+        0.5
+    }
+}
+
+methods float {
+    fn thrice(&self) -> float {
+        self * 3.0
+    }
+
+    fn third() -> float {
+        0.25
+    }
+}
+
+fn main() {
+    print((1.5.twice(), 1.5.thrice()));
+    print((f64::half(), float::half(), f64::third(), float::third()));
+}
