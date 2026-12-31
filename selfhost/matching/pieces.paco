@@ -39,7 +39,7 @@ const WIDEST_SHOWN: u64 = 0xFFFF;
 
 fn scalar_at(position: Position, is_chars: bool) -> Scalar {
     if is_chars {
-        if let Some(value) = lex::char_from_code(position.magnitude as i64) {
+        if let Some(value) = char::from_u32(position.magnitude as u32) {
             return Scalar::Char(value);
         }
     }

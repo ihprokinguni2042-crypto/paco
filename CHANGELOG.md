@@ -43,6 +43,13 @@ prints it.
 
 ### Added
 
+- Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
+  `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
+  `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
+  like, `to_digit` and `len_utf8` on `char`
+  ([#699](https://github.com/pacolang/paco/issues/699)).
+- `char::from_u32(code)` gives the character of a code point, or `None`
+  ([#649](https://github.com/pacolang/paco/issues/649)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
   ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file
@@ -66,6 +73,9 @@ prints it.
 
 ### Fixed
 
+- A function that a `methods` block gives a primitive can be generic or return a type with
+  arguments, such as `Option<char>`. It crashed the compiler
+  ([#700](https://github.com/pacolang/paco/issues/700)).
 - A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
   another iterator gives can be used again after it went into a tuple or an array
   ([#696](https://github.com/pacolang/paco/issues/696)).

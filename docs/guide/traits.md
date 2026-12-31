@@ -165,10 +165,10 @@ fields. A type that can be ordered compares with `a < b`, not only with `cmp`.
 
 ## Iterators
 
-A type with `next` gets the methods of every iterator. `map`, `filter`, `take`,
-`skip`, `enumerate`, `zip` and `chain` do nothing until something walks them.
-`collect`, `fold`, `count`, `find`, `position`, `any`, `all`, `min`, `max`, `nth` and
-`last` walk them.
+A type with `next` gets the methods of every iterator. `map`, `filter`,
+`filter_map`, `take`, `take_while`, `skip`, `skip_while`, `enumerate`, `zip` and `chain`
+do nothing until something walks them. `collect`, `fold`, `sum`, `count`, `find`,
+`position`, `any`, `all`, `min`, `max`, `nth` and `last` walk them.
 
 ```paco
 module main;

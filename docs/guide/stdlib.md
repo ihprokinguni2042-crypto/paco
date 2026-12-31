@@ -44,7 +44,7 @@ fn main() {
 
 | Type | Methods |
 |---|---|
-| `Vec<T>` | `push(v)` `pop()` `insert(i, v)` `remove(i)` `set(i, v)` `len()` `is_empty()` `first()` `last()` `get(i)` `clear()` `truncate(n)` `extend(vec)` `reverse()` `swap(i, j)` `sort()` `sort_by(compare)` `contains(&v)` `iter()` `clone()` |
+| `Vec<T>` | `push(v)` `pop()` `insert(i, v)` `remove(i)` `set(i, v)` `len()` `is_empty()` `first()` `last()` `get(i)` and their `_mut` forms, `clear()` `truncate(n)` `extend(vec)` `retain(keep)` `reverse()` `swap(i, j)` `sort()` `sort_by(compare)` `sort_by_key(key)` `contains(&v)` `iter()` `clone()` |
 | `Vec<string>` | `join(&separator)` |
 | `Map<K, V>` | `insert(k, v)` `get(&k)` `get_or_insert(k, v)` `remove(&k)` `contains_key(&k)` `len()` `iter()` `clone()` |
 | `Set<T>` | `insert(v)` `remove(&v)` `contains(&v)` `len()` `iter()` `clone()` |
@@ -93,6 +93,9 @@ fn main() {
   character. A string can't be indexed. `as_bytes()` is a `&[]u8` of the text, and
   `to_bytes()` a copy to change.
 - `to_lower` and `to_upper` change ASCII letters.
+- A `char` has `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`,
+  `is_ascii_lowercase`, `is_ascii_uppercase`, `is_ascii_whitespace`, `to_digit(radix)`
+  and `len_utf8`.
 - Build a long text in a `StringBuf`. `a + b` in a loop copies it each time.
 
 ## Files, programs and the environment

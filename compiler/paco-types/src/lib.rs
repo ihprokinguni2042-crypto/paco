@@ -5983,7 +5983,7 @@ fn infer_cast(
                 span,
                 format!("cannot cast {} to char: only a `u8` converts to `char`", source_ty.name()),
             )
-            .with_note("convert to `u8` first if the value fits: `x as u8 as char`"),
+            .with_note("`char::from_u32(x as u32)` gives an `Option<char>`; what fits in a `u8` is `x as u8 as char`"),
         );
         return Type::Error;
     }

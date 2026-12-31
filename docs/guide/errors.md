@@ -102,7 +102,9 @@ Without the block, `?` is `PACO-E0324`. For a single use, `map_err` is shorter:
 | `unwrap_or_else(\|\| ..)` | `unwrap_or_else(\|error\| ..)` |
 | `map(\|value\| ..)` | `map(\|value\| ..)` |
 | `and_then(\|value\| option)` | `and_then(\|value\| result)` |
-| `ok_or(error)`, `ok_or_else(\|\| error)` | `map_err(\|error\| ..)`, `ok()` |
+| `or(option)`, `or_else(\|\| option)` | `or_else(\|error\| result)` |
+| `filter(\|value\| bool)`, `is_some_and(\|value\| bool)` | |
+| `ok_or(error)`, `ok_or_else(\|\| error)` | `map_err(\|error\| ..)`, `ok()`, `err()` |
 | `take()` moves it out of a `&mut` place and leaves `None` | |
 
 They consume the value. To look inside without consuming, `match` on a borrow.

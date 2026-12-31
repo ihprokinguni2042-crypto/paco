@@ -70,7 +70,7 @@ fn main() {
 - A literal takes the type its context expects, and is `i64` or `f64` without one. A
   literal that doesn't fit is an error.
 - No number converts by itself. Write `x as f64`. `as` never panics: it truncates or
-  extends an integer, and a float that doesn't fit becomes the nearest value. Only a `u8` converts to a `char`.
+  extends an integer, and a float that doesn't fit becomes the nearest value. Only a `u8` converts to a `char`; `char::from_u32(code)` gives an `Option<char>`.
 - An overflow panics in a debug build and wraps with `--release`. Say what you mean
   with `wrapping_add`, `saturating_add`, `checked_add` or `overflowing_add`, which
   exist for `sub`, `mul`, `div` and `rem` too.

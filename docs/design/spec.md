@@ -1051,6 +1051,10 @@ and `Eq`; the closures are plain `fn(..) -> ..` parameters:
 | `and_then(f: fn(T) -> Option<U>) -> Option<U>` | `and_then(f: fn(T) -> Result<U, E>) -> Result<U, E>` |
 | `ok_or(err: E) -> Result<T, E>` | `map_err(f: fn(E) -> F) -> Result<T, F>` |
 | `ok_or_else(f: fn() -> E) -> Result<T, E>` | `ok() -> Option<T>` |
+| `or(other: Option<T>) -> Option<T>` | `err() -> Option<E>` |
+| `or_else(f: fn() -> Option<T>) -> Option<T>` | `or_else(f: fn(E) -> Result<T, F>) -> Result<T, F>` |
+| `filter(f: fn(&T) -> bool) -> Option<T>` | |
+| `is_some_and(f: fn(T) -> bool) -> bool` | |
 
 ```paco
 let port = env_var("PORT").and_then(|s| s.parse_int()).unwrap_or(8080);
@@ -1405,6 +1409,8 @@ takes the iterator and gives another; a consumer walks it.
 |---|---|---|
 | `map<U>(self, f: fn(Self::Item) -> U)` | `MappedIter<Self, Self::Item, U>` | `U` |
 | `filter(self, f: fn(&Self::Item) -> bool)` | `FilterIter<Self, Self::Item>` | `Self::Item` |
+| `filter_map<U>(self, f: fn(Self::Item) -> Option<U>)` | `FilterMapIter<Self, Self::Item, U>` | `U` |
+| `take_while(self, f: fn(&Self::Item) -> bool)`, `skip_while(..)` | `TakeWhileIter<Self, Self::Item>`, `SkipWhileIter<Self, Self::Item>` | `Self::Item` |
 | `take(self, n: i64)`, `skip(self, n: i64)` | `TakeIter<Self>`, `SkipIter<Self>` | `Self::Item` |
 | `enumerate(self)` | `EnumerateIter<Self>` | `(i64, Self::Item)`, from 0 |
 | `zip<B: Iter>(self, other: B)` | `ZipIter<Self, B>` | `(Self::Item, B::Item)`; ends with the shorter |
@@ -1414,6 +1420,7 @@ takes the iterator and gives another; a consumer walks it.
 |---|---|
 | `collect<C: FromIter<Self::Item>>(self)` | `C` |
 | `fold<B>(self, init: B, f: fn(B, Self::Item) -> B)` | `B` |
+| `sum(self)`, where `Self::Item: Numeric + Copy + Add` | `Self::Item`, 0 for no items |
 | `count(self)` | `i64` |
 | `last(self)`, `nth(&mut self, n: i64)` | `Option<Self::Item>`; `nth` consumes `n + 1` items |
 | `find(&mut self, f: fn(&Self::Item) -> bool)` | `Option<Self::Item>`, the first match |
@@ -2836,6 +2843,7 @@ element was there. The lookups
 stays usable; `insert` and `get_or_insert` take it by value because they store
 it, and `k.clone()` keeps a copy when the key is needed again. `Vec<T>` and `[]T`
 have `sort()` for `T: Ord` and `sort_by(compare)`, both stable and O(n log n);
+`Vec<T>` also has `sort_by_key(key)`, which is stable too, and `retain(keep)`.
 `sort()` orders floats by the IEEE total order.
 
 `Vec<T>` also has `pop() -> Option<T>`, `remove(i) -> T`, `insert(i, value)`,

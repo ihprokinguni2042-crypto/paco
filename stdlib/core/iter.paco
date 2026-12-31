@@ -28,6 +28,59 @@ pub struct FilterIter<I: Iter<Item = T>, T> {
     }
 }
 
+/// What `Iter::filter_map` returns.
+pub struct FilterMapIter<I: Iter<Item = T>, T, U> {
+    source: I,
+    f: fn(T) -> Option<U>,
+
+    pub fn next(&mut self) -> Option<U> {
+        while let Option::Some(item) = self.source.next() {
+            let made = (self.f)(item);
+            if made.is_some() {
+                return made;
+            }
+        }
+        Option::None
+    }
+}
+
+/// What `Iter::take_while` returns.
+pub struct TakeWhileIter<I: Iter<Item = T>, T> {
+    source: I,
+    f: fn(&T) -> bool,
+    done: bool,
+
+    pub fn next(&mut self) -> Option<T> {
+        if self.done {
+            return Option::None;
+        }
+        if let Option::Some(item) = self.source.next() {
+            if (self.f)(&item) {
+                return Option::Some(item);
+            }
+        }
+        self.done = true;
+        Option::None
+    }
+}
+
+/// What `Iter::skip_while` returns.
+pub struct SkipWhileIter<I: Iter<Item = T>, T> {
+    source: I,
+    f: fn(&T) -> bool,
+    started: bool,
+
+    pub fn next(&mut self) -> Option<T> {
+        while let Option::Some(item) = self.source.next() {
+            if self.started || !(self.f)(&item) {
+                self.started = true;
+                return Option::Some(item);
+            }
+        }
+        Option::None
+    }
+}
+
 /// What `Iter::take` returns.
 pub struct TakeIter<I: Iter> {
     source: I,
