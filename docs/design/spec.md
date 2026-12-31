@@ -1395,8 +1395,10 @@ and the floats, `Hash` on the same types except the floats, and `Display` and `C
 on all of them. A tuple satisfies `Eq`, `Ord`, `Hash`, `Clone` or `Display` when each of
 its elements does: `cmp` is that of the first elements that differ, and `clone` clones
 the elements in order. The methods of `Eq`, `Ord`, `Hash` and `Display` can be called on
-them directly (`a.cmp(&b)`) or through a bound; `cmp` on a primitive is -1, 0 or 1, and on floats it
-follows the IEEE total order, as `sort()` does. Calling a method through a reference looks through to the referent
+them directly (`a.cmp(&b)`) or through a bound; `cmp` on a primitive is -1, 0 or 1. On floats
+it orders the numbers as the IEEE total order does (`-inf`, the negative numbers, `-0.0`,
+`0.0`, the positive numbers, `inf`) and puts every NaN after `inf`, whatever its sign and
+payload; two NaNs give 0. `==` and `<` are not affected. Calling a method through a reference looks through to the referent
 (`r.clone()` on a `&User` gives a `User`). A bound is stricter, and a reference type
 satisfies only these:
 
@@ -2878,7 +2880,7 @@ stays usable; `insert` and `get_or_insert` take it by value because they store
 it, and `k.clone()` keeps a copy when the key is needed again. `Vec<T>` and `[]T`
 have `sort()` for `T: Ord` and `sort_by(compare)`, both stable and O(n log n);
 `Vec<T>` also has `sort_by_key(key)`, which is stable too, and `retain(keep)`.
-`sort()` orders floats by the IEEE total order.
+`sort()` orders floats as `cmp` does, so every NaN goes to the end.
 
 `Vec<T>` also has `pop() -> Option<T>`, `remove(i) -> T`, `insert(i, value)`,
 `truncate(len)`, `clear()`, `is_empty()`, `last() -> Option<&T>` (a borrow, like
