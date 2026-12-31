@@ -327,14 +327,22 @@ fn reject_warnings(reporter: &Reporter, sources: &SourceMap) -> Result<(), Strin
     Err(format!("{}{prefix}`--deny-warnings` makes the warnings errors", emit(reporter, sources)))
 }
 
-/// Makes each `todo()` an error, for a release build. Gives whether there is one.
-fn refuse_todos(reporter: &mut Reporter) -> bool {
+fn require_main(module: &Module, reporter: &mut Reporter, sources: &SourceMap) -> Result<(), String> {
+    if lowering::entry_function(module).is_some() {
+        return Ok(());
+    }
+    reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
+    Err(emit(reporter, sources))
+}
+
+/// Makes each `todo()` an error, for a release build.
+fn refuse_todos(reporter: &mut Reporter, sources: &SourceMap) -> Result<(), String> {
     let mut found = false;
     for diagnostic in reporter.diagnostics_mut().iter_mut().filter(|it| it.code() == "PACO-L0004") {
         diagnostic.refuse("PACO-E1011", "`todo()` cannot be compiled in a release build");
         found = true;
     }
-    found
+    if found { Err(emit(reporter, sources)) } else { Ok(()) }
 }
 
 /// `emit` after the hints that need to see past the failing file (`apply_stdlib_method_hint`).
@@ -2431,11 +2439,7 @@ fn compile_parsed_module(
     apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
     let checked = checked.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
 
-    if lowering::entry_function(&module).is_none() {
-        reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
-        return Err(emit(&reporter, &sources));
-    }
-
+    require_main(&module, &mut reporter, &sources)?;
     let (link_mode, triple) =
         resolve_link_target(&module, &discovered, requested_target.as_deref(), link, &sources, &mut reporter)?;
 
@@ -2445,8 +2449,8 @@ fn compile_parsed_module(
     let mut externs = program_extern_signatures(&module, &discovered, &layouts);
     let mut module_contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
         .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
-    if release && refuse_todos(&mut reporter) {
-        return Err(emit(&reporter, &sources));
+    if release {
+        refuse_todos(&mut reporter, &sources)?;
     }
     label_origins(&mut module_contexts, &sources);
     layouts.set_impls(module_contexts[0].registry.shared_impls());
