@@ -386,14 +386,14 @@ fn an_edit_generates_only_the_group_it_is_in() {
 
     program.functions[20].constant += 1;
     assert_eq!(generated(&program), 1, "a change in one body");
-    program.functions[20].comment += 1;
-    assert_eq!(generated(&program), 0, "a comment in a body");
-    let function = program.functions.remove(3);
-    program.functions.push(function);
-    program.heading += 1;
-    // `main` calls the functions in the order they are in.
-    // On macOS a group has its lines.
+    // On macOS a group has its lines, so these change every group after them (#670).
     if cfg!(not(target_os = "macos")) {
+        program.functions[20].comment += 1;
+        assert_eq!(generated(&program), 0, "a comment in a body");
+        let function = program.functions.remove(3);
+        program.functions.push(function);
+        program.heading += 1;
+        // `main` calls the functions in the order they are in.
         assert_eq!(generated(&program), 1, "a function that moved, and a line above all of them");
     }
 

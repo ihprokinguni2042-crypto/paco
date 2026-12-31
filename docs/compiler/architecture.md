@@ -1007,8 +1007,9 @@ struct Diagnostic {
 }
 ```
 
-`paco explain <code>` prints a code's registry entry (embedded at build time),
-and `paco shapes <file>` prints the type of every `let` with dimensions and where
+`paco explain <code>` prints a code's registry entry (embedded at build time).
+Codes are case-insensitive; the `PACO-` prefix is optional. `paco shapes <file>`
+prints the type of every `let` with dimensions and where
 each name in it was bound. Every command but `paco run` has a form for tools
 (§17.3).
 
@@ -1270,9 +1271,11 @@ and a group stays in the cache as `objects/<key>.o`. `paco build`, `paco run` an
   panic at. Every build writes one more object from that: the location tables
   (§16) and the DWARF of all the groups. On macOS `dsymutil` reads the DWARF of
   the object that has the code, so there each group has its own, and its key has
-  the lines.
+  the lines: an edit that adds a line generates each group with a function below it
+  ([#670](https://github.com/pacolang/paco/issues/670)).
 - **A clean build** makes the same groups in the same order, so its binary is the
-  same byte for byte. `paco-driver/tests/incremental.rs` makes random edits to
+  same byte for byte. On macOS that needs the cache at the same path, which the
+  binary has. `paco-driver/tests/incremental.rs` makes random edits to
   programs and compares each build with a clean one; `PACO_RANDOM_EDITS=1000` sets
   how many. `PACO_CACHE_VERIFY=1` generates every group again and fails, naming its
   functions, when the cache has something else.
