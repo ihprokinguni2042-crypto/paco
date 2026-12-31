@@ -195,7 +195,7 @@ The [ecosystem guide](docs/ecosystem.md) explains how libraries are versioned se
 <details>
 <summary>Working on Paco</summary>
 
-The [compiler](compiler/) and [runtime](runtime/) are written in Rust. The [standard library](stdlib/) is written in Paco. See the [compiler architecture](docs/compiler/architecture.md), [ecosystem](docs/ecosystem.md) and [roadmap](docs/implementation/requirements.md). [`selfhost/`](selfhost/) holds the start of a compiler written in Paco: the lexer, the parser, name resolution and `match` analysis.
+The [compiler](compiler/) and [runtime](runtime/) are written in Rust. The [standard library](stdlib/) is written in Paco. See the [compiler architecture](docs/compiler/architecture.md), [ecosystem](docs/ecosystem.md) and [roadmap](docs/implementation/requirements.md). [`selfhost/`](selfhost/) holds the start of a compiler written in Paco: the lexer, the parser, name resolution, `match` analysis and the types that declarations write.
 
 Start with an [issue](https://github.com/pacolang/paco/issues). Read [AGENTS.md](AGENTS.md), branch from `main` as `<type>/<issue>` and use [Conventional Commits](https://www.conventionalcommits.org/). Link the issue in your pull request.
 

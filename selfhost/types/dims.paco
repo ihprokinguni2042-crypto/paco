@@ -1,0 +1,417 @@
+module types;
+
+use pacoc/ast;
+use stdlib::string;
+
+// Dimensions: integer expressions over literals and const parameters, or
+// `Dyn`. Expressions are kept as canonical polynomials, so that two equal ones
+// have the same terms. The Rust compiler numbers the polynomials in a global
+// table; here they are plain values, compared term by term.
+
+#[derive(Copy, Clone, Eq, Ord)]
+pub enum DimOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+
+    fn of(op: ast::BinaryOp) -> Option<DimOp> {
+        match op {
+            ast::BinaryOp::Add => Some(DimOp::Add),
+            ast::BinaryOp::Sub => Some(DimOp::Sub),
+            ast::BinaryOp::Mul => Some(DimOp::Mul),
+            ast::BinaryOp::Div => Some(DimOp::Div),
+            ast::BinaryOp::Rem => Some(DimOp::Rem),
+            _ => None,
+        }
+    }
+
+    fn symbol(self) -> string {
+        match self {
+            DimOp::Add => "+",
+            DimOp::Sub => "-",
+            DimOp::Mul => "*",
+            DimOp::Div => "/",
+            DimOp::Rem => "%",
+        }
+    }
+
+    fn precedence(self) -> i64 {
+        match self {
+            DimOp::Add | DimOp::Sub => 1,
+            DimOp::Mul | DimOp::Div | DimOp::Rem => 2,
+        }
+    }
+}
+
+/// What a polynomial takes as an unknown.
+#[derive(Clone, Eq, Ord)]
+enum Atom {
+    Param(string),
+    /// A division, or an operation that overflows: equal only to itself.
+    Opaque(DimOp, Poly, Poly),
+}
+
+#[derive(Clone, Eq, Ord)]
+struct Power {
+    atom: Atom,
+    exponent: i64,
+}
+
+/// `coefficient * product(powers)`, the powers in the order of their atoms.
+#[derive(Clone, Eq, Ord)]
+struct Term {
+    powers: Vec<Power>,
+    coefficient: i64,
+
+    fn degree(&self) -> i64 {
+        let mut degree = 0;
+        for power in &self.powers {
+            degree += power.exponent;
+        }
+        degree
+    }
+}
+
+/// A sum of terms with different powers, in the order of the powers, none of
+/// them zero.
+#[derive(Clone, Eq, Ord)]
+struct Poly {
+    terms: Vec<Term>,
+
+    fn lit(value: i64) -> Poly {
+        let mut terms: Vec<Term> = Vec::new();
+        if value != 0 {
+            terms.push(Term { powers: Vec::new(), coefficient: value });
+        }
+        Poly { terms }
+    }
+
+    fn atom(atom: Atom) -> Poly {
+        let mut powers: Vec<Power> = Vec::new();
+        powers.push(Power { atom, exponent: 1 });
+        let mut terms: Vec<Term> = Vec::new();
+        terms.push(Term { powers, coefficient: 1 });
+        Poly { terms }
+    }
+
+    fn as_lit(&self) -> Option<i64> {
+        match self.terms.len() {
+            0 => Some(0),
+            1 if self.terms[0].powers.is_empty() => Some(self.terms[0].coefficient),
+            _ => None,
+        }
+    }
+
+    /// Adds `coefficient * powers`; false when a coefficient overflows.
+    fn add(&mut self, powers: &Vec<Power>, coefficient: i64) -> bool {
+        let mut index = 0;
+        while index < self.terms.len() && self.terms[index].powers.cmp(powers) < 0 {
+            index += 1;
+        }
+        if index == self.terms.len() || self.terms[index].powers != *powers {
+            if coefficient != 0 {
+                self.terms.insert(index, Term { powers: powers.clone(), coefficient });
+            }
+            return true;
+        }
+        match self.terms[index].coefficient.checked_add(coefficient) {
+            Some(0) => { let _ = self.terms.remove(index); }
+            Some(sum) => self.terms[index].coefficient = sum,
+            None => return false,
+        }
+        true
+    }
+
+    fn render(&self) -> string {
+        if self.terms.is_empty() {
+            return "0";
+        }
+        let mut lines: Vec<RenderedTerm> = Vec::new();
+        for term in &self.terms {
+            lines.push(RenderedTerm {
+                degree: term.degree(),
+                factors: render_powers(&term.powers, self.terms.len() == 1 && term.coefficient == 1),
+                coefficient: term.coefficient
+            });
+        }
+        lines.sort_by(|a, b| if a.degree != b.degree { b.degree - a.degree } else { a.factors.cmp(&b.factors) });
+        let mut out = StringBuf::new();
+        for index in 0..lines.len() {
+            let line = &lines[index];
+            let is_negative = line.coefficient < 0;
+            if index > 0 {
+                out.push_str(if is_negative { " - " } else { " + " });
+            } else if is_negative {
+                out.push('-');
+            }
+            out.push_str(line.text());
+        }
+        out.to_string()
+    }
+
+    fn any_name(&self, test: fn(&string) -> bool) -> bool {
+        for name in self.names() {
+            if test(&name) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Every name the polynomial mentions, including inside opaque terms.
+    fn names(&self) -> Vec<string> {
+        let mut names: Vec<string> = Vec::new();
+        for term in &self.terms {
+            for power in &term.powers {
+                match &power.atom {
+                    Atom::Param(name) => names.push(name.clone()),
+                    Atom::Opaque(_, left, right) => {
+                        names.extend(left.names());
+                        names.extend(right.names());
+                    }
+                }
+            }
+        }
+        names
+    }
+}
+
+struct RenderedTerm {
+    degree: i64,
+    factors: string,
+    coefficient: i64,
+
+    /// The term without its sign.
+    fn text(&self) -> string {
+        let zero: u64 = 0;
+        let bits = self.coefficient as u64;
+        let magnitude = if self.coefficient < 0 { zero.wrapping_sub(bits) } else { bits };
+        if self.degree == 0 {
+            magnitude.to_string()
+        } else if magnitude == 1 {
+            self.factors.clone()
+        } else {
+            magnitude.to_string() + " * " + self.factors
+        }
+    }
+}
+
+fn render_powers(powers: &Vec<Power>, is_alone: bool) -> string {
+    let mut factors: Vec<string> = Vec::new();
+    for power in powers {
+        let text = match &power.atom {
+            Atom::Param(name) => name.clone(),
+            Atom::Opaque(op, left, right) => {
+                let text = render_operand(left) + " " + op.symbol() + " " + render_operand(right);
+                if is_alone && powers.len() == 1 && power.exponent == 1 { text } else { "(" + text + ")" }
+            }
+        };
+        for _ in 0..power.exponent {
+            factors.push(text.clone());
+        }
+    }
+    factors.sort();
+    factors.join(&" * ")
+}
+
+fn render_operand(poly: &Poly) -> string {
+    let text = poly.render();
+    if text.contains(&" ") || text.starts_with(&"-") { "(" + text + ")" } else { text }
+}
+
+fn apply(op: DimOp, left: &Poly, right: &Poly) -> Poly {
+    let result = match (left.as_lit(), right.as_lit()) {
+        (Some(a), Some(b)) => folded(op, a, b),
+        _ => match op {
+            DimOp::Add => combine(left, right, 1),
+            DimOp::Sub => combine(left, right, -1),
+            DimOp::Mul => product(left, right),
+            DimOp::Div | DimOp::Rem => None,
+        },
+    };
+    match result {
+        Some(poly) => poly,
+        None => Poly::atom(Atom::Opaque(op, left.clone(), right.clone())),
+    }
+}
+
+fn folded(op: DimOp, a: i64, b: i64) -> Option<Poly> {
+    let value = match op {
+        DimOp::Add => a.checked_add(b),
+        DimOp::Sub => a.checked_sub(b),
+        DimOp::Mul => a.checked_mul(b),
+        DimOp::Div => a.checked_div(b),
+        DimOp::Rem => a.checked_rem(b),
+    };
+    Some(Poly::lit(value?))
+}
+
+fn combine(left: &Poly, right: &Poly, sign: i64) -> Option<Poly> {
+    let mut out = left.clone();
+    for term in &right.terms {
+        if !out.add(&term.powers, term.coefficient.checked_mul(sign)?) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn product(left: &Poly, right: &Poly) -> Option<Poly> {
+    let mut out = Poly::lit(0);
+    for a in &left.terms {
+        for b in &right.terms {
+            let powers = merge(&a.powers, &b.powers);
+            if !out.add(&powers, a.coefficient.checked_mul(b.coefficient)?) {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+fn merge(left: &Vec<Power>, right: &Vec<Power>) -> Vec<Power> {
+    let mut out: Vec<Power> = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    while i < left.len() && j < right.len() {
+        let order = left[i].atom.cmp(&right[j].atom);
+        if order < 0 {
+            out.push(left[i].clone());
+            i += 1;
+        } else if order > 0 {
+            out.push(right[j].clone());
+            j += 1;
+        } else {
+            out.push(Power { atom: left[i].atom.clone(), exponent: left[i].exponent + right[j].exponent });
+            i += 1;
+            j += 1;
+        }
+    }
+    while i < left.len() {
+        out.push(left[i].clone());
+        i += 1;
+    }
+    while j < right.len() {
+        out.push(right[j].clone());
+        j += 1;
+    }
+    out
+}
+
+/// The form a user wrote, and how tightly it binds.
+#[derive(Clone)]
+struct WrittenForm {
+    text: string,
+    precedence: i64,
+}
+
+/// A dimension expression: its canonical polynomial, plus the form the user
+/// wrote when it differs.
+#[derive(Clone)]
+pub struct ConstExpr {
+    poly: Poly,
+    form: Option<WrittenForm>,
+
+    pub fn lit(value: i64) -> ConstExpr {
+        ConstExpr { poly: Poly::lit(value), form: None }
+    }
+
+    pub fn param(name: string) -> ConstExpr {
+        ConstExpr { poly: Poly::atom(Atom::Param(name)), form: None }
+    }
+
+    pub fn binary(op: DimOp, left: &ConstExpr, right: &ConstExpr) -> ConstExpr {
+        let parent = op.precedence();
+        let (left_min, right_min) = match op {
+            DimOp::Add | DimOp::Mul => (parent, parent),
+            DimOp::Sub => (parent, parent + 1),
+            DimOp::Div | DimOp::Rem => (parent + 1, parent + 1),
+        };
+        let text = left.operand(left_min) + " " + op.symbol() + " " + right.operand(right_min);
+        ConstExpr { poly: apply(op, &left.poly, &right.poly), form: Some(WrittenForm { text, precedence: parent }) }
+    }
+
+    pub fn neg(inner: &ConstExpr) -> ConstExpr {
+        let text = "-" + inner.operand(3);
+        ConstExpr { poly: apply(DimOp::Sub, &Poly::lit(0), &inner.poly), form: Some(WrittenForm { text, precedence: 3 }) }
+    }
+
+    fn operand(&self, min: i64) -> string {
+        let mut text = self.name();
+        let mut precedence = 3;
+        if let Some(form) = &self.form {
+            precedence = form.precedence;
+        } else if text.contains(&" + ") || text.contains(&" - ") {
+            precedence = 1;
+        } else if text.contains(&" ") || text.starts_with(&"-") {
+            precedence = 2;
+        }
+        if precedence < min { "(" + text + ")" } else { text }
+    }
+
+    pub fn as_lit(&self) -> Option<i64> {
+        self.poly.as_lit()
+    }
+
+    /// The parameter this expression is, when it is exactly one parameter.
+    pub fn as_param(&self) -> Option<string> {
+        if self.poly.terms.len() != 1 {
+            return None;
+        }
+        let term = &self.poly.terms[0];
+        if term.coefficient != 1 || term.powers.len() != 1 || term.powers[0].exponent != 1 {
+            return None;
+        }
+        match &term.powers[0].atom {
+            Atom::Param(name) => Some(name.clone()),
+            Atom::Opaque(_, _, _) => None,
+        }
+    }
+
+    /// Whether any name the expression mentions satisfies `test`.
+    pub fn any_name(&self, test: fn(&string) -> bool) -> bool {
+        self.poly.any_name(test)
+    }
+
+    pub fn normal_form(&self) -> string {
+        self.poly.render()
+    }
+
+    pub fn name(&self) -> string {
+        match &self.form {
+            Some(form) => form.text.clone(),
+            None => self.normal_form(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Dim {
+    Const(ConstExpr),
+    Dyn,
+
+    pub fn name(&self) -> string {
+        match self {
+            Dim::Const(expr) => expr.name(),
+            Dim::Dyn => "Dyn",
+        }
+    }
+}
+
+/// A lone parameter reference stays a `Type::Generic`, so ordinary generic
+/// binding covers it; anything else is a `Type::Dim`.
+pub fn dim_type(dim: Dim) -> Type {
+    if let Dim::Const(expr) = &dim {
+        if let Some(name) = expr.as_param() {
+            return Type::Generic(name);
+        }
+    }
+    Type::Dim(dim)
+}
+
+/// `?b` as written in a return or field type, before a consumer opens it.
+fn is_existential(name: &string) -> bool {
+    name.starts_with(&"?")
+}
