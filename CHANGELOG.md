@@ -56,7 +56,8 @@ prints it.
   `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
   like, `to_digit` and `len_utf8` on `char`
   ([#699](https://github.com/pacolang/paco/issues/699)).
-- Integers have `min`, `max`, `clamp`, `pow`, `abs`, `signum` and `rem_euclid`. `f64` and
+- Integers have `min`, `max`, `clamp` and `pow`, and signed ones also `abs`, `signum` and
+  `rem_euclid`. `f64` and
   `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
   the text with that many decimals. `collect` joins an iterator of `string` into one
   `string` ([#704](https://github.com/pacolang/paco/issues/704)).

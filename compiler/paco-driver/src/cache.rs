@@ -424,7 +424,7 @@ impl Cache {
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
-            .is_none_or(|age| age >= self.policy.touch_interval);
+            .is_none_or(|age| age >= self.policy.touch_interval.min(IN_USE / 2));
         if stale && let Ok(file) = fs::File::options().append(true).open(path) {
             let _ = file.set_modified(SystemTime::now());
         }

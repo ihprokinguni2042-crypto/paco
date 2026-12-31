@@ -76,7 +76,7 @@ fn main() {
   exist for `sub`, `mul`, `div` and `rem` too.
 - Integer `/` rounds toward zero. Division by zero and an index out of bounds panic.
 - Integers have `min`, `max`, `clamp(low, high)` and `pow(n)`, and the signed ones
-  `abs`, `signum` and `rem_euclid(n)`, a remainder that is never negative. Floats have
+  `abs`, `signum` and `rem_euclid(n)`, a remainder that is never negative. `f64` and `f32` have
   `min`, `max`, `clamp`, `abs`, `sqrt`, `powf`, `floor`, `ceil`, `round`, `trunc` and
   `is_nan`.
 - `price.to_fixed(2)` is the text of a float with two decimals: `"1.50"`.

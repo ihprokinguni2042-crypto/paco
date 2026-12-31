@@ -2046,6 +2046,7 @@ fn check_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, report
             check_channel_crossing(expr, program, reporter);
             check_call(callee, args, program, state, reporter);
             if matches!(callee.as_ref(), Expr::Ident(name, _) if (name == "panic" || name == "todo") && !program.functions.contains_key(name))
+                && state.get(callee).is_none()
             {
                 state.reachable = false;
             }
