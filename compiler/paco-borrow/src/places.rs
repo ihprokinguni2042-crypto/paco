@@ -2,7 +2,7 @@
 //! of a place borrows.
 
 use super::{
-    BorrowOrigin, Expr, OwnershipState, Program, Span, Ty, UnaryOp, borrow_origins_from_expr,
+    BorrowOrigin, Expr, Owner, OwnershipState, Program, Span, Ty, UnaryOp, borrow_origins_from_expr,
     borrow_owners_or_temporary, expr_ty, extend_place_path, is_unique_borrow, kept_origins, place_root,
     ty_may_hold_borrow,
 };
@@ -16,7 +16,7 @@ fn place_base(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-fn is_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
+pub(super) fn is_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
     matches!(program.expr_types.get(expr), Some(paco_types::Type::Borrow { .. }))
         || matches!(expr_ty(expr, program, state), Some(Ty::Borrow { .. }))
 }
@@ -31,7 +31,30 @@ fn is_behind_raw_pointer(expr: &Expr, program: &Program, state: &OwnershipState)
         .is_some_and(is_raw)
 }
 
-/// The origins of `&expr` or `&mut expr`.
+/// The origins of `&expr` or `&mut expr`. `&reference` is of the local too, and
+/// not only of what that points to.
+pub(super) fn borrow_expr_origins(
+    expr: &Expr,
+    mutable: bool,
+    span: Span,
+    program: &Program,
+    state: &OwnershipState,
+) -> Vec<BorrowOrigin> {
+    let mut origins = place_borrow_origins(expr, mutable, span, program, state);
+    // `self` stands for what it points to, so `&self` is no borrow of a borrow.
+    if matches!(expr, Expr::Ident(..))
+        && matches!(program.expr_types.get(expr), Some(paco_types::Type::Borrow { .. }))
+        && let Some(local) = state.place(expr)
+    {
+        origins.retain(|origin| origin.owner.id != local.id);
+        let owner = Owner { is_reference: true, ..local };
+        let own = BorrowOrigin { owner, mutable, created_at: span, local_escape: false, field_path: None };
+        origins.insert(0, own);
+    }
+    origins
+}
+
+/// The origins of a borrow of the place `expr`.
 ///
 /// A place reached through a borrow belongs to what the borrow is of, and not
 /// to the local or the temporary that holds it: `&self.inner().items` borrows
@@ -47,7 +70,11 @@ pub(super) fn place_borrow_origins(
         return Vec::new();
     }
     origins_behind(place_base(expr), program, state).unwrap_or_else(|| {
-        borrow_owners_or_temporary(expr, mutable, program, state)
+        let mut owners = borrow_owners_or_temporary(expr, mutable, program, state);
+        if !mutable && place_base(expr).is_some() {
+            owners = owners_behind(expr, owners, program, state);
+        }
+        owners
             .into_iter()
             .map(|(owner, mutable)| BorrowOrigin {
                 owner,
@@ -69,8 +96,41 @@ pub(super) fn receiver_borrow_origins(
     program: &Program,
     state: &OwnershipState,
 ) -> Vec<BorrowOrigin> {
-    origins_behind(Some(receiver), program, state)
-        .unwrap_or_else(|| place_borrow_origins(receiver, mutable, span, program, state))
+    if let Some(origins) = origins_behind(Some(receiver), program, state) {
+        return origins;
+    }
+    let mut origins = place_borrow_origins(receiver, mutable, span, program, state);
+    if reads_reference(receiver, program, state) {
+        origins.iter_mut().for_each(|origin| leave_reference(&mut origin.owner, receiver, state));
+    }
+    origins
+}
+
+/// The `owners` of a borrow taken through the place `expr`, which starts from a
+/// reference.
+pub(super) fn owners_behind(
+    expr: &Expr,
+    mut owners: Vec<(Owner, bool)>,
+    program: &Program,
+    state: &OwnershipState,
+) -> Vec<(Owner, bool)> {
+    if reads_reference(expr, program, state) {
+        owners.iter_mut().for_each(|(owner, _)| leave_reference(owner, expr, state));
+    }
+    owners
+}
+
+fn reads_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
+    place_root(expr).is_some_and(|root| is_reference(root, program, state))
+}
+
+/// Makes `owner` what the local that `expr` starts from points to, when it is
+/// that local. The caller owns what such a reference points to, so a borrow of
+/// it outlives the local.
+fn leave_reference(owner: &mut Owner, expr: &Expr, state: &OwnershipState) {
+    if owner.id.is_some() && owner.id == place_root(expr).and_then(|root| state.id(root)) {
+        owner.via = owner.id;
+    }
 }
 
 /// The origins that a method's receiver adds to those of its own value, when
@@ -149,7 +209,7 @@ pub(super) fn read_origins(expr: &Expr, program: &Program, state: &OwnershipStat
 fn leave_holder(origins: &mut Vec<BorrowOrigin>, program: &Program, state: &OwnershipState) {
     let holder = origins.iter().filter(|origin| !origin.owner.is_referent()).find_map(|origin| {
         let binding = state.binding_by_id(origin.owner.id)?;
-        let ty = binding.ty.as_ref().filter(|ty| !matches!(ty, Ty::Borrow { .. }))?;
+        let ty = binding.ty.as_ref().filter(|ty| origin.owner.is_reference || !matches!(ty, Ty::Borrow { .. }))?;
         let holds = |other: &BorrowOrigin| {
             other.owner.id == Some(binding.id) || binding.borrows.iter().any(|held| held.owner.id == other.owner.id)
         };

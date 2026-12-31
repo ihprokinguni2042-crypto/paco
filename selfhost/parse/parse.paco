@@ -1746,9 +1746,19 @@ struct Parser {
         }
         let guard = if self.matches(lex::TokenKind::If) { Some(self.expr()?) } else { None };
         self.consume(lex::TokenKind::FatArrow, "expected `=>` after match arm pattern")?;
-        let body = self.expr()?;
+        let body = self.arm_body()?;
         let span = self.span_between(start, body.span().end());
         Ok(ast::MatchArm { pattern, guard, body, span })
+    }
+
+    /// What an arm gives. One that starts with a block ends with it, as a
+    /// statement does: the pattern of the next arm may start with a `(`.
+    fn arm_body(&mut self) -> Result<ast::Expr, ParseError> {
+        if !self.starts_block_like() {
+            return self.expr();
+        }
+        let body = self.primary()?;
+        if self.check(lex::TokenKind::Dot) || self.check(lex::TokenKind::Question) { self.postfix(body) } else { Ok(body) }
     }
 
     fn select_expr(&mut self) -> Result<ast::Expr, ParseError> {
@@ -1763,7 +1773,7 @@ struct Parser {
             if is_default {
                 self.advance();
                 self.advance();
-                let body = self.bracketed_expr()?;
+                let body = self.bracketed(|p: &mut Parser| p.arm_body())?;
                 self.arm_separator(body.is_block_like(), "expected `,` after a select arm");
                 default = Some(expr_to_block(body));
                 continue;
@@ -1790,7 +1800,7 @@ struct Parser {
         }
         let operation = self.expr()?;
         self.consume(lex::TokenKind::FatArrow, "expected `=>` in select arm")?;
-        let body = self.expr()?;
+        let body = self.arm_body()?;
         let span = self.span_between(start, body.span().end());
         Ok(ast::SelectArm { binding, operation, body: expr_to_block(body), span })
     }

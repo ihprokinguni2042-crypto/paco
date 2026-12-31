@@ -1,0 +1,55 @@
+fn past_the_owner() -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    {
+        let mut names: Vec<string> = Vec::new();
+        names.push("a".clone());
+        if let Some(inner) = Some(&names) {
+            for name in inner {
+                kept.push(name);
+            }
+        }
+    }
+    kept.len()
+}
+
+fn past_a_change(names: &mut Vec<string>) -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    {
+        let inner: &mut Vec<string> = &mut *names;
+        for name in inner.iter() {
+            kept.push(name);
+        }
+    }
+    names.push("b".clone());
+    kept.len()
+}
+
+/// `&inner` borrows the local and not what it points to.
+fn the_reference_itself(names: &Vec<string>) -> i64 {
+    let mut kept: Vec<& &Vec<string>> = Vec::new();
+    {
+        let inner = names;
+        kept.push(&inner);
+    }
+    kept.len()
+}
+
+fn past_the_call(names: &Vec<string>) -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    let mut keep = |given: &Vec<string>| {
+        let inner = given;
+        for name in inner {
+            kept.push(name);
+        }
+    };
+    keep(names);
+    kept.len()
+}
+
+fn main() {
+    let mut names: Vec<string> = Vec::new();
+    print(past_the_owner());
+    print(past_a_change(&mut names));
+    print(the_reference_itself(&names));
+    print(past_the_call(&names));
+}

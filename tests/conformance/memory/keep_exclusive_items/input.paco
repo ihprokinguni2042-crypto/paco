@@ -1,0 +1,49 @@
+fn from_param(numbers: &mut Vec<i64>) -> i64 {
+    let mut kept: Vec<&mut i64> = Vec::new();
+    for number in numbers.iter_mut() {
+        kept.push(number);
+    }
+    for number in kept {
+        *number = *number + 1;
+    }
+    numbers[0]
+}
+
+fn main() {
+    let mut numbers = [1, 2, 3].iter().map(|n| *n).collect();
+    print(from_param(&mut numbers));
+
+    let mut kept: Vec<&mut i64> = Vec::new();
+    let whole = &mut numbers;
+    for number in whole.iter_mut() {
+        kept.push(number);
+    }
+    for number in kept {
+        *number = *number * 10;
+    }
+    print(numbers[2]);
+
+    let mut rows: Vec<Vec<i64>> = Vec::new();
+    rows.push(numbers.clone());
+    rows.push(numbers);
+    for row in rows.iter_mut() {
+        for cell in row.iter_mut() {
+            *cell = *cell + 1;
+        }
+        for cell in row {
+            *cell = *cell + 1;
+        }
+    }
+    print(rows[1][0]);
+
+    let mut cells: Vec<&mut i64> = Vec::new();
+    for row in rows.iter_mut() {
+        for cell in row.iter_mut() {
+            cells.push(cell);
+        }
+    }
+    for cell in cells {
+        *cell = 0;
+    }
+    print(rows[0][2]);
+}

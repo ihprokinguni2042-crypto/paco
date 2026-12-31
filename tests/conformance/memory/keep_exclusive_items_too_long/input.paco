@@ -1,0 +1,69 @@
+fn twice(numbers: &mut Vec<i64>) -> i64 {
+    let mut kept: Vec<&mut i64> = Vec::new();
+    for _ in 0..2 {
+        for number in numbers.iter_mut() {
+            kept.push(number);
+        }
+    }
+    kept.len()
+}
+
+fn the_same_element(numbers: &mut Vec<i64>) -> i64 {
+    let mut kept: Vec<&mut i64> = Vec::new();
+    for _ in 0..2 {
+        let number = &mut numbers[0];
+        kept.push(number);
+    }
+    kept.len()
+}
+
+fn after_it_moved(numbers: &mut Vec<i64>) -> i64 {
+    let mut kept: Vec<&mut i64> = Vec::new();
+    for number in numbers.iter_mut() {
+        kept.push(number);
+        *number = 2;
+    }
+    kept.len()
+}
+
+fn the_row_in_use(rows: &mut Vec<Vec<i64>>) {
+    for row in rows.iter_mut() {
+        for cell in row.iter_mut() {
+            row.push(1);
+            *cell = 1;
+        }
+    }
+}
+
+fn the_rows_in_use(rows: &mut Vec<Vec<i64>>) {
+    for row in rows.iter_mut() {
+        for cell in row.iter_mut() {
+            rows.push(Vec::new());
+            *cell = 1;
+        }
+    }
+}
+
+/// The type of `lists` doesn't say what its `Vec` holds.
+fn in_a_tuple() -> i64 {
+    let mut lists = (Vec::new(), 1);
+    {
+        let through = &mut lists;
+        let late = "b".clone();
+        let (texts, _) = through;
+        texts.push(&late);
+    }
+    let (texts, _) = lists;
+    texts.len()
+}
+
+fn main() {
+    let mut numbers: Vec<i64> = Vec::new();
+    let mut rows: Vec<Vec<i64>> = Vec::new();
+    print(twice(&mut numbers));
+    print(the_same_element(&mut numbers));
+    print(after_it_moved(&mut numbers));
+    the_row_in_use(&mut rows);
+    the_rows_in_use(&mut rows);
+    print(in_a_tuple());
+}

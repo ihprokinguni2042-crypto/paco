@@ -121,12 +121,12 @@ pub(crate) struct ImplInfo {
     known: bool,
     pub(crate) target: Type,
     pub(crate) args: Vec<Type>,
-    assoc: Vec<(String, Type)>,
+    pub(crate) assoc: Vec<(String, Type)>,
     /// The key of each method in `Program::methods` or `associated`, by the
     /// name the trait gives it.
     methods: HashMap<String, String>,
     bounds: Bounds,
-    span: Span,
+    pub(crate) span: Span,
     block: Option<NodeId>,
 }
 
@@ -890,11 +890,38 @@ impl Program {
     /// Records a qualified block of `module`, unless it overlaps one already
     /// recorded.
     pub(crate) fn collect_impl(&mut self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) {
-        let Some(trait_ref) = &block.trait_ref else { return };
+        let Some(info) = self.impl_header(block, own, reporter) else { return };
+        let assoc = info.assoc.clone();
+        let target = info.target.clone();
+        let type_name = if paco_syntax::defaults::is_default_block(block) {
+            let owner = default_owner(&info.trait_id);
+            self.defaults.push(info);
+            owner
+        } else {
+            self.impls.push(info);
+            target_type_name(&target).expect("`impl_header` accepted the target")
+        };
+        for method in &block.methods {
+            let key = format!("{type_name}::{}", method.name);
+            let bounds = self.record_bounds(key, &block.generics, method, Some(&target), &assoc);
+            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, &assoc, reporter);
+            self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
+            if ast::base_method_name(&method.name) == method.name {
+                let reason = "is of a qualified block, not the type's own";
+                self.uncounted.insert((type_name.clone(), method.name.clone()), reason);
+            }
+            self.insert_attached_signature(&type_name, method, signature, reporter);
+        }
+    }
+
+    /// What the header of a qualified block says, or `None` when it is not
+    /// valid or overlaps a block already recorded.
+    pub(crate) fn impl_header(&self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) -> Option<ImplInfo> {
+        let trait_ref = block.trait_ref.as_ref()?;
         let mut env = generic_substitutions(&ast::generic_names(&block.generics));
         let target = self.ty_from_ast(&block.target, &env, reporter);
         let is_default = paco_syntax::defaults::is_default_block(block);
-        let Some(type_name) = target_type_name(&target).or_else(|| is_default.then(|| "Self".to_string())) else {
+        if target_type_name(&target).is_none() && !is_default {
             if own && matches!(target, Type::Borrow { .. }) {
                 let message = format!("`methods {}` cannot implement a trait", target.name());
                 reporter.push(
@@ -908,15 +935,15 @@ impl Program {
                     "methods block target must be a known nominal type",
                 ));
             }
-            return;
-        };
+            return None;
+        }
         env.insert("Self".to_string(), target.clone());
         let (path, args, span): (_, &[Ty], _) = match trait_ref {
             Ty::Path(path, span) => (path, &[], *span),
             Ty::Generic { path, args, span } => (path, args, *span),
             other => {
                 reporter.push(Diagnostic::error("PACO-E0349", ty_span(other), "expected a trait after `:`"));
-                return;
+                return None;
             }
         };
         let Some(trait_id) = self.trait_id(path) else {
@@ -924,9 +951,8 @@ impl Program {
             if own {
                 reporter.push(Diagnostic::error("PACO-E0349", span, format!("`{}` is not a trait", path.join("::"))));
             }
-            return;
+            return None;
         };
-        let type_name = if is_default { default_owner(&trait_id) } else { type_name };
         let args: Vec<Type> = args.iter().map(|arg| self.type_arg_from_ast(arg, &env, false, reporter)).collect();
         let head = self.trait_heads.get(&trait_id).cloned().unwrap_or_default();
         let known = head.known || is_native(&trait_id);
@@ -934,7 +960,7 @@ impl Program {
             self.check_generic_arity(trait_name(&trait_id), head.generics.len(), args.len(), span, reporter);
         }
         if args.len() != head.generics.len() || args.contains(&Type::Error) {
-            return;
+            return None;
         }
         let bounds = self.resolve_bounds(&block.generics, &env);
         env.extend(self.projections(&bounds, &env, None));
@@ -969,26 +995,9 @@ impl Program {
                     .with_note("both would apply to one type, and neither is preferred"),
                 );
             }
-            return;
+            return None;
         }
-        let assoc = info.assoc.clone();
-        let target = info.target.clone();
-        if is_default {
-            self.defaults.push(info);
-        } else {
-            self.impls.push(info);
-        }
-        for method in &block.methods {
-            let key = format!("{type_name}::{}", method.name);
-            let bounds = self.record_bounds(key, &block.generics, method, Some(&target), &assoc);
-            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, &assoc, reporter);
-            self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
-            if ast::base_method_name(&method.name) == method.name {
-                let reason = "is of a qualified block, not the type's own";
-                self.uncounted.insert((type_name.clone(), method.name.clone()), reason);
-            }
-            self.insert_attached_signature(&type_name, method, signature, reporter);
-        }
+        Some(info)
     }
 
     /// Whether `block` was recorded; one that overlaps another is not, and its
@@ -1003,24 +1012,11 @@ impl Program {
         for item in &module.items {
             let Item::Methods(block) = item else { continue };
             let Some(info) = self.impls.iter().find(|info| info.block == block.node()) else { continue };
-            let name = trait_name(&info.trait_id);
-            let ty = info.target.name();
-            let is_own_type = match &info.target {
-                Type::Struct(name, _) | Type::Enum(name, _) => self.own_types.contains(name),
-                _ => self.is_prelude,
-            };
-            let is_own_trait = info.trait_id.starts_with("self::") || self.is_prelude;
-            if !is_own_type && !is_own_trait {
-                reporter.push(
-                    Diagnostic::error(
-                        "PACO-E0367",
-                        info.span,
-                        format!("neither `{ty}` nor `{name}` is declared in this module"),
-                    )
-                    .with_note("a `methods T: Trait` block belongs in the module of the type or of the trait, so two modules can't disagree"),
-                );
+            if !self.check_impl_home(info, reporter) {
                 continue;
             }
+            let name = trait_name(&info.trait_id);
+            let ty = info.target.name();
             let context = self.block_context(&info.bounds);
             let bound = info.bound();
             let already = if PROPERTIES.contains(&info.trait_id.as_str()) {
@@ -1041,6 +1037,28 @@ impl Program {
             }
             self.check_impl_members(block, info, reporter);
         }
+    }
+
+    /// Whether this module declares the type or the trait of `info`, and an
+    /// error when it declares neither.
+    pub(crate) fn check_impl_home(&self, info: &ImplInfo, reporter: &mut Reporter) -> bool {
+        let is_own_type = match &info.target {
+            Type::Struct(name, _) | Type::Enum(name, _) => self.own_types.contains(name),
+            _ => self.is_prelude,
+        };
+        let is_own = is_own_type || info.trait_id.starts_with("self::") || self.is_prelude;
+        if !is_own {
+            let (ty, name) = (info.target.name(), trait_name(&info.trait_id));
+            reporter.push(
+                Diagnostic::error(
+                    "PACO-E0367",
+                    info.span,
+                    format!("neither `{ty}` nor `{name}` is declared in this module"),
+                )
+                .with_note("a `methods T: Trait` block belongs in the module of the type or of the trait, so two modules can't disagree"),
+            );
+        }
+        is_own
     }
 
     fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {

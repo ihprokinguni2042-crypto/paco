@@ -5,27 +5,69 @@ use std::collections::{HashMap, HashSet};
 
 use paco_diag::Reporter;
 use paco_span::Span;
-use paco_syntax::ast::{self, AssocTypeDecl, ConstDecl, FieldDecl, FnDecl, GenericParam, Item, Module, Param, Ty};
+use paco_syntax::ast::{
+    self, AssocTypeDecl, ConstDecl, FieldDecl, FnDecl, GenericParam, Item, MethodsBlock, Module, Param, Ty,
+};
+use paco_syntax::defaults::is_default_block;
 
 use super::{
-    BOX, Program, Type, VariantFields, declared_types, generic_substitutions, named, nominal_self_type, ty_span,
+    BOX, Bound, ImplInfo, Program, TraitId, Type, VariantFields, declared_types, generic_substitutions, named,
+    nominal_self_type, ty_span,
 };
 
-/// Every type that the declarations of `module` write, outside function
-/// bodies, with what it stands for. Bounds are neither listed nor used:
-/// `T::Item` stays as it is even where a bound of `T` fixes it.
-pub fn written_types(module: &Module, imports: &[(String, &Module)], reporter: &mut Reporter) -> Vec<(Span, Type)> {
-    let program = Program::of_shapes(module, imports);
-    let mut written = Written { program: &program, reporter, types: Vec::new() };
+/// Something a declaration writes, with its names resolved.
+pub enum Written {
+    Type(Type),
+    /// `param: Trait<args, Name = Type>`.
+    Bound {
+        param: String,
+        trait_id: TraitId,
+        args: Vec<Type>,
+        assoc: Vec<(String, Type)>,
+    },
+    /// `methods target: Trait<args> { type Name = Type; .. }`, which overlaps
+    /// no block before it.
+    Impl {
+        target: Type,
+        trait_id: TraitId,
+        args: Vec<Type>,
+        assoc: Vec<(String, Type)>,
+    },
+}
+
+/// Every type and every bound that the declarations of `module` write, outside
+/// function bodies, with what it stands for. A bound comes after the types of
+/// its declaration's fields or signature, at the place of its parameter. The
+/// blocks that make a type satisfy a trait come last.
+pub fn written_types(module: &Module, imports: &[(String, &Module)], reporter: &mut Reporter) -> Vec<(Span, Written)> {
+    let mut program = Program::of_shapes(module, imports);
+    let mut walk = Walk { program: &program, reporter, written: Vec::new() };
     for item in &module.items {
-        written.item(item);
+        walk.item(item);
     }
-    written.types
+    let mut written = walk.written;
+    for block in trait_blocks(module) {
+        let Some(info) = program.impl_header(block, true, reporter) else { continue };
+        if program.check_impl_home(&info, reporter) {
+            let ImplInfo { target, trait_id, args, assoc, span, .. } = info.clone();
+            written.push((span, Written::Impl { target, trait_id, args, assoc }));
+        }
+        program.impls.push(info);
+    }
+    written
+}
+
+/// The `methods T: Trait` blocks that `module` writes.
+fn trait_blocks(module: &Module) -> impl Iterator<Item = &MethodsBlock> {
+    module.items.iter().filter_map(|item| match item {
+        Item::Methods(block) if block.trait_ref.is_some() && !is_default_block(block) => Some(block),
+        _ => None,
+    })
 }
 
 impl Program {
     /// The first steps of `from_module_with_imports`: which types and traits
-    /// have which names, and nothing about what they can do.
+    /// have which names, and which imported types satisfy which traits.
     fn of_shapes(module: &Module, imports: &[(String, &Module)]) -> Self {
         let mut program = Self::default();
         program.register_prelude();
@@ -39,23 +81,40 @@ impl Program {
             program.import_type_shapes(imported, qualifier, &mut imported_shapes);
         }
         program.import_traits(imports);
+        for block in imports.iter().flat_map(|(_, imported)| trait_blocks(imported)) {
+            let info = program.impl_header(block, false, &mut Reporter::new());
+            program.impls.extend(info);
+        }
         program.collect_types(module, &imported_shapes, &mut Reporter::new());
         program.collect_traits(module, &mut Reporter::new());
         program
     }
 }
 
-struct Written<'a> {
+struct Walk<'a> {
     program: &'a Program,
     reporter: &'a mut Reporter,
-    types: Vec<(Span, Type)>,
+    written: Vec<(Span, Written)>,
 }
 
-impl Written<'_> {
+impl Walk<'_> {
     fn ty(&mut self, ty: &Ty, env: &HashMap<String, Type>) -> Type {
         let resolved = self.program.ty_from_ast(ty, env, self.reporter);
-        self.types.push((ty_span(ty), resolved.clone()));
+        self.written.push((ty_span(ty), Written::Type(resolved.clone())));
         resolved
+    }
+
+    /// Lists and checks the bounds of `params`, some of those `env` has.
+    fn bounds(&mut self, params: &[GenericParam], env: &HashMap<String, Type>) {
+        self.program.check_bounds_declared(params, self.reporter);
+        for param in params {
+            for (param_name, bounds) in self.program.resolve_bounds([param], env) {
+                for Bound { id, args, assoc } in bounds {
+                    let bound = Written::Bound { param: param_name.clone(), trait_id: id, args, assoc };
+                    self.written.push((param.span, bound));
+                }
+            }
+        }
     }
 
     fn item(&mut self, item: &Item) {
@@ -64,6 +123,7 @@ impl Written<'_> {
             Item::Struct(decl) => {
                 let env = generic_substitutions(&ast::generic_names(&decl.generics));
                 self.fields(&decl.fields, &env);
+                self.bounds(&decl.generics, &env);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.methods);
             }
@@ -76,11 +136,14 @@ impl Written<'_> {
                         VariantFields::Struct(fields) => self.fields(fields, &env),
                     }
                 }
+                self.bounds(&decl.generics, &env);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.methods);
             }
             Item::Methods(block) => {
-                let target = self.ty(&block.target, &generic_substitutions(&ast::generic_names(&block.generics)));
+                let env = generic_substitutions(&ast::generic_names(&block.generics));
+                let target = self.ty(&block.target, &env);
+                self.bounds(&block.generics, &env);
                 self.members(target, &block.generics, &block.assoc_types, &block.consts, &block.methods);
             }
             Item::Trait(decl) => {
@@ -89,6 +152,7 @@ impl Written<'_> {
                 for default in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
                     self.ty(default, &env);
                 }
+                self.bounds(&decl.generics, &env);
                 for method in &decl.methods {
                     self.signature(&method.params, method.return_ty.as_ref(), &decl.generics, &method.generics, &env);
                 }
@@ -151,10 +215,14 @@ impl Written<'_> {
     ) {
         let mut env = env.clone();
         env.extend(generic_substitutions(&ast::generic_names(generics)));
+        let bounds = self.program.resolve_bounds(owner.iter().chain(generics), &env);
+        let own = env.clone();
+        env.extend(self.program.projections(&bounds, &env, None));
         let previous = named::set_rigid(named::dim_param_names(owner.iter().chain(generics)));
         for ty in params.iter().map(|param| &param.ty).chain(return_ty) {
             self.ty(ty, &env);
         }
+        self.bounds(generics, &own);
         named::set_rigid(previous);
     }
 }

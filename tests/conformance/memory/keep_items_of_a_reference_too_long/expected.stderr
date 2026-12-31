@@ -1,0 +1,10 @@
+error[PACO-E0602] input.paco:3:5: borrow of local `names` is stored in `kept`, which outlives it; `names` is dropped at the end of this scope
+  note at input.paco:11:5: `names` is dropped here
+error[PACO-E0604] input.paco:23:5: cannot borrow `names` as mutable because it is already borrowed by `kept`
+  note at input.paco:18:39: first borrow is here
+  note at input.paco:24:5: borrow is still used here
+error[PACO-E0602] input.paco:30:5: borrow of local `inner` is stored in `kept`, which outlives it; `inner` is dropped at the end of this scope
+  note at input.paco:33:5: `inner` is dropped here
+error[PACO-E0602] input.paco:39:20: borrow of `given` is stored in `kept`, which outlives the call of this closure
+  note at input.paco:39:21: borrowed here
+
