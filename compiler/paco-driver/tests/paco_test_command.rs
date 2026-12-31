@@ -536,3 +536,15 @@ fn a_wrong_test_or_bench_signature_is_reported_at_the_function() {
         }
     }
 }
+
+/// `Bencher<>` is `Bencher`, as an empty argument list is for any type.
+#[test]
+fn a_bench_may_write_bencher_with_an_empty_argument_list() {
+    let dir = scratch::dir("bencher_empty_arguments");
+    fs::write(dir.join("a_test.paco"), "#[bench]\nfn a(b: &mut Bencher<>) {\n    b.iter(|| 1);\n}\n").unwrap();
+
+    let cli = Cli::try_parse_from(["paco", "test", "--bench", dir.to_str().unwrap()]).unwrap();
+    let output = run(cli).unwrap_or_else(|error| panic!("{error}"));
+
+    assert!(output.stdout.contains("1 passed; 0 failed"), "{}", output.stdout);
+}

@@ -4619,7 +4619,13 @@ fn check_test_signatures(module: &Module, bench: bool, reporter: &mut Reporter) 
 }
 
 fn is_mut_bencher(ty: &Ty) -> bool {
-    matches!(ty, Ty::Borrow { mutable: true, ty, .. } if matches!(&**ty, Ty::Path(path, _) if path == &["Bencher"]))
+    let Ty::Borrow { mutable: true, ty, .. } = ty else { return false };
+    match &**ty {
+        Ty::Path(path, _) => path == &["Bencher"],
+        // `Bencher<>` names the same type.
+        Ty::Generic { path, args, .. } => path == &["Bencher"] && args.is_empty(),
+        _ => false,
+    }
 }
 
 /// The binary of one test file and the functions it can run, by index:
