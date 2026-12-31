@@ -54,10 +54,12 @@ paco build                  build (dev backend) -> single binary
 paco build --release        build (optimizing backend, no symbols; --symbols keeps them)
 paco build --target=<triple>  cross-compilation
 paco check <file>           parse + types + borrow check, no codegen
+paco fix [path] [--dry-run] make the fixes that `paco check` marks mechanical
 paco test [path]            run #[test] functions
 paco test --bench [path]    run #[bench] functions instead, one at a time
 paco fmt <file> [--write]   canonical formatter (non-negotiable)
 paco query <question> <symbol>  type, def, refs, sig, doc or outline, as JSON
+paco query todos [path]     each `todo()`, with the type that belongs there
 paco rename <symbol> <name> [--write]  rename in the whole project, checked before writing
 paco lsp                    language server over stdin/stdout, started by an editor
 paco clean [file]           wipe build artifacts
@@ -84,6 +86,7 @@ The manifest is `paco.mod`; a lock file pins exact resolved versions.
 paco mod init <module-path>   create paco.mod in the current directory
 paco get [path]               fetch the dependencies in paco.mod, and theirs
 paco mod tidy                 sync paco.mod with the imports used in code
+paco mod migrate              rewrite imports that moved from stdlib to a library
 ```
  
 In code, external modules are imported by their module path (URL-like), e.g.
@@ -189,8 +192,12 @@ Type, pattern and module errors:
   `paco fmt` fixes it.
 - `PACO-E1006` — two `use` declarations bind one name to different modules; use
   `as`.
+- `PACO-E1011` — a `todo()` in a release build; write the code.
 - `PACO-E1010` — a dependency that uses `extern` or `unsafe` and isn't in the `ffi`
   list of `paco.mod`.
+
+`PACO-L0004` is the warning for a `todo()`, code not written yet, with the type that
+belongs there. Nothing silences it.
 
 Warnings, each with the name `#[allow(name)]` takes:
 
@@ -234,6 +241,10 @@ one object per line: a header, then objects like this one (shown wrapped), then
  "file":"main.paco","line":8,"column":11,"end_line":8,"end_column":12,"start":92,"end":93,
  "labels":[],"notes":[],"fixes":[]}
 ```
+
+A fix has a `title`, its `edits` and an `applicability`: `mechanical` ones can only be
+right and `paco fix` makes them, `review` ones are a decision, and `placeholder` ones
+leave a `todo()` to write.
 
 Columns count bytes, and `start`/`end` are byte offsets. The schema of every
 command is in `docs/compiler/architecture.md` §17.3.

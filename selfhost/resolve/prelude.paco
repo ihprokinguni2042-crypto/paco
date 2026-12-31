@@ -4,7 +4,7 @@ module resolve;
 /// builtins the standard library calls.
 fn is_prelude_value(name: &string) -> bool {
     match *name {
-        "print" | "panic" | "Some" | "None" | "Ok" | "Err" | "channel" | "spawn_blocking" => true,
+        "print" | "panic" | "todo" | "Some" | "None" | "Ok" | "Err" | "channel" | "spawn_blocking" => true,
         "slice_of_zeros" | "array_of_zeros" | "hash_of" | "size_of" | "align_of" | "offset_of" => true,
         "slice_sort_native" | "slice_take" | "value_replace" | "slice_as_ptr" | "slice_as_mut_ptr" => true,
         "ptr_null" | "ptr_null_mut" | "splice_field" | "fields_of" | "variants_of" | "is_enum" => true,

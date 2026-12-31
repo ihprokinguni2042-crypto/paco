@@ -55,7 +55,13 @@ pub struct Constructor<T> {
 pub struct UsefulnessReport {
     pub unreachable_arms: Vec<UnreachableArm>,
     pub missing_witness: Option<String>,
+    /// Patterns that together match what no arm does, in declaration order,
+    /// when there is something missing.
+    pub missing: Vec<String>,
 }
+
+/// More patterns than this say less than a `_`.
+const MAX_MISSING: usize = 32;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnreachableArm {
@@ -87,8 +93,16 @@ pub fn analyze_match<S: Signature>(arms: &[MatchArm], scrutinee: &S::Ty, signatu
         }
     }
 
-    let missing_witness = check.missing(&rows, &types).and_then(|witness| witness.first().map(render));
-    UsefulnessReport { unreachable_arms, missing_witness }
+    let mut missing = Vec::new();
+    while let Some(witness) = check.missing(&rows, &types) {
+        if missing.len() == MAX_MISSING {
+            missing.truncate(1);
+            return UsefulnessReport { unreachable_arms, missing_witness: missing.pop(), missing: vec!["_".into()] };
+        }
+        missing.extend(witness.first().map(render));
+        rows.push(witness);
+    }
+    UsefulnessReport { unreachable_arms, missing_witness: missing.first().cloned(), missing }
 }
 
 /// A value of type `ty` that `pattern` does not match, or `None` when it

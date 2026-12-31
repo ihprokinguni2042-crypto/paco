@@ -367,7 +367,7 @@ fn a_missing_variant_nested_in_err_is_reported_whole() {
 
     assert_eq!(
         error.trim_end(),
-        "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `Result::Err(E::B(_))`"
+        "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `Result::Err(E::B(_))`\n  fix (placeholder): add the missing arm"
     );
 }
 
@@ -383,7 +383,10 @@ fn a_missing_variant_nested_in_a_user_enum_is_reported_whole() {
     ))
     .expect("expected a non-exhaustive match error");
 
-    assert_eq!(error.trim_end(), "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `W::One(E::B(_))`");
+    assert_eq!(
+        error.trim_end(),
+        "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `W::One(E::B(_))`\n  fix (placeholder): add the missing arm"
+    );
 }
 
 #[test]

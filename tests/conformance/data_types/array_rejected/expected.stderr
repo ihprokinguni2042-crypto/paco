@@ -15,3 +15,4 @@ error[PACO-E0340] input.paco:21:5: `[Q; 1]` does not satisfy `Display`; `print` 
 error[PACO-E0360] input.paco:22:17: cannot infer the element type of `[]`; add a type annotation
   note: an array that may grow is a `Vec`: `Vec::new()`
 error[PACO-E0307] input.paco:23:5: cannot assign through immutable binding or shared borrow
+  fix (review): declare `a` as `mut`

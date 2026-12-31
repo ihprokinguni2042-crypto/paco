@@ -115,6 +115,16 @@ They consume the value. To look inside without consuming, `match` on a borrow.
 a way to report an expected failure. An index out of bounds, a division by zero and
 an integer overflow in a debug build panic too.
 
+`todo()` stands for code that is not written yet, wherever a value is expected. The
+program compiles and runs, reaching it panics, and `paco check` warns about each one
+with the type that belongs there. `paco build --release` refuses it.
+
+```paco,warning=L0004
+fn parse(line: &string) -> Option<i64> {
+    todo("read the number after the colon")
+}
+```
+
 A panic prints `panic at <file>:<line>:<column>: <message>`, and a debug build adds
 the calls that led there. In `main` it ends the program with status 101. In a task it
 ends that task, and `join` returns the panic as an `Err` (see `concurrency`).

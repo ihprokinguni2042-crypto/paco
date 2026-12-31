@@ -830,10 +830,10 @@ severity = "error"
 explanation = """
 `stdlib::numerics`, `stdlib::math` and `stdlib::blas` moved out of the compiler into their own libraries, one \
 repository per module: `github.com/pacolang/tensor` (renamed from `numerics`), `github.com/pacolang/math` and \
-`github.com/pacolang/blas`. The old path no longer resolves. `paco fix` rewrites the import, the qualifiers and \
+`github.com/pacolang/blas`. The old path no longer resolves. `paco mod migrate` rewrites the import, the qualifiers and \
 the calls that changed name."""
 cause = "A file writes `use stdlib::numerics`, `use stdlib::math` or `use stdlib::blas`, and its `paco.mod` declares that module's library, or it has no `paco.mod`."
-fix = "Run `paco fix`, or replace the `use` line with the library path yourself. A program with no `paco.mod` needs one first: `paco mod init <name>`."
+fix = "Run `paco mod migrate`, or replace the `use` line with the library path yourself. A program with no `paco.mod` needs one first: `paco mod init <name>`."
 spec_ref = "openspec/changes/extract-domain-libraries/specs/compiler/module-loading/spec.md"
 adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0015-standard-library-scope.md"
 introduced_in = "extract-domain-libraries"
@@ -846,10 +846,10 @@ severity = "error"
 explanation = """
 `stdlib::numerics`, `stdlib::math` and `stdlib::blas` moved out of the compiler into their own libraries, one \
 repository per module: `github.com/pacolang/tensor` (renamed from `numerics`), `github.com/pacolang/math` and \
-`github.com/pacolang/blas`. A project whose `paco.mod` does not declare the library gets this error. `paco fix` \
+`github.com/pacolang/blas`. A project whose `paco.mod` does not declare the library gets this error. `paco mod migrate` \
 adds the dependency and rewrites the import."""
 cause = "A file writes `use stdlib::numerics`, `use stdlib::math` or `use stdlib::blas`, and the project's `paco.mod` does not declare that module's library."
-fix = "Run `paco fix`, which adds the dependency and rewrites the `use` line, then `paco get`."
+fix = "Run `paco mod migrate`, which adds the dependency and rewrites the `use` line, then `paco get`."
 spec_ref = "openspec/changes/extract-domain-libraries/specs/compiler/module-loading/spec.md"
 adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0015-standard-library-scope.md"
 introduced_in = "extract-domain-libraries"
@@ -880,8 +880,8 @@ explanation = """
 A qualified name (`io::write`) resolves only through a module this file \
 imports itself. A module that is imported by one of this file's imports lends \
 its types to the signatures that mention them, but its name is not bound here."""
-cause = "A path is qualified by a module that only another imported module brings in."
-fix = "Add `use` for that module (for example `use stdlib::io`) to this file."
+cause = "A path is qualified by a module that no `use` of this file names, such as one of the standard library or one that only another import brings in."
+fix = "Run `paco fix`, or add `use` for that module (for example `use stdlib::io`) to this file."
 spec_ref = "docs/design/spec.md"
 adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0012-modules-and-visibility.md"
 introduced_in = "phase-13"
@@ -954,6 +954,18 @@ An import binds its module to one name in the file: the last part of its path, o
 cause = "Two `use` declarations in one module end in the same name and name different files."
 fix = "Bind one of them to another name: `use two::util as other;`."
 spec_ref = "docs/design/spec.md#imports-bind-whole-modules"
+introduced_in = "1.0.0"
+status = "active"
+lint = false
+
+[E1011]
+message_template = "`todo()` cannot be compiled in a release build"
+severity = "error"
+explanation = """
+`todo()` marks a place where the code is not written yet, and reaching it panics. A development build accepts it with the warning `PACO-L0004`; a release build is meant to be used, so it needs the code."""
+cause = "`paco build --release` found a `todo()`."
+fix = "Write the code that the place needs. `paco query todos` lists every one. If the program really can't go on there, say why with `panic(\"...\")`."
+spec_ref = "docs/design/spec.md#unfinished-code"
 introduced_in = "1.0.0"
 status = "active"
 lint = false
@@ -1955,6 +1967,18 @@ adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0019-blocking-calls.m
 introduced_in = "1.0.0"
 status = "active"
 lint = "blocking_call_on_worker"
+
+[L0004]
+message_template = "not implemented yet"
+severity = "warning"
+explanation = """
+`todo()` marks a place where the code is not written yet. It has any type, so the rest of the program still compiles and runs, and reaching it panics. The notes say which type belongs there and which names can be used."""
+cause = "The program has a `todo()`."
+fix = "Write the code that the place needs. `paco build --release` refuses a program that still has a `todo()`."
+spec_ref = "docs/design/spec.md#unfinished-code"
+introduced_in = "1.0.0"
+status = "active"
+lint = false
 
 [L0005]
 message_template = "`{name}` is deprecated: {advice}"

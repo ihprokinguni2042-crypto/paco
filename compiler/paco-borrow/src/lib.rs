@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use paco_resolve::{LocalId, Locals};
 
-use paco_diag::{Diagnostic, Reporter};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter};
 use paco_span::{Node, NodeId, NodeMap, NodeSet, Span};
 use paco_syntax::ast::{
     self, Block, ClosureParam, Expr, FnDecl, Item, LetStmt, Literal, MatchArm, Module, Pat, QuoteBody, SelectArm,
@@ -2045,7 +2045,7 @@ fn check_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, report
         Expr::Call { callee, args, .. } => {
             check_channel_crossing(expr, program, reporter);
             check_call(callee, args, program, state, reporter);
-            if matches!(callee.as_ref(), Expr::Ident(name, _) if name == "panic" && !program.functions.contains_key(name))
+            if matches!(callee.as_ref(), Expr::Ident(name, _) if (name == "panic" || name == "todo") && !program.functions.contains_key(name))
             {
                 state.reachable = false;
             }
@@ -2754,7 +2754,7 @@ fn check_call(callee: &Expr, args: &[Expr], program: &Program, state: &mut Owner
         check_result_crossing(work, span, program, reporter);
     }
     let temporaries = check_argument_temporary_borrow_conflicts(args, program, state, reporter);
-    if is_builtin("print") || is_builtin("panic") || program.test_asserts.contains(name) {
+    if is_builtin("print") || is_builtin("panic") || is_builtin("todo") || program.test_asserts.contains(name) {
         for arg in args {
             check_expr_with_temporary_borrows(arg, &temporaries, program, state, reporter);
         }
@@ -3228,7 +3228,8 @@ fn report_bindings_moved_by_guard(
                 moved_at,
                 format!("cannot move out of `{name}`: it is bound by an arm this guard may reject; borrow it or `clone()` it"),
             )
-            .with_note(format!("`&{name}` borrows it and `{name}.clone()` copies it")),
+            .with_note(format!("`&{name}` borrows it and `{name}.clone()` copies it"))
+            .with_fix(Applicability::Review, "clone it", vec![after(moved_at, ".clone()")]),
         );
     }
 }
@@ -3342,7 +3343,8 @@ fn report_move_out_of_shared(receiver: &Expr, reporter: &mut Reporter) {
         format!("cannot move the value out of `{place}`: other owners may share it; borrow it or `clone()` it");
     reporter.push(
         Diagnostic::error("PACO-E0504", expr_span(receiver), message)
-            .with_note(format!("`{place}.get()` borrows it and `{place}.get().clone()` copies it")),
+            .with_note(format!("`{place}.get()` borrows it and `{place}.get().clone()` copies it"))
+            .with_fix(Applicability::Review, "clone it", vec![after(expr_span(receiver), ".get().clone()")]),
     );
 }
 
@@ -3388,8 +3390,18 @@ fn report_method_moves_out_of_borrow(receiver: &Expr, method: &str, reporter: &m
     let message = format!("cannot move out of `{moved}{place}`: it is behind a borrow; borrow it or `clone()` it");
     reporter.push(
         Diagnostic::error("PACO-E0504", expr_span(receiver), message)
-            .with_note(format!("`{method}` takes `self` by value; `{place}.clone()` copies it")),
+            .with_note(format!("`{method}` takes `self` by value; `{place}.clone()` copies it"))
+            .with_fix(
+                Applicability::Review,
+                format!("use `{place}.clone()`"),
+                vec![Edit::new(expr_span(receiver), format!("{place}.clone()"))],
+            ),
     );
+}
+
+/// `text` written right after `span`.
+fn after(span: Span, text: &str) -> Edit {
+    Edit::new(span.with_range(span.end(), span.end()), text)
 }
 
 fn report_move_out_of_place(expr: &Expr, reason: &str, reporter: &mut Reporter) {
@@ -3407,7 +3419,8 @@ fn report_move_out_of_place(expr: &Expr, reason: &str, reporter: &mut Reporter) 
             expr_span(expr),
             format!("cannot move out of `{place}`: it is {reason}; borrow it or `clone()` it"),
         )
-        .with_note(format!("`{borrow}` borrows it and `{clone}` copies it")),
+        .with_note(format!("`{borrow}` borrows it and `{clone}` copies it"))
+        .with_fix(Applicability::Review, format!("use `{clone}`"), vec![Edit::new(expr_span(expr), clone)]),
     );
 }
 

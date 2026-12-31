@@ -24,12 +24,12 @@ use paco_syntax::ast::{FnDecl, Module, MutVisit, Ty};
 use paco_types::offered::Offered;
 
 use super::{
-    CheckedProgram, ParsedFile, ProjectManifest, apply_stdlib_method_hint, apply_tensor_missing_library_hint,
-    check_compiler_version, declared_module, dependency_order, derived_items, discover_used_files, evaluate_comptime,
-    is_integration_test_file, is_prelude_file, is_test_file, load_prelude, load_project_manifest, lowering,
-    merge_project_siblings, merge_test_items, or_current, parent_dir, parse_file, project_root,
-    report_unimported_modules, resolve_array_lengths, resolve_names_from_imports, stdlib_root, tested_files,
-    unique_names, validate_test_attribute_placement, visible_imports,
+    CheckedProgram, DiscoveredFile, ParsedFile, ProjectManifest, apply_stdlib_method_hint,
+    apply_tensor_missing_library_hint, check_compiler_version, declared_module, dependency_order, derived_items,
+    discover_used_files, evaluate_comptime, is_integration_test_file, is_prelude_file, is_test_file, load_prelude,
+    load_project_manifest, lowering, merge_project_siblings, merge_test_items, or_current, parent_dir, parse_file,
+    project_root, report_unimported_modules, resolve_array_lengths, resolve_names_from_imports, stdlib_root,
+    tested_files, unique_names, validate_test_attribute_placement, visible_imports,
 };
 
 pub(crate) use index::{Def, DefId, Index, Kind, Place, Use, UseKind, type_text};
@@ -77,6 +77,9 @@ pub(crate) struct Analysis {
     /// In the order `paco check` finds them.
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) index: Index,
+    /// Whether an error in the syntax or in an import kept the later passes from
+    /// reporting theirs.
+    pub(crate) stopped: bool,
     /// The fields and methods of the value before the cursor of an editor.
     pub(crate) offered: Vec<Offered>,
 }
@@ -84,16 +87,24 @@ pub(crate) struct Analysis {
 /// Analyses the program `file` is the entry of, with its tests when it is a
 /// test file. `Err` is what stops even that, such as a file that can't be read.
 pub(crate) fn analyze(file: &Path, open: &OpenFiles) -> Result<Analysis, String> {
-    analyze_near(file, open, None)
+    analyze_in(file, open, Extent::Whole)
 }
 
-/// Where an editor's cursor is: a file by its canonical path, and a byte.
-pub(crate) type Near<'a> = Option<(&'a Path, usize)>;
+/// How much of a program an analysis is about. A place is a file by its
+/// canonical path, and a byte.
+#[derive(Clone, Copy)]
+pub(crate) enum Extent<'a> {
+    Whole,
+    /// Only what can be written at the cursor of an editor. The bodies of the
+    /// other functions are left empty, no module but the entry is checked, and
+    /// the diagnostics mean nothing.
+    Near(&'a Path, usize),
+    /// The errors in the functions at these places and outside of functions.
+    /// The other bodies aren't checked, and nothing runs at compile time.
+    Around(&'a [(PathBuf, usize)]),
+}
 
-/// With `near`, finds out only what can be written there. The bodies of the
-/// other functions are left empty, no module but the entry is checked, and
-/// the diagnostics mean nothing.
-pub(crate) fn analyze_near(file: &Path, open: &OpenFiles, near: Near<'_>) -> Result<Analysis, String> {
+pub(crate) fn analyze_in(file: &Path, open: &OpenFiles, extent: Extent<'_>) -> Result<Analysis, String> {
     struct Running(Option<OpenFiles>);
     impl Drop for Running {
         fn drop(&mut self) {
@@ -104,7 +115,7 @@ pub(crate) fn analyze_near(file: &Path, open: &OpenFiles, near: Near<'_>) -> Res
     let mut sources = SourceMap::new();
     let mut reporter = Reporter::new();
     let (module, heads, entry_dir) = load_entry(file, &mut sources, &mut reporter)?;
-    check(module, &heads, file, &entry_dir, sources, reporter, near)
+    check(module, &heads, file, &entry_dir, sources, reporter, extent)
 }
 
 type Entry = (Module, Vec<(String, paco_span::Span)>, PathBuf);
@@ -163,29 +174,23 @@ fn check(
     entry_dir: &Path,
     mut sources: SourceMap,
     mut reporter: Reporter,
-    near: Near<'_>,
+    extent: Extent<'_>,
 ) -> Result<Analysis, String> {
+    let is_near = matches!(extent, Extent::Near(..));
     let project = load_project_manifest(entry_dir);
     check_compiler_version(project.as_ref())?;
     let (mut discovered, uses) =
         discover_used_files(entry_dir, &module, project.as_ref(), &mut sources, &mut reporter)?;
-    report_unimported_modules(heads, &module, &discovered, &mut reporter);
+    report_unimported_modules(heads, &module, &discovered, &sources, &mut reporter);
     validate_test_attribute_placement(&module, &sources, &mut reporter);
     for imported in &discovered {
-        report_unimported_modules(&imported.qualified_heads, &imported.module, &discovered, &mut reporter);
+        report_unimported_modules(&imported.qualified_heads, &imported.module, &discovered, &sources, &mut reporter);
         validate_test_attribute_placement(&imported.module, &sources, &mut reporter);
     }
     let prelude = load_prelude(&mut sources)?;
     let (mut module, prelude) =
         if is_prelude_file(file) { (prelude.unwrap_or(module), None) } else { (module, prelude) };
-    if let Some((path, offset)) = near {
-        let at = (0..).map(FileId::new).take_while(|file| sources.file_name(*file).is_some());
-        let at =
-            at.filter(|file| sources.file_name(*file).is_some_and(|name| canonical(Path::new(name)) == path)).last();
-        let mut others = OtherBodies { sources: &sources, cursor: at.map(|file| (file, offset)) };
-        others.visit_module_mut(&mut module);
-        discovered.iter_mut().for_each(|file| others.visit_module_mut(&mut file.module));
-    }
+    leave_out_bodies(extent, &sources, &mut module, &mut discovered);
     resolve_array_lengths(&mut module, &mut discovered);
     reporter.write_names(unique_names(&mut module, &uses, &mut discovered, prelude.as_ref()));
 
@@ -212,7 +217,7 @@ fn check(
     let mut offered = Vec::new();
     let entry = std::iter::once((None, &module));
     for (position, checked) in entry.chain(discovered.iter().enumerate().map(|(at, file)| (Some(at), &file.module))) {
-        if near.is_some() && position.is_some() {
+        if is_near && position.is_some() {
             break;
         }
         let mut imports = visible_imports(checked, &discovered);
@@ -238,7 +243,7 @@ fn check(
         });
         let Some((typed, has_errors)) = typed else { continue };
         index.module(position.map_or(0, |at| at + 1), &typed);
-        if near.is_some() {
+        if is_near {
             offered = typed.offered().to_vec();
             continue;
         }
@@ -249,15 +254,17 @@ fn check(
         }
     }
     let index = index.finish();
-    if near.is_some() {
-        return Ok(Analysis { sources, diagnostics: Vec::new(), index, offered });
+    let stopped = passes.silent;
+    if is_near {
+        return Ok(Analysis { sources, diagnostics: Vec::new(), index, stopped, offered });
     }
-    if !passes.found.has_errors() {
+    let is_whole = matches!(extent, Extent::Whole);
+    if is_whole && !passes.found.has_errors() {
         check_tasks(&tasks, prelude.as_ref(), &mut passes);
     }
     drop(tasks);
     let mut program = CheckedProgram { sources, module, reporter: passes.settings(), discovered, prelude, output };
-    if !passes.found.has_errors() {
+    if is_whole && !passes.found.has_errors() {
         passes.run(|reporter| {
             std::mem::swap(reporter, &mut program.reporter);
             let _ = evaluate_comptime(&mut program, None);
@@ -265,7 +272,7 @@ fn check(
         });
     }
     let diagnostics = passes.found.diagnostics().to_vec();
-    Ok(Analysis { sources: program.sources, diagnostics, index, offered })
+    Ok(Analysis { sources: program.sources, diagnostics, index, stopped, offered })
 }
 
 /// The path a `use` of the entry's own module has: the ones of a standard
@@ -283,6 +290,41 @@ fn module_path(file: &Path, dir: &Path, project: Option<&Result<ProjectManifest,
         return std::iter::once(project.manifest.module.clone()).chain(names).collect::<Vec<_>>().join("/");
     }
     module.name.as_ref().map(|name| name.name.clone()).unwrap_or_default()
+}
+
+/// Takes out of the bodies what `extent` says nothing about.
+fn leave_out_bodies(extent: Extent<'_>, sources: &SourceMap, module: &mut Module, discovered: &mut [DiscoveredFile]) {
+    let place = |(path, offset): (&Path, usize)| {
+        let files = (0..).map(FileId::new).map_while(|file| Some((file, sources.file_name(file)?)));
+        let file = files.filter(|(_, name)| canonical(Path::new(name)) == path).last()?;
+        Some((file.0, offset))
+    };
+    match extent {
+        Extent::Whole => {}
+        Extent::Near(path, offset) => {
+            let mut others = OtherBodies { sources, cursor: place((path, offset)) };
+            others.visit_module_mut(module);
+            discovered.iter_mut().for_each(|file| others.visit_module_mut(&mut file.module));
+        }
+        Extent::Around(places) => {
+            let own =
+                std::iter::once(&*module).chain(discovered.iter().filter(|file| !file.is_std).map(|it| &it.module));
+            // A derive runs functions, which call others.
+            if own.flat_map(|module| &module.items).any(crate::bodies::runs_functions) {
+                return;
+            }
+            let places: Vec<_> = places.iter().filter_map(|(path, offset)| place((path, *offset))).collect();
+            let is_other = |function: &FnDecl| {
+                let span = sources.in_file(function.span).unwrap_or(function.span);
+                let has = |(file, offset): &(FileId, usize)| {
+                    span.file_id() == *file && span.start() <= *offset && *offset <= span.end()
+                };
+                !places.iter().any(has)
+            };
+            crate::bodies::skip(module, &is_other);
+            discovered.iter_mut().for_each(|file| crate::bodies::skip(&mut file.module, &is_other));
+        }
+    }
 }
 
 /// Empties the body of each function the cursor isn't in, except the ones
@@ -347,7 +389,7 @@ impl Passes {
     fn run<T>(&mut self, pass: impl FnOnce(&mut Reporter) -> T) -> Option<T> {
         let mut reporter = self.settings();
         let result = if self.silent || self.found.has_errors() {
-            catch_unwind(AssertUnwindSafe(|| pass(&mut reporter))).ok()
+            crate::expecting_panics(|| catch_unwind(AssertUnwindSafe(|| pass(&mut reporter))).ok())
         } else {
             Some(pass(&mut reporter))
         };

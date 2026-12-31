@@ -1,6 +1,7 @@
 //! `paco query` and `paco rename`: one question about a program, answered in
 //! JSON Lines from the analysis `paco lsp` uses.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -38,6 +39,11 @@ pub enum QueryCommands {
     },
     /// What a file declares.
     Outline { file: PathBuf },
+    /// Each `todo()` of a file or a directory, and the type that belongs there.
+    Todos {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+    },
 }
 
 type Loaded = Rc<Result<Program, String>>;
@@ -72,6 +78,7 @@ pub(crate) fn query(command: &QueryCommands) -> Result<DriverOutput, String> {
         QueryCommands::Sig { symbol } => ("sig", signature(find(&mut workspace, symbol)?.def()?)?),
         QueryCommands::Doc { symbol } => ("doc", documentation(find(&mut workspace, symbol)?.def()?)),
         QueryCommands::Outline { file } => ("outline", outline(&mut workspace, file)?),
+        QueryCommands::Todos { path } => ("todos", todos(&mut workspace, path)?),
     };
     json::result("errors", workspace.error_count());
     push("query", [("query", json!(name))], answer);
@@ -232,7 +239,7 @@ fn is_local(def: &Def) -> bool {
 
 /// A file as the person would name it: from the current directory when it is
 /// below it.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let here = canonical(Path::new("."));
     let text = path.strip_prefix(here).unwrap_or(path).display().to_string();
     // How Windows writes a canonical path.
@@ -358,6 +365,33 @@ fn examples(doc: &str) -> Vec<String> {
         }
     }
     found
+}
+
+fn todos(workspace: &mut Workspace, path: &Path) -> Result<Value, String> {
+    let programs =
+        if path.is_dir() { workspace.programs_in(&canonical(path)) } else { vec![file_of(workspace, path)?.0] };
+    let asked = canonical(path);
+    let mut found = BTreeMap::new();
+    for program in programs.iter().filter_map(|loaded| loaded.as_ref().as_ref().ok()) {
+        for todo in program.analysis.diagnostics.iter().filter(|found| found.code() == "PACO-L0004") {
+            let place = program.span(todo.primary().span);
+            let range = program.range(place);
+            if !range.path.starts_with(&asked) {
+                continue;
+            }
+            let functions = program.analysis.index.defs.iter().filter(|def| def.function.is_some());
+            let around = functions.filter(|def| def.whole.touches(place.file, place.start));
+            let function = around.min_by_key(|def| def.whole.end - def.whole.start).map(|def| &def.path);
+            let answer = json!({
+                "location": location_in(program, place),
+                "message": todo.field("todo_message"),
+                "expected_type": todo.field("expected_type"),
+                "function": function,
+            });
+            found.insert(range, answer);
+        }
+    }
+    Ok(json!({"todos": found.into_values().collect::<Vec<_>>()}))
 }
 
 fn outline(workspace: &mut Workspace, file: &Path) -> Result<Value, String> {

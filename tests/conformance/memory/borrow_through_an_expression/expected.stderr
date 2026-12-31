@@ -4,7 +4,7 @@ error[PACO-E0604] input.paco:21:5: cannot borrow `v` as mutable because it is al
 error[PACO-E0601] input.paco:28:13: borrow of local `v` cannot outlive its owner
   note at input.paco:30:1: `v` is dropped here
 warning[PACO-L0010] input.paco:35:13: nothing in this block needs `unsafe`
-  fix 1: remove `unsafe`
+  fix (review): remove `unsafe`
 error[PACO-E0604] input.paco:36:5: cannot borrow `v` as mutable because it is already borrowed by `x`
   note at input.paco:35:22: first borrow is here
   note at input.paco:37:11: borrow is still used here
@@ -14,4 +14,3 @@ error[PACO-E0607] input.paco:45:5: cannot assign to `b` while it is borrowed
 error[PACO-E0604] input.paco:56:5: cannot borrow `v` as mutable because it is already borrowed by `x`
   note at input.paco:53:26: first borrow is here
   note at input.paco:57:11: borrow is still used here
-

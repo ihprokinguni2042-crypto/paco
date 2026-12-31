@@ -44,6 +44,7 @@ mod leak_check;
 mod lints;
 mod lsp;
 mod matrix_shapes;
+mod migrate_command;
 mod module_fetch;
 mod new_command;
 mod numerics;

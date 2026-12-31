@@ -159,6 +159,7 @@ compiler/
 │       ├── test.rs            # `paco test`
 │       ├── fmt.rs             # `paco fmt`
 │       ├── analysis.rs        # a program as an editor asks about it (§18.2)
+│       ├── fixes.rs           # `paco fix`, and the last checks of every fix (§17.2)
 │       ├── lsp.rs             # `paco lsp`
 │       └── query.rs           # `paco query` and `paco rename`
 ├── paco-span/                 # SourceMap, Span, FileId; shared by every crate
@@ -258,7 +259,7 @@ counted from zero (`paco_syntax::place`). A definition has the same numbers and
 the same spans wherever it is in its file, which §18 needs. The `SourceMap` in
 `paco-span` knows where each definition starts and resolves a span to (file,
 line, column) only to print it. Tools that work on the text of one file
-(`paco fmt`, `paco fix`) parse with `parse_unplaced`, where every span is counted
+(`paco fmt`, `paco mod migrate`) parse with `parse_unplaced`, where every span is counted
 from the start of the file.
 
 **Results about nodes.** What a phase finds out about a node is in a `NodeMap`,
@@ -1017,8 +1018,7 @@ struct Diagnostic {
     primary: Label,       // (Span, message)
     secondary: Vec<Label>, // notes with a location: where each dimension was bound
     notes: Vec<String>,
-    suggestion: Option<Suggestion>, // structured rewrite, when available
-    fixes: Vec<Fix>,      // at most two, ranked; each a list of byte edits
+    fixes: Vec<Fix>,      // at most two, ranked; each a title, an applicability and byte edits
 }
 ```
 
@@ -1042,13 +1042,31 @@ those an `#[allow]` covers before anyone sees them. The `Reporter` ignores the
 lints of the standard library's and other projects' files when a program imports
 them.
 
-### 17.2 Suggestions
+### 17.2 Fixes
 
-Whenever the compiler can name the exact fix — the missing `'a` annotation, the
-unhandled `Result` arm, the moved binding to clone — the diagnostic carries a
-structured `Suggestion`. `paco fmt --fix` (future) consumes suggestions to
-apply them automatically. This is the operational form of spec §16's promise:
-"error messages suggest the exact annotation to paste".
+Whenever the compiler can name the exact change, the diagnostic carries it as a
+`Fix`. This is the operational form of spec §16's promise: "error messages suggest
+the exact annotation to paste". Its `Applicability` says what may be done with it:
+
+- `mechanical`: the program compiles and nothing else about it changes.
+  `paco fix` makes it, and an editor offers it as the preferred one.
+- `review`: it compiles, but it is a decision, such as a `.clone()`, a `mut` or
+  a discarded error.
+- `placeholder`: it has a `todo()` or something else to fill in.
+
+Mechanical fixes come first, then `review`, then `placeholder`.
+
+A phase writes a fix from what it knows at the error, and `paco-driver/src/fixes.rs`
+finishes them before they are printed or offered. It indents the lines a fix
+adds, finds the types of a function to create, and checks the claim: the program is
+analysed again with the mechanical fixes made in memory, and one that brings an
+error the program didn't have becomes `review`. That costs nothing where no fix is
+mechanical and no called name is missing.
+
+`paco fix` makes them in rounds, up to ten, because one error can hide another, and
+writes the files at the end. A round makes together only the fixes that were checked
+together. It changes the files under its path that belong to that project, never a
+dependency or the standard library.
 
 ### 17.3 Output for tools: `--json`
 
@@ -1080,7 +1098,8 @@ program's.
 | `rename` | `rename`: `edits`, each with `file`, `start`, `end` and `replacement`, and `files`, how many | `errors` |
 | `shapes` | `shape`: `file`, `line`, `name`, `ty`, `names` | |
 | `get`, `mod tidy` | `dependency`: `module`, `version`, `action` | |
-| `fix` | `fixed`: `file` | |
+| `fix` | `fixed`: `file`, `line`, `column`, `code`, `title` | `errors`, how many are left |
+| `mod migrate` | `fixed`: `file` | |
 | `new`, `clean`, `mod init` | none | |
 
 `paco query` and `paco rename` print this without the flag too. A location has the
@@ -1093,6 +1112,7 @@ program's.
 | `refs` | `def`, and `refs`, each with `location`, `in_test` and `kind`: `call`, `read`, `write`, `type` or `pattern` |
 | `sig` | `path`, `generics` (`name`, `bounds`), `params` (`name`, `ty`, `mode`), `returns`, `pub`, `doc` |
 | `doc` | `path`, `signature`, `doc`, `examples` |
+| `todos` | `todos`, each with `location`, `message`, `expected_type` and `function`; the last three can be `null` |
 | `outline` | `module`, and `items`, each with `kind`, `name`, `pub`, `location`, `signature` and `children` |
 
 A parameter's `mode` is `copy`, `move`, `borrow` or `borrow_mut`.
@@ -1113,9 +1133,10 @@ A diagnostic:
 
 It is one line in the output. Lines and columns start at 1 and columns count
 bytes; `start` and `end` are byte offsets. Applying a fix's edits to the
-unchanged source yields the repaired program. `applicability` is always `review`
-until #285. A lint has one more field, `"lint":"unhandled_result"`, the name
-`#[allow]` takes.
+unchanged source yields the repaired program, and `applicability` is `mechanical`,
+`review` or `placeholder` (§17.2). A lint has one more field, `"lint":"unhandled_result"`, the name
+`#[allow]` takes. The warning for a `todo()` has `expected_type`, the type that
+belongs there, and `todo_message`, when they are known.
 
 Adding a field or a `type` is compatible, so a reader skips what it doesn't know.
 Removing or renaming a field, or changing what one means, raises `schema`.
@@ -1340,7 +1361,7 @@ renamed definition isn't used in exactly the edited places.
 Completion works on text that isn't a program yet, and the parser of `paco check` never
 sees it. `cursor` reads the tokens around the cursor, decides what may be written there,
 and makes a copy of the text that parses: the name `__cursor__` for the word being
-written, and the brackets and the `;` that its line lacks. `analyze_near` analyses that
+written, and the brackets and the `;` that its line lacks. `analyze_in` analyses that
 copy with the bodies of the other functions emptied, so an answer costs one function and
 not the program. The checker records what `value.__cursor__` could name from the tables
 it checks a call with, and `complete` finds the rest in the `Index`.

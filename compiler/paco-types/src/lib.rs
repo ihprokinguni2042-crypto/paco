@@ -14,6 +14,7 @@ mod cells;
 mod channels;
 mod deprecated;
 mod dims;
+mod fixes;
 mod floats;
 mod layout_queries;
 mod lints;
@@ -22,6 +23,7 @@ pub mod offered;
 mod repr;
 mod scopes;
 mod task_safe;
+mod todo;
 mod traits;
 mod unions;
 mod unsettled;
@@ -44,7 +46,7 @@ pub use traits::{
 use traits::{Bound, Bounds, Definers, ImplInfo, Member, TraitHead, match_template, same_type};
 pub use written::{Written, written_types};
 
-use paco_diag::{Diagnostic, Reporter, Severity};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter, Severity};
 use paco_match::{Constructor, Shape, Signature, analyze_match, empty_range, missed_by};
 use paco_resolve::LocalId;
 use paco_span::{Definition, Node, NodeId, NodeMap, NodeSet, Span};
@@ -639,6 +641,7 @@ pub fn infer_module_partially<'a>(
 ) -> TypedModule<'a> {
     let mut program = run_checks_with_imports(module, imports, reporter);
     lints::check(module, imports, &program, reporter);
+    todo::report(&program, reporter);
 
     let assoc_types = program.assoc_entries();
     let type_projections = program.own_type_projections();
@@ -932,6 +935,8 @@ struct Binding {
     ty: Type,
     mutable: bool,
     closure: Option<NodeId>,
+    /// Where a `let` without `mut` names it.
+    named_at: Option<Span>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1160,6 +1165,8 @@ struct Program {
     scope_roles: RefCell<NodeMap<ScopeRole>>,
     /// What may be written where an editor's cursor is.
     offered: RefCell<Vec<offered::Offered>>,
+    /// Each `todo()` of the module.
+    todos: RefCell<todo::Todos>,
     /// The functions the module being checked declares.
     own_functions: HashSet<String>,
     /// Receivers whose method borrows the place itself, and whether by `&mut`.
@@ -5159,6 +5166,7 @@ fn check_function_body(
                     ty,
                     mutable: receiver_from_param(param).is_some_and(|receiver| receiver.mutable),
                     closure: None,
+                    named_at: None,
                 },
             );
         }
@@ -5397,6 +5405,7 @@ fn infer_block(block: &Block, program: &Program, context: &mut FunctionContext<'
             Stmt::Expr(expr) => {
                 context.dims.statement = Some(expr_span(expr));
                 finishes &= infer_expr(expr, program, context, reporter) != Type::Never;
+                todo::expect(expr, &Type::Unit, program);
             }
             Stmt::Item(_) => {}
         }
@@ -5577,6 +5586,12 @@ fn check_let(statement: &LetStmt, program: &Program, context: &mut FunctionConte
     if reporter.diagnostics().len() == reported {
         check_irrefutable(&statement.pattern, &binding_ty, "`let`", program, reporter);
     }
+    if let (Pat::Ident(_, span), false) = (&statement.pattern, statement.mutable)
+        && let Some(id) = program.locals.pat(&statement.pattern)
+        && let Some(binding) = context.scopes.last_mut().and_then(|scope| scope.get_mut(&id))
+    {
+        binding.named_at = Some(*span);
+    }
     named::bind_witness(statement, program, context);
     if let Some(id) = program.locals.pat(&statement.pattern)
         && let Some(binding) = context.scopes.last().and_then(|scope| scope.get(&id))
@@ -5660,6 +5675,12 @@ fn infer_expr(expr: &Expr, program: &Program, context: &mut FunctionContext<'_>,
     let reported = reporter.diagnostics().len();
     let ty = infer_expr_uncached(expr, program, context, reporter);
     program.depth.set(depth);
+    if matches!(expr, Expr::If { .. } | Expr::Match { .. })
+        && ty != Type::Never
+        && !type_has_foreign_generic(&ty, &context.generics)
+    {
+        todo::expect(expr, &ty, program);
+    }
     check_arg_names(expr, reported, program, reporter);
     program.see_through.borrow_mut().remove(expr);
     program.seen_through.borrow_mut().remove(expr);
@@ -5858,6 +5879,19 @@ fn infer_unsafe(
     ty
 }
 
+/// The type of an expression that has to be a `bool`.
+fn infer_condition(
+    condition: &Expr,
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Type {
+    match infer_expr(condition, program, context, reporter) {
+        Type::Never => coerce(condition, &Type::Bool, Type::Never, program, context, reporter),
+        ty => ty,
+    }
+}
+
 fn infer_while(
     condition: &Expr,
     body: &Block,
@@ -5866,7 +5900,7 @@ fn infer_while(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let condition_ty = infer_expr(condition, program, context, reporter);
+    let condition_ty = infer_condition(condition, program, context, reporter);
     if !compatible(&condition_ty, &Type::Bool) {
         reporter.push(Diagnostic::error(
             "PACO-E0303",
@@ -6094,7 +6128,7 @@ fn infer_borrow(
             None => "cannot take a mutable borrow of a value that is not in a `mut` variable".to_string(),
         };
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-        reporter.push(frozen_capture_note(diagnostic, expr, program, context));
+        reporter.push(immutable_place(diagnostic, expr, program, context));
     }
     Type::Borrow { mutable, ty: Box::new(ty) }
 }
@@ -6269,7 +6303,7 @@ fn infer_if(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let condition_ty = infer_expr(condition, program, context, reporter);
+    let condition_ty = infer_condition(condition, program, context, reporter);
     if !compatible(&condition_ty, &Type::Bool) {
         reporter.push(Diagnostic::error(
             "PACO-E0303",
@@ -6316,7 +6350,7 @@ fn infer_match(
         context.scopes.push(HashMap::new());
         bind_pattern_types(&arm.pattern, &scrutinee_ty, program, context, reporter);
         if let Some(guard) = &arm.guard {
-            let guard_ty = infer_expr(guard, program, context, reporter);
+            let guard_ty = infer_condition(guard, program, context, reporter);
             if !compatible(&guard_ty, &Type::Bool) {
                 reporter.push(Diagnostic::error(
                     "PACO-E0303",
@@ -6972,7 +7006,8 @@ fn check_match_coverage(
         reporter.push(Diagnostic::error("PACO-E0402", pattern_span(&arms[unreachable.index].pattern), message));
     }
     if let Some(witness) = report.missing_witness {
-        reporter.push(Diagnostic::error("PACO-E0401", span, format!("non-exhaustive match: missing `{witness}`")));
+        let error = Diagnostic::error("PACO-E0401", span, format!("non-exhaustive match: missing `{witness}`"));
+        reporter.push(fixes::missing_arms(error, arms, &report.missing));
     }
 }
 
@@ -7571,8 +7606,9 @@ fn is_shared_place(expr: &Expr, program: &Program, context: &FunctionContext<'_>
     borrowed_self || shared || is_shared_place(base, program, context)
 }
 
-/// Adds why a `move` closure can't change `place`, when it captured it.
-fn frozen_capture_note(
+/// Adds to an error about a change of `place` why a `move` closure can't make
+/// it, or the `mut` that allows it.
+fn immutable_place(
     diagnostic: Diagnostic,
     place: &Expr,
     program: &Program,
@@ -7590,9 +7626,14 @@ fn frozen_capture_note(
         .expr(root)
         .is_some_and(|id| context.scopes[..context.frozen_scopes].iter().any(|scope| scope.contains_key(&id)));
     if frozen {
-        diagnostic.with_note("a `move` closure cannot change what it captured; keep the state in a `Mutex`")
-    } else {
-        diagnostic
+        return diagnostic.with_note("a `move` closure cannot change what it captured; keep the state in a `Mutex`");
+    }
+    match fixes::named_at(place, program, context) {
+        Some((name, at)) => {
+            let edit = Edit::new(at.with_range(at.start(), at.start()), "mut ");
+            diagnostic.with_fix(Applicability::Review, format!("declare `{name}` as `mut`"), vec![edit])
+        }
+        None => diagnostic,
     }
 }
 
@@ -7699,7 +7740,7 @@ fn infer_call(
         return match infer_expr(callee, program, context, reporter) {
             ty if matches!(fn_behind(&ty), Type::Fn(..)) => {
                 check_exclusive_call(callee, &ty, program, context, reporter);
-                let binding = Binding { ty, mutable: false, closure: None };
+                let binding = Binding { ty, mutable: false, closure: None, named_at: None };
                 infer_closure_call(&binding, args, span, program, context, reporter)
             }
             Type::Error | Type::Unknown => Type::Error,
@@ -7717,9 +7758,12 @@ fn infer_call(
         }
     } else if name == "spawn_blocking" && !program.functions.contains_key(name) {
         return infer_spawn_blocking(args, span, program, context, reporter);
-    } else if name == "panic" && !program.functions.contains_key(name) {
+    } else if (name == "panic" || name == todo::TODO) && !program.functions.contains_key(name) {
+        if name == todo::TODO {
+            todo::record(call, args, span, program, context);
+        }
         if args.len() > 1 {
-            let message = format!("panic expects at most 1 argument, found {}", args.len());
+            let message = format!("{name} expects at most 1 argument, found {}", args.len());
             reporter.push(Diagnostic::error("PACO-E0305", span, message));
         }
         infer_displayed_args(name, args, span, program, context, reporter);
@@ -8070,7 +8114,7 @@ fn infer_slice_method(
             {
                 let message = "mutable method receiver requires a mutable binding";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-                reporter.push(frozen_capture_note(diagnostic, receiver, program, context));
+                reporter.push(immutable_place(diagnostic, receiver, program, context));
             }
             check_args(args, &[], span, program, context, reporter, &mut HashMap::new(), None);
             Some(Type::RawPointer { mutable, ty: Box::new(elem.clone()) })
@@ -8395,7 +8439,7 @@ fn infer_member_call(
     {
         let message = "mutable method receiver requires a mutable binding";
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-        reporter.push(frozen_capture_note(diagnostic, receiver, program, context));
+        reporter.push(immutable_place(diagnostic, receiver, program, context));
     }
     let mut substitutions = call_substitutions(&signature.generics);
     substitutions.insert("Self".to_string(), receiver_ty.clone());
@@ -8731,7 +8775,7 @@ fn infer_bound_signature_call(
     {
         let message = "mutable method receiver requires a mutable binding";
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-        reporter.push(frozen_capture_note(diagnostic, receiver, program, context));
+        reporter.push(immutable_place(diagnostic, receiver, program, context));
     }
     let mut substitutions = call_substitutions(&signature.generics);
     substitutions.insert("Self".to_string(), Type::Generic(name.to_string()));
@@ -9658,8 +9702,16 @@ fn infer_index(
         Type::Borrow { ty, .. } => ty.as_ref().clone(),
         other => other.clone(),
     };
-    let index_tys: Vec<Type> =
+    let mut index_tys: Vec<Type> =
         index.iter().map(|index_expr| infer_expr(index_expr, program, context, reporter)).collect();
+    if let ([index], [ty @ Type::Never]) = (index, index_tys.as_mut_slice()) {
+        let expected = match program.index_members(&receiver_ty, trait_id).as_slice() {
+            [only] => only.args.first().cloned(),
+            _ => None,
+        };
+        let expected = expected.unwrap_or(Type::Int(IntWidth::I64));
+        *ty = coerce(index, &expected, Type::Never, program, context, reporter);
+    }
 
     if let Some((elem, len)) = receiver_ty.as_array() {
         return arrays::check_index((elem, len), index, &index_tys, borrowed, span, reporter);
@@ -9986,7 +10038,7 @@ fn infer_assigned_name(
     };
     if !binding.mutable {
         let diagnostic = Diagnostic::error("PACO-E0307", span, format!("cannot assign to immutable binding `{name}`"));
-        reporter.push(frozen_capture_note(diagnostic, target, program, context));
+        reporter.push(immutable_place(diagnostic, target, program, context));
     }
     binding.ty
 }
@@ -10007,7 +10059,7 @@ fn infer_assign(
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-                reporter.push(frozen_capture_note(diagnostic, target, program, context));
+                reporter.push(immutable_place(diagnostic, target, program, context));
             }
             field_ty
         }
@@ -10016,7 +10068,7 @@ fn infer_assign(
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-                reporter.push(frozen_capture_note(diagnostic, target, program, context));
+                reporter.push(immutable_place(diagnostic, target, program, context));
             }
             // `infer_index` is called directly here rather than through
             // `infer_expr` (an assignment target isn't an ordinary
@@ -10100,6 +10152,26 @@ fn infer_assign(
     Type::Unit
 }
 
+/// The types of two operands, where one that never gives a value has the type
+/// that the other needs. `None` when neither gives one.
+fn never_operands(
+    (left, left_ty): (&Expr, Type),
+    (right, right_ty): (&Expr, Type),
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Option<(Type, Type)> {
+    match (left_ty, right_ty) {
+        (Type::Never, Type::Never) => None,
+        (Type::Never, ty) => Some((coerce(left, &ty, Type::Never, program, context, reporter), ty)),
+        (ty, Type::Never) => {
+            let given = coerce(right, &ty, Type::Never, program, context, reporter);
+            Some((ty, given))
+        }
+        types => Some(types),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn infer_binary(
     call: &Expr,
@@ -10112,6 +10184,8 @@ fn infer_binary(
     reporter: &mut Reporter,
 ) -> Type {
     let (left_ty, right_ty) = infer_operands(call, op, left, right, program, context, reporter);
+    let types = never_operands((left, left_ty), (right, right_ty), program, context, reporter);
+    let Some((left_ty, right_ty)) = types else { return Type::Never };
     // An operand that already failed to type-check (e.g. an unresolved
     // identifier) must not cascade into a second, misleading diagnostic here
     // — `compatible` treats `Error`/`Unknown` as a wildcard, but the arms
@@ -10598,8 +10672,12 @@ fn infer_unary(
             _ => {}
         }
     }
-    let ty = infer_expr(expr, program, context, reporter);
+    let ty = match op {
+        UnaryOp::Not => infer_condition(expr, program, context, reporter),
+        _ => infer_expr(expr, program, context, reporter),
+    };
     match op {
+        _ if ty == Type::Never => Type::Never,
         UnaryOp::Not if compatible(&ty, &Type::Bool) => Type::Bool,
         // Cascade-safe: an operand that already failed to type-check must
         // not trigger a second, misleading diagnostic here (see the same
@@ -10816,7 +10894,7 @@ fn check_args_with_secondary(
                 let diagnostic = if diagnostic.code() == "PACO-E0342" {
                     named::argument_fix(diagnostic, arg, &expected_now, &actual, program, context)
                 } else {
-                    diagnostic
+                    fixes::borrow(diagnostic, arg, &expected_now, &actual, program, context)
                 };
                 reporter.push(diagnostic);
             }
@@ -11150,6 +11228,7 @@ fn with_explicit_param_fix(
             .join(", ");
         let insert = call.start() + name.rsplit("::").next().unwrap_or(name).len();
         diagnostic = diagnostic.with_fix(
+            Applicability::Review,
             format!("pass `{param}` explicitly: `{name}<{args}>(..)`"),
             vec![paco_diag::Edit::new(call.with_range(insert, insert), format!("<{args}>"))],
         );
@@ -11991,7 +12070,7 @@ fn bind_local(pattern: &Pat, ty: Type, mutable: bool, program: &Program, context
             .scopes
             .last_mut()
             .expect("every construct that binds names pushes a scope first")
-            .insert(id, Binding { ty, mutable, closure: None });
+            .insert(id, Binding { ty, mutable, closure: None, named_at: None });
     }
 }
 
@@ -12010,6 +12089,7 @@ fn coerce(
     program.coercions.borrow_mut().remove(expr);
     if actual == Type::Never && !type_has_foreign_generic(expected, &context.generics) {
         // It never gives a value, so any type will do.
+        todo::expect(expr, expected, program);
         return expected.clone();
     }
     if expected.is_exclusive_fn()

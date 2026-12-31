@@ -2393,6 +2393,9 @@ impl<'a> Lowerer<'a> {
         if name == "panic" && self.registry.function(name).is_none() {
             return self.lower_explicit_panic(args.first(), expr);
         }
+        if name == "todo" && self.registry.function(name).is_none() {
+            return self.lower_todo(args.first(), expr);
+        }
         if name == "print"
             && self.registry.function(name).is_none()
             && let [arg] = args.as_slice()
@@ -2439,11 +2442,26 @@ impl<'a> Lowerer<'a> {
 
     fn lower_explicit_panic(&mut self, message: Option<&Expr>, call: &Expr) -> Operand {
         let message = match message {
-            Some(message) => match self.lower_displayed(message, call) {
-                Some(text) => text,
-                None => self.panic_message(message),
-            },
+            Some(message) => self.lower_message(message, call),
             None => Operand::Constant(Constant::Str("explicit panic".to_string())),
+        };
+        self.lower_panic(message);
+        Operand::Constant(Constant::Unit)
+    }
+
+    fn lower_message(&mut self, message: &Expr, call: &Expr) -> Operand {
+        self.lower_displayed(message, call).unwrap_or_else(|| self.panic_message(message))
+    }
+
+    fn lower_todo(&mut self, message: Option<&Expr>, call: &Expr) -> Operand {
+        let text = |text: &str| Operand::Constant(Constant::Str(text.to_string()));
+        let message = match message {
+            Some(Expr::Literal(Literal::String(message), _)) => text(&format!("not implemented: {message}")),
+            Some(message) => {
+                let message = self.lower_message(message, call);
+                self.concat_strings(vec![text("not implemented: "), message])
+            }
+            None => text("not implemented"),
         };
         self.lower_panic(message);
         Operand::Constant(Constant::Unit)
@@ -4161,6 +4179,11 @@ impl<'a> Lowerer<'a> {
                 Operand::Move(Place::Local(code))
             }
             Expr::Call { .. } => self.lower_call(expr),
+            Expr::Binary { left, right, .. } if self.type_of(expr) == Type::Never => {
+                self.lower_operand(left);
+                self.lower_operand(right);
+                Operand::Constant(Constant::Unit)
+            }
             Expr::Spawn { expr: operand, .. } => self.lower_spawn(operand),
             Expr::Closure { params, body, is_move, .. } => self.lower_closure(expr, params, body, *is_move),
             Expr::Yield(value, _) => self.lower_yield(value),

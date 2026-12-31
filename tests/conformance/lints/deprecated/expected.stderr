@@ -1,21 +1,21 @@
 warning[PACO-L0005] input.paco:23:13: `Greets` is deprecated: say hello
 warning[PACO-L0005] input.paco:25:15: `Colour` is deprecated: use `Color`
-  fix 1: use `Color`
+  fix (review): use `Color`
 warning[PACO-L0005] input.paco:27:9: `Colour` is deprecated: use `Color`
-  fix 1: use `Color`
+  fix (review): use `Color`
 warning[PACO-L0005] input.paco:28:9: `Colour` is deprecated: use `Color`
-  fix 1: use `Color`
+  fix (review): use `Color`
 warning[PACO-L0005] input.paco:36:19: `area` is deprecated: use `area2`
-  fix 1: use `area2`
+  fix (mechanical): use `area2`
 warning[PACO-L0005] input.paco:38:18: `shapes::Square` is deprecated: squares are gone
 warning[PACO-L0005] input.paco:39:25: `shapes::Square` is deprecated: squares are gone
 warning[PACO-L0005] input.paco:40:39: `unit` is deprecated: make it yourself
 warning[PACO-L0005] input.paco:42:10: `width` is deprecated: use `wide`
-  fix 1: use `wide`
+  fix (mechanical): use `wide`
 warning[PACO-L0005] input.paco:44:19: `MAX` is deprecated: too small
-  fix 1: use `LIMIT`
+  fix (mechanical): use `LIMIT`
 warning[PACO-L0005] input.paco:45:19: `Colour` is deprecated: use `Color`
-  fix 1: use `Color`
+  fix (review): use `Color`
 warning[PACO-L0005] input.paco:46:13: `old` is deprecated: it wraps
 warning[PACO-L0005] input.paco:50:27: `area` is deprecated: use `area2`
-  fix 1: use `area2`
+  fix (mechanical): use `area2`
