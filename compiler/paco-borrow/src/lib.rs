@@ -19,6 +19,7 @@ mod closures;
 mod imports;
 mod lenders;
 mod places;
+mod room;
 mod scopes;
 mod tasks;
 
@@ -150,6 +151,9 @@ fn run_checks(
     let check_function = |function: &FnDecl, owner: Option<&str>, generics: &[_], reporter: &mut Reporter| {
         if let Some(typed) = typed {
             program.item.replace(tasks::item_key(function, typed));
+            let callbacks = typed.lending_callbacks(function);
+            let ids = callbacks.iter().filter_map(|(param, _)| program.locals.pat(&param.pattern));
+            program.lending_callbacks.replace(ids.collect());
         }
         check_function(function, owner, generics, &program, reporter);
         if let Some(typed) = typed {
@@ -247,6 +251,8 @@ struct Program {
     variant_names: HashMap<(String, String), Vec<String>>,
     variants: HashMap<(String, String), Vec<Ty>>,
     type_params: HashMap<String, Vec<String>>,
+    /// What `room` has worked out, by type.
+    reached: RefCell<HashMap<String, Rc<room::Reach>>>,
     drops: RefCell<NodeMap<Vec<LocalId>>>,
     locals: Rc<Locals>,
     /// The shape intrinsics of `Shaped` types (`x.dim(0)`, `x.as_dims()`),
@@ -285,6 +291,8 @@ struct Program {
     captures: Rc<NodeMap<paco_types::Captures>>,
     /// Each closure written in a call of `scope` or `Scope::spawn`.
     scope_roles: Rc<NodeMap<paco_types::ScopeRole>>,
+    /// What `TypedModule::lending_callbacks` gives for the function being checked.
+    lending_callbacks: RefCell<HashSet<LocalId>>,
     /// The scopes each task closure may belong to, once its call is reached;
     /// `None` when one isn't known.
     task_scopes: RefCell<NodeMap<Option<Vec<Rc<scopes::OpenScope>>>>>,
@@ -1770,21 +1778,29 @@ fn store_argument_borrows(
             Expr::Borrow { mutable: true, expr, .. } => expr.as_ref(),
             other => other,
         };
-        let held = match expr_ty(place, program, state) {
-            Some(Ty::Borrow { ty, .. }) => Some(*ty),
-            other => other,
-        };
-        if !ty_may_hold_borrow(declared, program) && !held.is_some_and(|ty| ty_may_hold_borrow(&ty, program)) {
+        let held = argument_ty(place, program, state).map(without_borrow);
+        if !ty_may_hold_borrow(declared, program) && !held.as_ref().is_some_and(|ty| ty_may_hold_borrow(ty, program)) {
             continue;
         }
+        let holder_ty = held.as_ref().unwrap_or(declared);
         let origins: Vec<BorrowOrigin> = args
             .iter()
             .enumerate()
             .filter(|(other, _)| *other != index)
+            .filter(|(_, arg)| program.has_room_for(holder_ty, argument_ty(arg, program, state).as_ref()))
             .flat_map(|(_, arg)| kept_origins(arg, program, state))
             .collect();
         store_borrows(place, &origins, true, expr_span(holder), program, state, reporter);
     }
+}
+
+/// The type of an argument, or of the place it is a borrow of.
+fn argument_ty(arg: &Expr, program: &Program, state: &OwnershipState) -> Option<Ty> {
+    expr_ty(arg, program, state).or_else(|| type_to_ty(program.expr_types.get(arg)?, expr_span(arg)))
+}
+
+fn without_borrow(ty: Ty) -> Ty {
+    if let Ty::Borrow { ty, .. } = ty { *ty } else { ty }
 }
 
 fn ty_may_hold_borrow(ty: &Ty, program: &Program) -> bool {
@@ -2803,28 +2819,7 @@ fn check_method_call(
     if let Some(borrow) = receiver_borrows.first() {
         check_reborrow_conflict(receiver, borrow.mutable, expr_span(receiver), state, reporter);
     }
-    // A borrow parameter is a lookup key, and a function one a callback, unless
-    // the receiver's own fields are declared to hold borrows.
-    let receiver_holds_borrows = receiver_ty
-        .as_ref()
-        .and_then(type_name)
-        .is_some_and(|name| ty_may_hold_borrow(&Ty::Path(vec![name], expr_span(receiver)), program));
-    let stored_origins: Vec<BorrowOrigin> = signature
-        .filter(|signature| matches!(signature.params.first(), Some(Ty::Borrow { mutable: true, .. })))
-        .map(|signature| {
-            signature
-                .params
-                .iter()
-                .skip(1)
-                .zip(args)
-                .filter(|(param, _)| match param {
-                    Ty::Borrow { .. } | Ty::Fn { .. } => receiver_holds_borrows,
-                    _ => ty_may_hold_borrow_or_generic(param, program),
-                })
-                .flat_map(|(_, arg)| kept_origins(arg, program, state))
-                .collect()
-        })
-        .unwrap_or_default();
+    let stored_origins = stored_in_receiver(receiver, receiver_ty.as_ref(), signature, args, program, state);
     // The `&mut` borrow of a receiver starts at the call, once the arguments
     // have run: it conflicts with a borrow one of them passes in, not with
     // what computing them borrows.
@@ -2861,6 +2856,41 @@ fn check_method_call(
     }
     // The receiver holds the arguments once the call has read them.
     store_borrows(receiver, &stored_origins, true, expr_span(receiver), program, state, reporter);
+}
+
+/// What a call of a method that takes `&mut self` may leave in the receiver.
+fn stored_in_receiver(
+    receiver: &Expr,
+    receiver_ty: Option<&Ty>,
+    signature: Option<&FunctionSignature>,
+    args: &[Expr],
+    program: &Program,
+    state: &OwnershipState,
+) -> Vec<BorrowOrigin> {
+    let Some((Ty::Borrow { mutable: true, .. }, params)) =
+        signature.and_then(|signature| signature.params.split_first())
+    else {
+        return Vec::new();
+    };
+    // A borrow parameter is a lookup key, and a function one a callback, unless
+    // the receiver's own fields are declared to hold borrows.
+    let holds_borrows = receiver_ty
+        .and_then(type_name)
+        .is_some_and(|name| ty_may_hold_borrow(&Ty::Path(vec![name], expr_span(receiver)), program));
+    let holder = argument_ty(receiver, program, state).map(without_borrow);
+    let has_room_for = |arg: &Expr| {
+        holder.as_ref().is_none_or(|holder| program.has_room_for(holder, argument_ty(arg, program, state).as_ref()))
+    };
+    params
+        .iter()
+        .zip(args)
+        .filter(|(param, _)| match param {
+            Ty::Borrow { .. } | Ty::Fn { .. } => holds_borrows,
+            _ => ty_may_hold_borrow_or_generic(param, program),
+        })
+        .filter(|(_, arg)| has_room_for(arg))
+        .flat_map(|(_, arg)| kept_origins(arg, program, state))
+        .collect()
 }
 
 /// Whether the call is a method the compiler supplies on a `string` or a

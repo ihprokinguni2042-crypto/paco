@@ -55,6 +55,13 @@ prints it.
 
 ### Fixed
 
+- A struct that holds a borrow can lend a local to its methods, when its type has no room
+  for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
+  caller ([#531](https://github.com/pacolang/paco/issues/531)).
+- A generic function can change what it lent to a callback once the callback returns
+  ([#643](https://github.com/pacolang/paco/issues/643)).
+- A generic function that returns its type parameter can give the `Result` its caller
+  expects ([#669](https://github.com/pacolang/paco/issues/669)).
 - A `&mut` that an `if`, a `match` or a block gives as an argument or a receiver stays
   borrowed while the result of the call is used. Safe code could read freed memory
   ([#653](https://github.com/pacolang/paco/issues/653)).

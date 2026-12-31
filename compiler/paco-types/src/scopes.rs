@@ -9,6 +9,12 @@ use super::{FunctionContext, Program, Type, infer_expr, scratch_types, strip_bor
 
 const SCOPE: &str = "Scope";
 
+/// Whether `ty` is what `scope` lends its closure. The borrow checker follows
+/// the closure's result to what it borrows, which outlives the scope.
+pub(super) fn is_lent_scope(ty: &Type) -> bool {
+    matches!(ty, Type::Borrow { ty, .. } if matches!(ty.as_ref(), Type::Struct(name, _) if name == SCOPE))
+}
+
 /// What a closure is given to, in the call it is written in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScopeRole {
