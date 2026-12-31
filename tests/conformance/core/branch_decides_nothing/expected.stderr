@@ -1,6 +1,7 @@
 error[PACO-E0304] input.paco:10:17: if branches have incompatible types: Vec<string> and Map<K, V>
 error[PACO-E0304] input.paco:15:29: if branches have incompatible types: Vec<string> and Vec<i64>
 error[PACO-E0307] input.paco:25:5: mutable method receiver requires a mutable binding
+  fix (review): declare `names` as `mut`
 error[PACO-E0302] input.paco:25:16: type mismatch: expected string, found i64
 error[PACO-E0360] input.paco:27:5: cannot infer the type of this binding (`Vec<_>`); add a type annotation
 
