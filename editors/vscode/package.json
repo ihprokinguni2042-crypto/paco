@@ -30,6 +30,7 @@
         "id": "paco",
         "aliases": ["Paco"],
         "extensions": [".paco"],
+        "icon": { "light": "./icons/paco.svg", "dark": "./icons/paco.svg" },
         "configuration": "./language-configuration.json"
       }
     ],

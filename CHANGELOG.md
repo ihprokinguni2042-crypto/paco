@@ -39,6 +39,8 @@ prints it.
 
 ### Added
 
+- In VS Code, `.paco` files have the Paco face as their icon, and so has the extension
+  ([#688](https://github.com/pacolang/paco/issues/688)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
   ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file
