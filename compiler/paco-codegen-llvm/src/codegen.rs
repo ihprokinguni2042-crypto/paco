@@ -20,6 +20,7 @@ use paco_mir::glue::{
     CLOSURE_HEADER, CellUnlock, MAX_REGISTER_OWNERS, SLICE_DATA_OFFSET, SLICE_LEN_OFFSET, STATIC_ENV_COUNT,
     VTABLE_HEADER, boxed, crosses_tasks, element_size,
 };
+use paco_mir::placement::Placement;
 use paco_mir::{
     ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, CAbi, Constant, Local, MathOp, ObjectFile, Operand, Place,
     Profile, Rvalue, SigAbi, Statement, Target, Terminator, TypeLayouts, UnOp,
@@ -334,6 +335,7 @@ pub(crate) struct Frame<'ctx, 'b> {
     pub(crate) c_abi: Option<SigAbi>,
     /// In the resume function of a generator.
     pub(crate) suspended: Option<Suspended<'ctx, 'b>>,
+    placement: Placement,
 }
 
 impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
@@ -911,6 +913,13 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
             block: function.get_first_param().expect("the generator's block").into_pointer_value(),
         });
         let borrowed = borrowed_locals(body);
+        let placement = Placement::of(body, self.layouts, |ty| self.glue.contains_key(ty));
+        let mut params: Vec<_> = function.get_param_iter().collect();
+        let c_abi = self.c_abis.get(name).cloned();
+        let sret =
+            (c_abi.is_none() && self.is_real_aggregate(&body.return_ty)).then(|| params.remove(0).into_pointer_value());
+        let taken =
+            if c_abi.is_none() && suspended.is_none() { self.taken_params(body, &params) } else { HashMap::new() };
         let mut locals = Vec::with_capacity(body.locals.len());
         for (index, local) in body.locals.iter().enumerate() {
             let kept = suspended.and_then(|kept| self.kept(kept, kept.frame.locals[index]));
@@ -919,7 +928,9 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 None => Storage::Unit,
                 Some(_) if self.is_real_aggregate(&local.ty) => {
                     let (size, align) = self.size_align(&local.ty);
-                    Storage::Aggregate(slot(size, align), size)
+                    let local = Local(index as u32);
+                    let given = sret.filter(|_| placement.returned.contains(&local)).or(taken.get(&local).copied());
+                    Storage::Aggregate(given.unwrap_or_else(|| slot(size, align)), size)
                 }
                 Some(ty) if borrowed.contains(&(index as u32)) => Storage::Stack(slot(8, 8), ty),
                 Some(ty) => Storage::Register(slot(8, 8), ty),
@@ -940,18 +951,16 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 })
             })
             .collect();
-        let mut frame = Frame { body, function, entry, blocks, locals, flags, sret: None, c_abi: None, suspended };
+        let mut frame = Frame { body, function, entry, blocks, locals, flags, sret, c_abi, suspended, placement };
 
-        let mut params: Vec<_> = function.get_param_iter().collect();
-        if let Some(abi) = self.c_abis.get(name) {
-            params = self.receive(&mut frame, abi);
-            frame.c_abi = Some(abi.clone());
-        } else if self.is_real_aggregate(&body.return_ty) {
-            frame.sret = Some(params.remove(0).into_pointer_value());
+        if let Some(abi) = frame.c_abi.clone() {
+            params = self.receive(&mut frame, &abi);
         }
         let param_locals = (0..body.param_count).filter(|index| self.llvm_ty(&body.locals[*index].ty).is_some());
         for (index, value) in param_locals.zip(params) {
-            self.write_unowned(&frame, &Place::Local(Local(index as u32)), value);
+            if !taken.contains_key(&Local(index as u32)) {
+                self.write_unowned(&frame, &Place::Local(Local(index as u32)), value);
+            }
             self.set_flag(&frame, Local(index as u32), true);
         }
         match suspended {
@@ -970,6 +979,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 self.set_debug_location(here.1, here.2);
                 self.statement(&frame, statement);
             }
+            self.position.set((index, block.statements.len()));
             let here = self.locations[index].1;
             self.here.set(here);
             self.set_debug_location(here.1, here.2);
@@ -981,6 +991,29 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         self.define_table();
         frame.flags.clear();
         self.builder.unset_current_debug_location();
+    }
+
+    /// The parameters that can stay where the caller has them, each with its
+    /// address: an aggregate that owns something is moved into the call, so
+    /// nothing reads the caller's copy again.
+    fn taken_params(&self, body: &Body, params: &[BasicValueEnum<'ctx>]) -> HashMap<Local, PointerValue<'ctx>> {
+        (0..body.param_count)
+            .filter(|index| self.llvm_ty(&body.locals[*index].ty).is_some())
+            .zip(params)
+            .filter(|(index, _)| {
+                let ty = &body.locals[*index].ty;
+                self.is_real_aggregate(ty) && self.glue.contains_key(ty)
+            })
+            .map(|(index, value)| (Local(index as u32), value.into_pointer_value()))
+            .collect()
+    }
+
+    /// The slot of the local the current statement or call writes, if the
+    /// value can be built right there.
+    fn in_place(&self, frame: &Frame<'ctx, '_>, place: &Place) -> Option<PointerValue<'ctx>> {
+        let Place::Local(local) = place else { return None };
+        let Storage::Aggregate(slot, _) = frame.locals[local.0 as usize] else { return None };
+        frame.placement.in_place.contains(&self.position.get()).then_some(slot)
     }
 
     /// Fills `unwind`, the block a frame leaves through while its task
@@ -1290,7 +1323,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
             && self.owned_projection(frame, place)
         {
             let (address, _) = self.place_address(frame, place);
-            return self.take_at(frame, address, &ty).expect("a type that needs drop is never unit");
+            return self.take_at(frame, Some(place), address, &ty).expect("a type that needs drop is never unit");
         }
         let value = self.operand(frame, operand);
         if !self.glue.contains_key(&ty) {
@@ -1333,7 +1366,13 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
 
     /// Moves the `ty` value at `address` out: copies its bytes, then zeroes
     /// them, which every type drops as nothing. `None` for a unit value.
-    fn take_at(&self, frame: &Frame<'ctx, '_>, address: PointerValue<'ctx>, ty: &Type) -> Option<BasicValueEnum<'ctx>> {
+    fn take_at(
+        &self,
+        frame: &Frame<'ctx, '_>,
+        place: Option<&Place>,
+        address: PointerValue<'ctx>,
+        ty: &Type,
+    ) -> Option<BasicValueEnum<'ctx>> {
         let size = element_size(ty, self.layouts);
         let value = if self.is_real_aggregate(ty) {
             let (_, align) = self.size_align(ty);
@@ -1343,9 +1382,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         } else {
             self.load(self.llvm_ty(ty)?, address, 0)
         };
-        if size > 0 {
-            self.builder.build_memset(address, 1, self.i8().const_zero(), self.int(size as i64)).expect("memset");
-        }
+        self.leave_hole(frame, place, address, size);
         Some(value)
     }
 
@@ -1433,6 +1470,13 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 {
                     return;
                 }
+                if let Some(slot) = self.in_place(frame, place)
+                    && self.build_at(frame, slot, rvalue)
+                {
+                    let Place::Local(local) = place else { unreachable!("only a local is filled in place") };
+                    self.set_flag(frame, *local, true);
+                    return;
+                }
                 let value = match rvalue {
                     Rvalue::Use(operand) => self.owned_operand(frame, operand),
                     _ => self.rvalue(frame, rvalue),
@@ -1476,6 +1520,55 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         }
     }
 
+    /// Computes `rvalue` into `slot`, or returns `false` if it has to be
+    /// computed elsewhere first.
+    fn build_at(&self, frame: &Frame<'ctx, '_>, slot: PointerValue<'ctx>, rvalue: &Rvalue) -> bool {
+        match rvalue {
+            Rvalue::Aggregate { ty, variant, fields } if !matches!(ty, Type::Array(_) | Type::Slice(_)) => {
+                self.aggregate(frame, ty, variant.as_deref(), fields, Some(slot));
+                true
+            }
+            Rvalue::Use(Operand::Move(place)) => self.take_to(frame, place, slot),
+            _ => false,
+        }
+    }
+
+    fn move_into(&self, frame: &Frame<'ctx, '_>, operand: &Operand, ty: &Type, dest: PointerValue<'ctx>) {
+        if let Operand::Move(place) = operand
+            && self.take_to(frame, place, dest)
+        {
+            return;
+        }
+        let value = self.owned_operand(frame, operand);
+        self.store_field(value, ty, dest, 0);
+    }
+
+    /// Moves what `place`, a part of a local this frame owns, holds to
+    /// `dest`, or returns `false` if `place` is not such a part.
+    fn take_to(&self, frame: &Frame<'ctx, '_>, place: &Place, dest: PointerValue<'ctx>) -> bool {
+        let ty = self.place_ty(frame, place);
+        if !self.is_real_aggregate(&ty) || !self.glue.contains_key(&ty) || !self.owned_projection(frame, place) {
+            return false;
+        }
+        let (address, _) = self.place_address(frame, place);
+        let (size, _) = self.size_align(&ty);
+        self.memcpy(dest, address, size);
+        self.leave_hole(frame, Some(place), address, size);
+        true
+    }
+
+    /// Makes the frame drop nothing for `place`, whose `size` bytes at
+    /// `address` were moved out: every type drops zeroes as nothing.
+    fn leave_hole(&self, frame: &Frame<'ctx, '_>, place: Option<&Place>, address: PointerValue<'ctx>, size: u64) {
+        let needs_drop = |ty: &Type| self.glue.contains_key(ty);
+        let emptied = place.and_then(|place| frame.placement.emptied(frame.body, place, self.layouts, needs_drop));
+        if let Some(local) = emptied {
+            self.set_flag(frame, local, false);
+        } else if size > 0 {
+            self.builder.build_memset(address, 1, self.i8().const_zero(), self.int(size as i64)).expect("memset");
+        }
+    }
+
     fn rvalue(&self, frame: &Frame<'ctx, '_>, rvalue: &Rvalue) -> BasicValueEnum<'ctx> {
         match rvalue {
             Rvalue::Use(operand) => self.owned_operand(frame, operand),
@@ -1509,7 +1602,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 let value = self.operand(frame, operand);
                 self.cast(value, &source, target)
             }
-            Rvalue::Aggregate { ty, variant, fields } => self.aggregate(frame, ty, variant.as_deref(), fields),
+            Rvalue::Aggregate { ty, variant, fields } => self.aggregate(frame, ty, variant.as_deref(), fields, None),
             Rvalue::Math(op, args) => {
                 let Type::Float(width) = self.operand_ty(frame, &args[0]) else {
                     panic!("`{}` needs a float receiver", op.name())
@@ -1615,11 +1708,13 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         ty: &Type,
         variant: Option<&str>,
         fields: &[Operand],
+        slot: Option<PointerValue<'ctx>>,
     ) -> BasicValueEnum<'ctx> {
+        let slot = |size, align| slot.unwrap_or_else(|| self.entry_alloca(frame.entry, size, align));
         match (ty, variant) {
             (Type::Struct(name, args), None) => {
                 let layout = self.layouts.struct_layout(name, args);
-                let address = self.entry_alloca(frame.entry, layout.size, layout.align);
+                let address = slot(layout.size, layout.align);
                 if fields.is_empty() && layout.size > 0 {
                     let size = self.int(layout.size as i64);
                     self.builder.build_memset(address, 1, self.i8().const_zero(), size).expect("memset");
@@ -1632,15 +1727,14 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                     if matches!(&field_ty, Type::Borrow { ty, .. } if **ty == declared) {
                         field_ty = declared.clone();
                     }
-                    let value = self.owned_operand(frame, field);
-                    self.store_field(value, &field_ty, address, offset as i64);
+                    self.move_into(frame, field, &field_ty, self.offset(address, offset as i64));
                 }
                 self.mark_live(ty, address);
                 address.into()
             }
             (Type::Enum(name, args), Some(variant)) => {
                 let layout = self.layouts.enum_layout(name, args);
-                let address = self.entry_alloca(frame.entry, layout.size, layout.align);
+                let address = slot(layout.size, layout.align);
                 let tag = self.layouts.enum_variant_index(name, args, variant);
                 let tag_ty = self.int_type(self.layouts.enum_tag_width(ty));
                 self.store(address, 0, tag_ty.const_int(tag, true).into());
@@ -1650,23 +1744,21 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                     if matches!(field_ty, Type::Unit) {
                         continue;
                     }
-                    let value = self.owned_operand(frame, field);
-                    self.store_field(value, &field_ty, address, offset as i64);
+                    self.move_into(frame, field, &field_ty, self.offset(address, offset as i64));
                 }
                 self.mark_live(ty, address);
                 address.into()
             }
             (Type::Tuple(items), None) => {
                 let layout = self.layouts.tuple_layout(items);
-                let address = self.entry_alloca(frame.entry, layout.size, layout.align);
+                let address = slot(layout.size, layout.align);
                 for (index, field) in fields.iter().enumerate() {
                     let field_ty = self.operand_ty(frame, field);
                     if matches!(field_ty, Type::Unit) {
                         continue;
                     }
                     let (_, offset) = self.layouts.tuple_field(items, index);
-                    let value = self.owned_operand(frame, field);
-                    self.store_field(value, &field_ty, address, offset as i64);
+                    self.move_into(frame, field, &field_ty, self.offset(address, offset as i64));
                 }
                 address.into()
             }
@@ -2120,11 +2212,10 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 let callee = self.as_ptr(self.operand(frame, callee));
                 let result_ty = destination.as_ref().map(|place| self.place_ty(frame, place));
                 let mut values: Vec<BasicValueEnum<'ctx>> = Vec::with_capacity(args.len() + 1);
-                if let Some(result_ty) = &result_ty
+                if let (Some(place), Some(result_ty)) = (destination, &result_ty)
                     && self.is_real_aggregate(result_ty)
                 {
-                    let (size, align) = self.size_align(result_ty);
-                    values.push(self.entry_alloca(frame.entry, size, align).into());
+                    values.push(self.result_slot(frame, place, result_ty).into());
                 }
                 for (index, arg) in self.passed(frame, args) {
                     values.push(if index == 0 { self.operand(frame, arg) } else { self.owned_operand(frame, arg) });
@@ -2136,7 +2227,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 self.check_unwinding();
                 if let Some(place) = destination {
                     let result = call.try_as_basic_value().basic().expect("indirect call returns a value");
-                    self.write_place(frame, place, result);
+                    self.write_result(frame, place, result);
                 }
                 builder.build_unconditional_branch(frame.blocks[block_index(*resume)]).expect("br");
             }
@@ -2145,12 +2236,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
                 match (self.llvm_ty(return_ty), operand) {
                     (Some(_), Operand::Constant(Constant::Unit)) => self.trap(),
                     (Some(_), operand) if self.is_real_aggregate(return_ty) => {
-                        let value = self.owned_operand(frame, operand);
-                        let sret = frame.sret.expect("aggregate-returning function has an sret address");
-                        let (size, _) = self.size_align(return_ty);
-                        self.memcpy(sret, self.as_ptr(value), size);
-                        self.drop_all_owned(frame);
-                        self.return_aggregate(frame, sret);
+                        self.return_owned_aggregate(frame, operand);
                     }
                     (Some(ty), operand) => {
                         let value = self.coerce(self.owned_operand(frame, operand), ty);
@@ -2168,6 +2254,17 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         }
     }
 
+    fn return_owned_aggregate(&self, frame: &Frame<'ctx, '_>, operand: &Operand) {
+        let value = self.as_ptr(self.owned_operand(frame, operand));
+        let sret = frame.sret.expect("aggregate-returning function has an sret address");
+        if value != sret {
+            let (size, _) = self.size_align(&frame.body.return_ty);
+            self.memcpy(sret, value, size);
+        }
+        self.drop_all_owned(frame);
+        self.return_aggregate(frame, sret);
+    }
+
     /// A call to a function this module declares, by name.
     /// The arguments a call passes: a `()` has no place in a signature.
     fn passed<'o>(&self, frame: &Frame<'ctx, '_>, args: &'o [Operand]) -> impl Iterator<Item = (usize, &'o Operand)> {
@@ -2181,8 +2278,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         if let (Some(place), None) = (destination, c_abi) {
             let result_ty = self.place_ty(frame, place);
             if self.is_real_aggregate(&result_ty) {
-                let (size, align) = self.size_align(&result_ty);
-                values.push(self.entry_alloca(frame.entry, size, align).into());
+                values.push(self.result_slot(frame, place, &result_ty).into());
             }
         }
         let params = self.params.get(name);
@@ -2204,7 +2300,22 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         let result = self.call(function, &values);
         self.check_unwinding();
         if let Some(place) = destination {
-            self.write_place(frame, place, result.expect("call returns a value"));
+            self.write_result(frame, place, result.expect("call returns a value"));
+        }
+    }
+
+    /// Where a call writes the aggregate it returns to `place`.
+    fn result_slot(&self, frame: &Frame<'ctx, '_>, place: &Place, ty: &Type) -> PointerValue<'ctx> {
+        self.in_place(frame, place).unwrap_or_else(|| {
+            let (size, align) = self.size_align(ty);
+            self.entry_alloca(frame.entry, size, align)
+        })
+    }
+
+    fn write_result(&self, frame: &Frame<'ctx, '_>, place: &Place, result: BasicValueEnum<'ctx>) {
+        match (self.in_place(frame, place), place) {
+            (Some(_), Place::Local(local)) => self.set_flag(frame, *local, true),
+            _ => self.write_place(frame, place, result),
         }
     }
 
@@ -2679,7 +2790,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         let ty = self.place_ty(frame, destination);
         let address = self.as_ptr(self.operand(frame, &args[0]));
         let value = self.owned_operand(frame, &args[1]);
-        if let Some(old) = self.take_at(frame, address, &ty) {
+        if let Some(old) = self.take_at(frame, None, address, &ty) {
             self.store_field(value, &ty, address, 0);
             self.write_place(frame, destination, old);
         }
@@ -2692,7 +2803,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         let base = self.as_ptr(self.operand(frame, &args[0]));
         let view = self.elements_at(base, &self.operand_ty(frame, &args[0]));
         let address = self.element_address(frame, view, &args[1], &elem_ty);
-        if let Some(value) = self.take_at(frame, address, &elem_ty) {
+        if let Some(value) = self.take_at(frame, None, address, &elem_ty) {
             self.write_place(frame, destination, value);
         }
     }

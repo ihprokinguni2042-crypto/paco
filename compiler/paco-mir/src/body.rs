@@ -451,6 +451,14 @@ pub enum Terminator {
 }
 
 impl Terminator {
+    /// Where a call writes its result.
+    pub fn destination(&self) -> Option<&Place> {
+        match self {
+            Terminator::Call { destination, .. } | Terminator::CallIndirect { destination, .. } => destination.as_ref(),
+            _ => None,
+        }
+    }
+
     /// The blocks that may run next in this body.
     pub fn successors(&self) -> Vec<BasicBlockId> {
         match self {

@@ -70,6 +70,23 @@ fn aggregate_copies_use_the_memcpy_intrinsic() {
 }
 
 #[test]
+fn a_value_passed_through_functions_is_not_copied_by_them() {
+    let module = parse(
+        "struct Pair { a: string, b: string, c: string }
+        fn made() -> Pair { let pair = Pair { a: \"a\", b: \"b\", c: \"c\" }; pair }
+        fn passed() -> Pair { let pair = made(); pair }
+        fn read(pair: Pair) -> i64 { 1 }
+        fn main() { let pair = passed(); print(read(pair)); }",
+    );
+    let layouts = TypeLayouts::from_module(&module);
+    let mut bodies = lower(&module, Profile::Debug);
+    paco_mir::forward_moves(&mut bodies);
+    let ir = backend(&bodies, &layouts).ir(&Target { triple: None, profile: Profile::Debug }).unwrap();
+    let copies = ir.lines().filter(|line| line.contains("call void @llvm.memcpy") && line.contains("i64 48"));
+    assert_eq!(copies.count(), 0, "{ir}");
+}
+
+#[test]
 fn release_pipeline_shrinks_a_compute_heavy_program() {
     let module = parse(&conformance_source("core/collatz_steps"));
     let layouts = TypeLayouts::from_module(&module);

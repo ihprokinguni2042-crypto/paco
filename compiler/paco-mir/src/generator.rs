@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use paco_types::Type;
 
 use crate::layout::align_up;
-use crate::{BasicBlockId, Body, Local, Operand, Place, Rvalue, Statement, Terminator, TypeLayouts, is_view};
+use crate::uses::{self, storage};
+use crate::{BasicBlockId, Body, Operand, Place, Rvalue, Statement, Terminator, TypeLayouts, is_view};
 
 /// The resume function's address, at the start of the block.
 pub const RESUME_OFFSET: i32 = 0;
@@ -188,102 +189,18 @@ fn union(into: &mut Set, from: &Set) -> bool {
     changed
 }
 
-fn use_place(place: &Place, live: &mut Set) {
-    match place {
-        Place::Local(local) => live[local.0 as usize] = true,
-        Place::Field { base, .. } | Place::VariantField { base, .. } => use_place(base, live),
-        Place::Index { base, index } => {
-            use_place(base, live);
-            use_operand(index, live);
-        }
-        Place::Deref { address, .. } => use_operand(address, live),
-    }
-}
-
-fn use_operand(operand: &Operand, live: &mut Set) {
-    if let Operand::Copy(place) | Operand::Move(place) = operand {
-        use_place(place, live);
-    }
-}
-
-/// A local that is assigned whole needs nothing from before.
-fn assign(place: &Place, live: &mut Set) {
-    match place {
-        Place::Local(local) => live[local.0 as usize] = false,
-        place => use_place(place, live),
-    }
-}
-
 fn statement_uses(statement: &Statement, live: &mut Set) {
-    match statement {
-        Statement::Assign(place, rvalue) => {
-            assign(place, live);
-            rvalue_uses(rvalue, live);
-        }
-        Statement::Store { address, value, .. } => {
-            use_operand(address, live);
-            use_operand(value, live);
-        }
-        Statement::FreeBox { address, .. } => use_operand(address, live),
-        // Drops the local only if it owns a value, which `held` follows.
-        Statement::Drop(Place::Local(_)) => {}
-        Statement::Drop(place) => use_place(place, live),
-        Statement::Forget(_) | Statement::StorageDead(_) => {}
+    if let Statement::Assign(Place::Local(local), _) = statement {
+        live[local.0 as usize] = false;
     }
-}
-
-fn rvalue_uses(rvalue: &Rvalue, live: &mut Set) {
-    match rvalue {
-        Rvalue::Use(operand)
-        | Rvalue::UnaryOp(_, operand)
-        | Rvalue::Cast { operand, .. }
-        | Rvalue::Load { address: operand, .. } => use_operand(operand, live),
-        Rvalue::BinaryOp(_, left, right) => [left, right].into_iter().for_each(|operand| use_operand(operand, live)),
-        Rvalue::Aggregate { fields: operands, .. }
-        | Rvalue::Math(_, operands)
-        | Rvalue::Generator { args: operands, .. } => {
-            operands.iter().for_each(|operand| use_operand(operand, live));
-        }
-        Rvalue::Clone(place) | Rvalue::Ref { place, .. } | Rvalue::Discriminant(place) | Rvalue::SliceLen(place) => {
-            use_place(place, live);
-        }
-        Rvalue::Subslice { place, start, end } => {
-            use_place(place, live);
-            use_operand(start, live);
-            use_operand(end, live);
-        }
-        Rvalue::Quote { splices, .. } => splices.iter().for_each(|(_, operand)| use_operand(operand, live)),
-        Rvalue::RawAlloc { .. }
-        | Rvalue::FuncAddr(_)
-        | Rvalue::Vtable { .. }
-        | Rvalue::StaticEnv(_)
-        | Rvalue::DropGlue(_) => {}
-    }
+    uses::statement(statement, &mut |local| live[local.0 as usize] = true);
 }
 
 fn terminator_uses(terminator: &Terminator, live: &mut Set) {
-    match terminator {
-        Terminator::SwitchInt { discriminant, .. } => use_operand(discriminant, live),
-        Terminator::Call { args, destination, .. } => {
-            destination.iter().for_each(|place| assign(place, live));
-            args.iter().for_each(|arg| use_operand(arg, live));
-        }
-        Terminator::CallIndirect { callee, args, destination, .. } => {
-            destination.iter().for_each(|place| assign(place, live));
-            args.iter().chain([callee]).for_each(|arg| use_operand(arg, live));
-        }
-        Terminator::Return(value) | Terminator::Yield { value, .. } => use_operand(value, live),
-        Terminator::Goto(_) | Terminator::Unreachable => {}
+    if let Some(Place::Local(local)) = terminator.destination() {
+        live[local.0 as usize] = false;
     }
-}
-
-/// The local whose own storage `place` is in, if it is in one.
-fn storage(place: &Place) -> Option<Local> {
-    match place {
-        Place::Local(local) => Some(*local),
-        Place::Field { base, .. } | Place::VariantField { base, .. } => storage(base),
-        Place::Index { .. } | Place::Deref { .. } => None,
-    }
+    uses::terminator(terminator, &mut |local| live[local.0 as usize] = true);
 }
 
 fn hold(place: &Place, held: &mut Set) {
@@ -329,7 +246,7 @@ fn terminator_holds(terminator: &Terminator, owners: &[bool], held: &mut Set) {
 }
 
 /// The locals whose address the body takes.
-fn borrowed(body: &Body, layouts: &TypeLayouts<'_>) -> Set {
+pub(crate) fn borrowed(body: &Body, layouts: &TypeLayouts<'_>) -> Set {
     let mut borrowed = vec![false; body.locals.len()];
     let mut borrow = |place: &Place| {
         let Some(local) = storage(place) else { return };
@@ -360,7 +277,7 @@ fn borrowed(body: &Body, layouts: &TypeLayouts<'_>) -> Set {
     borrowed
 }
 
-fn is_aggregate(ty: &Type, layouts: &TypeLayouts<'_>) -> bool {
+pub(crate) fn is_aggregate(ty: &Type, layouts: &TypeLayouts<'_>) -> bool {
     match ty {
         Type::Struct(name, _) => layouts.has_struct(name),
         Type::Enum(..) | Type::Tuple(_) | Type::Array(_) | Type::Slice(_) | Type::String => true,

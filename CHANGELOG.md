@@ -27,6 +27,10 @@ prints it.
   ([#539](https://github.com/pacolang/paco/issues/539)).
 - `paco check` takes a third less time and `paco build` less too: the compiler uses the
   allocator that Paco programs use ([#667](https://github.com/pacolang/paco/issues/667)).
+- A struct or an enum that is returned, passed on or matched is copied less: a call
+  writes its result where it is needed, and an argument that owns something is used
+  where the caller has it. The parser in `selfhost/` takes a quarter less time
+  ([#540](https://github.com/pacolang/paco/issues/540)).
 
 ### Added
 
