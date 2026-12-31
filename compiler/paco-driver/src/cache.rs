@@ -5,6 +5,9 @@
 //! (the files it read with their hashes, and its output key); the binary is
 //! `bin/<output key>`. Writes go to `tmp/` first and are renamed into place.
 //!
+//! `index/<index key>` can also be a report: everything `paco check` said about
+//! an entry file, or `paco build` when it succeeded, with the files it read.
+//!
 //! `objects/<key>.o` is the code of a group of functions, whichever programs
 //! have it, and `objects/<key>.info` is what a build needs to know about it.
 
@@ -90,19 +93,37 @@ impl Input {
         if self.directory {
             listing_hash(&self.path)
         } else {
-            fs::read(&self.path).ok().map(|bytes| Hasher::oneshot(&bytes))
+            match fs::read(&self.path) {
+                Ok(bytes) => Some(Hasher::oneshot(&bytes)),
+                Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then_some(ABSENT),
+            }
         }
     }
 }
 
-/// The project files that exist in `dir`.
+/// The hash of a file that isn't there.
+const ABSENT: u128 = 0;
+
+/// The project files of a source in `dir`: each place where one was looked
+/// for, up to the directory that has a `paco.mod`.
 pub fn project_inputs(dir: &Path) -> Vec<Input> {
-    let input = |name| {
-        let path = fs::canonicalize(dir.join(name)).ok()?;
-        let contents = fs::read(&path).ok()?;
-        Some(Input::file(path, &contents))
-    };
-    PROJECT_FILES.into_iter().filter_map(input).collect()
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut inputs = Vec::new();
+    for dir in dir.ancestors() {
+        let [manifest, lock] = PROJECT_FILES.map(|name| {
+            let path = dir.join(name);
+            let hash = fs::read(&path).map_or(ABSENT, |contents| Hasher::oneshot(&contents));
+            Input { path, directory: false, hash }
+        });
+        let is_root = manifest.hash != ABSENT;
+        inputs.push(manifest);
+        if is_root {
+            inputs.push(lock);
+            break;
+        }
+    }
+    inputs
 }
 
 fn listing_hash(path: &Path) -> Option<u128> {
@@ -167,6 +188,64 @@ fn object_hash(bytes: &[u8], info: &[u8]) -> u128 {
     hasher.finish_128()
 }
 
+/// What a command said, to say it again while its inputs are the same.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Report {
+    /// Whether the command succeeded.
+    pub ok: bool,
+    pub stdout: String,
+    /// The warnings and compile-time output, or the errors of one that failed.
+    pub stderr: String,
+    /// The lines of `--json`, with their count of errors and warnings.
+    pub lines: Vec<String>,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+impl Report {
+    fn render(&self) -> String {
+        let Self { ok, stdout, stderr, lines, errors, warnings } = self;
+        serde_json::json!([ok, stdout, stderr, lines, errors, warnings]).to_string()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let [ok, stdout, stderr, lines, errors, warnings] = value.as_array()?.as_slice() else { return None };
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        let count = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
+        Some(Self {
+            ok: ok.as_bool()?,
+            stdout: text(stdout)?,
+            stderr: text(stderr)?,
+            lines: lines.as_array()?.iter().map(text).collect::<Option<_>>()?,
+            errors: count(errors)?,
+            warnings: count(warnings)?,
+        })
+    }
+}
+
+/// The first line of a report, which is no [`Manifest`].
+const REPORT: &str = "paco-report 1";
+
+fn render_inputs(inputs: &[Input]) -> String {
+    let render = |input: &Input| {
+        let kind = if input.directory { "dir" } else { "file" };
+        format!("{kind} {} {}\n", hex(input.hash), input.path.display())
+    };
+    inputs.iter().map(render).collect()
+}
+
+fn parse_input(line: &str) -> Option<Input> {
+    let (kind, rest) = line.split_once(' ')?;
+    let (hash, path) = rest.split_once(' ')?;
+    let directory = match kind {
+        "dir" => true,
+        "file" => false,
+        _ => return None,
+    };
+    Some(Input { path: PathBuf::from(path), directory, hash: u128::from_str_radix(hash, 16).ok()? })
+}
+
 struct Manifest {
     output: String,
     inputs: Vec<Input>,
@@ -177,10 +256,7 @@ struct Manifest {
 impl Manifest {
     fn render(&self) -> String {
         let mut text = format!("paco-cache 1\noutput {}\n", self.output);
-        for input in &self.inputs {
-            let kind = if input.directory { "dir" } else { "file" };
-            text.push_str(&format!("{kind} {} {}\n", hex(input.hash), input.path.display()));
-        }
+        text.push_str(&render_inputs(&self.inputs));
         text.push_str(&format!(
             "stdout {}\nstderr {}\n",
             encode(self.stdout.as_bytes()),
@@ -197,11 +273,7 @@ impl Manifest {
         for line in lines {
             let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
             match kind {
-                "file" | "dir" => {
-                    let (hash, path) = rest.split_once(' ')?;
-                    let hash = u128::from_str_radix(hash, 16).ok()?;
-                    manifest.inputs.push(Input { path: PathBuf::from(path), directory: kind == "dir", hash });
-                }
+                "file" | "dir" => manifest.inputs.push(parse_input(line)?),
                 "stdout" => manifest.stdout = String::from_utf8(decode(rest)?).ok()?,
                 "stderr" => manifest.stderr = String::from_utf8(decode(rest)?).ok()?,
                 _ => return None,
@@ -269,6 +341,31 @@ impl Cache {
             Self::rename_retrying(&staged, path)?;
         }
         Ok(path)
+    }
+
+    /// What the command of `key` said about `entry`, when every file it read,
+    /// and every file it wrote, is as it left it.
+    pub fn report(&self, entry: &Path, key: &Key) -> Option<Report> {
+        let path = self.manifest_path(&key.index(entry));
+        let text = fs::read_to_string(&path).ok()?;
+        let (inputs, report) = text.strip_prefix(REPORT)?.strip_prefix('\n')?.rsplit_once('\n')?;
+        for line in inputs.lines() {
+            let input = parse_input(line)?;
+            if input.current_hash() != Some(input.hash) {
+                return None;
+            }
+        }
+        let report = Report::parse(report)?;
+        self.touch(&path);
+        Some(report)
+    }
+
+    pub fn store_report(&self, entry: &Path, key: &Key, inputs: &[Input], report: &Report) -> std::io::Result<()> {
+        let text = format!("{REPORT}\n{}{}", render_inputs(inputs), report.render());
+        fs::create_dir_all(self.root.join("index"))?;
+        let staged = self.root.join("tmp").join(unique("report"));
+        Self::retrying(|| fs::write(&staged, &text))?;
+        Self::rename_retrying(&staged, &self.manifest_path(&key.index(entry)))
     }
 
     pub fn root(&self) -> &Path {
@@ -447,9 +544,21 @@ impl Cache {
                 let _ = fs::remove_file(&binary);
             }
         }
+        let binaries: std::collections::HashSet<&PathBuf> = manifests.iter().map(|(_, path, _)| path).collect();
+        let mut reports: Vec<(Duration, PathBuf)> = entries("index")
+            .filter(|path| !binaries.contains(path))
+            .map(|path| (age(&path).unwrap_or_default(), path))
+            .collect();
+        reports.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         let mut total: u64 =
             entries("index").chain(entries("bin")).chain(entries("objects")).map(|path| size(&path)).sum();
         self.prune_objects(&mut total);
+        for (age, report) in reports {
+            if age > self.policy.max_age || total > self.policy.max_size {
+                total = total.saturating_sub(size(&report));
+                let _ = fs::remove_file(&report);
+            }
+        }
         for (age, manifest, output) in manifests {
             if age <= self.policy.max_age && total <= self.policy.max_size {
                 continue;

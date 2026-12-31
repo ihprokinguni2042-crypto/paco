@@ -1112,7 +1112,7 @@ steps. So far the compiler in Rust has:
 | Node numbers, spans relative to the definition (§6) | 2, 3 |
 | `NodeMap` for every result about a node (§6) | 2 |
 | A table of panic positions for each function (§16) | 9 |
-| The cache of whole programs, for `paco run` and `paco test` (§18.1) | 16 |
+| The cache of whole programs and of what `paco check` and `paco build` said (§18.1) | 16 |
 | The machine code of a development build, in groups (§18.2) | 9, 10, 11, 16, 17 |
 
 **Units and keys**
@@ -1201,6 +1201,25 @@ more for its benchmarks. The index key also has the backend and where the
 file's imports are looked up. A test file whose inputs are the same isn't
 compiled again, but its tests always run. The filter isn't in the key: a
 binary holds every test of its file and is told which one to run.
+
+`paco check` and `paco build` keep a *report* there: what the command printed,
+as text or as `--json`, whether it succeeded, and the hash of each file it read.
+While the hashes are the same, the next one with the same options prints the
+report and does nothing else.
+
+- The files include each `paco.mod` that was looked for and wasn't there, up to
+  the root of the project, and the listing of each directory with a source.
+- `paco check` keeps its errors too, except those from before every file is
+  found and parsed, because such an error can be about a file that isn't there.
+- `paco build` keeps a report only when it succeeds. The binary is one of the
+  files, so a binary that is gone or that other options wrote is linked again.
+  The cache has no copy of it. A build with `-L`, `#[link]` or more objects has
+  no report, because the linker doesn't say which files it found.
+- `--no-cache` uses nothing from the cache and writes nothing to it, and
+  `PACO_CACHE_VERIFY=1` does the work and fails if the report is another.
+
+With one file of 4,000 functions on 4 cores, `paco check` takes 636 ms and 12 ms
+the second time, and `paco build` takes 2,600 ms and 18 ms.
 
 The `paco` executable is a small launcher that does not load LLVM: it parses
 `paco run [FILE] [-- ARGS]`, looks the program up in the cache and, on a hit,

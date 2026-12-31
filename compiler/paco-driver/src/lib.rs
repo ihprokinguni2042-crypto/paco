@@ -82,12 +82,18 @@ pub enum Commands {
         /// Fails, and makes nothing, when the program has a warning.
         #[arg(long)]
         deny_warnings: bool,
+        /// Does the work again even when the build cache has the result.
+        #[arg(long)]
+        no_cache: bool,
     },
     Check {
         file: PathBuf,
         /// Fails, and makes nothing, when the program has a warning.
         #[arg(long)]
         deny_warnings: bool,
+        /// Does the work again even when the build cache has the result.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Builds the program like `paco build` (through the build cache) and
     /// runs it with the arguments after `--`.
@@ -206,6 +212,65 @@ thread_local! {
 /// Whether a warning fails what this thread compiles from now on.
 pub fn deny_warnings(deny: bool) {
     DENY_WARNINGS.set(deny);
+}
+
+thread_local! {
+    static NO_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What the check on this thread read, once its result depends on nothing else.
+    static CHECKED_INPUTS: std::cell::RefCell<Vec<cache::Input>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The build cache, for a command that works without one.
+fn build_cache() -> Option<cache::Cache> {
+    if NO_CACHE.get() {
+        return None;
+    }
+    cache::Cache::open_existing(cache::cache_dir(|name| std::env::var_os(name)), cache::Policy::default())
+}
+
+/// Whether to do the work again and compare it with what the cache has.
+fn verifies_cache() -> bool {
+    std::env::var_os("PACO_CACHE_VERIFY").is_some_and(|value| value == "1")
+}
+
+/// What `work` says about `file`, from the cache when no file it read or wrote
+/// changed. `work` gives the files too, and none when its result can't be kept.
+fn reported(
+    file: &std::path::Path,
+    key: impl FnOnce() -> cache::Key,
+    work: impl FnOnce() -> (Result<DriverOutput, String>, Vec<cache::Input>),
+) -> Result<DriverOutput, String> {
+    let Some(cache) = build_cache() else { return work().0 };
+    let key = key();
+    let kept = cache.report(file, &key);
+    if let Some(report) = &kept
+        && !verifies_cache()
+    {
+        json::restore(report);
+        let output = DriverOutput { stdout: report.stdout.clone(), stderr: report.stderr.clone() };
+        return if report.ok { Ok(output) } else { Err(output.stderr) };
+    }
+    let (result, inputs) = work();
+    if inputs.is_empty() {
+        return result;
+    }
+    let mut report = cache::Report { ok: result.is_ok(), ..Default::default() };
+    match &result {
+        Ok(output) => (report.stdout, report.stderr) = (output.stdout.clone(), output.stderr.clone()),
+        Err(error) => report.stderr.clone_from(error),
+    }
+    json::save(&mut report);
+    if kept.is_some_and(|kept| kept != report) {
+        return Err(format!(
+            "the build cache has another result for `{}`\n\
+             this is a bug in paco; `paco clean --cache` removes the wrong result",
+            file.display()
+        ));
+    }
+    if cache.store_report(file, &key, &inputs, &report).is_ok() {
+        cache.prune_if_due();
+    }
+    result
 }
 
 /// The diagnostics as an error when there is a warning and `--deny-warnings`.
@@ -402,6 +467,8 @@ pub fn run(cli: Cli) -> Result<DriverOutput, String> {
 
 fn run_command(cli: Cli) -> Result<DriverOutput, String> {
     deny_warnings(cli.command.denies_warnings());
+    NO_CACHE
+        .set(matches!(cli.command, Commands::Build { no_cache: true, .. } | Commands::Check { no_cache: true, .. }));
     match cli.command {
         Commands::Run { file, args, .. } => {
             let (output, status) = run_program(&file.unwrap_or_else(|| PathBuf::from("main.paco")), &args)?;
@@ -1291,6 +1358,26 @@ fn discover_used_files(
     Ok((discovered, uses))
 }
 
+/// `discover_used_files`, and what can be wrong in the files before any name
+/// is resolved.
+fn discover_program(
+    entry_dir: &std::path::Path,
+    module: &Module,
+    qualified_heads: &[(String, Span)],
+    project: Option<&Result<ProjectManifest, String>>,
+    sources: &mut SourceMap,
+    reporter: &mut Reporter,
+) -> Result<(Vec<DiscoveredFile>, Vec<PathBuf>), String> {
+    let (discovered, uses) = discover_used_files(entry_dir, module, project, sources, reporter)?;
+    report_unimported_modules(qualified_heads, module, &discovered, reporter);
+    validate_test_attribute_placement(module, sources, reporter);
+    for file in &discovered {
+        report_unimported_modules(&file.qualified_heads, &file.module, &discovered, reporter);
+        validate_test_attribute_placement(&file.module, sources, reporter);
+    }
+    if reporter.has_errors() { Err(emit(reporter, sources)) } else { Ok((discovered, uses)) }
+}
+
 /// The standard library ships with the compiler, so it may use any feature.
 fn check_unstable(
     entry: &Module,
@@ -1865,9 +1952,72 @@ fn build_file(file: PathBuf, options: BuildOptions) -> Result<DriverOutput, Stri
             file.display()
         ));
     }
-    let compilation = compile(&file, options, &output)?;
-    json::result("artifact", std::path::absolute(&output).unwrap_or(output).display().to_string());
-    Ok(DriverOutput { stdout: compilation.stdout, stderr: compilation.stderr })
+    let key = build_key(&options);
+    let built = reported(
+        &file,
+        || key,
+        || {
+            let Compilation { stdout, stderr, mut inputs, links_more } = match compile(&file, options, &output) {
+                Ok(compilation) => compilation,
+                Err(error) => return (Err(error), Vec::new()),
+            };
+            match fs::read(&output) {
+                Ok(binary) if !links_more => inputs.push(cache::Input::file(absolute(&output), &binary)),
+                _ => inputs.clear(),
+            }
+            let debug = cache::debug_file(&output);
+            if !inputs.is_empty()
+                && let Ok(contents) = fs::read(&debug)
+            {
+                inputs.push(cache::Input::file(absolute(&debug), &contents));
+            }
+            (Ok(DriverOutput { stdout, stderr }), inputs)
+        },
+    )?;
+    json::result("artifact", absolute(&output).display().to_string());
+    Ok(built)
+}
+
+fn absolute(path: &std::path::Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Everything besides source files that decides what `paco build` makes and says.
+fn build_key(options: &BuildOptions) -> cache::Key {
+    let BuildOptions { release, symbols, target, backend, link, sysroot, search_dirs, extra_objects } = options;
+    let mut key = debug_key(&compiler_identity(), *backend);
+    key.settings
+        .push(format!("build {release} {symbols} {target:?} {link:?} {sysroot:?} {search_dirs:?} {extra_objects:?}"));
+    if let Some(target) = target {
+        ["", "-musl", "-gnu"].iter().for_each(|libc| key.settings.push(runtime_stamp(&format!("{target}{libc}"))));
+    }
+    key.settings.extend(["CC", "LIBRARY_PATH", "SDKROOT", "DEVELOPER_DIR", "LIB"].map(environment));
+    key.settings.extend(front_end_settings());
+    key
+}
+
+fn environment(name: &str) -> String {
+    format!("{name}={:?}", std::env::var_os(name))
+}
+
+/// What the front end's result depends on besides the files it reads.
+fn front_end_settings() -> Vec<String> {
+    vec![
+        format!("stdlib={}", stdlib_root().display()),
+        format!("packages={:?}", pkg_cache::pkg_cache_root(|name| std::env::var_os(name))),
+        environment("PACO_VERSION_OVERRIDE"),
+        format!("json={} deny-warnings={}", json::active(), DENY_WARNINGS.get()),
+    ]
+}
+
+/// The runtime archive a build for `target` links, and which version of it.
+fn runtime_stamp(target: &str) -> String {
+    let archive =
+        paco_link::toolchain::Toolchain::locate().component(target, paco_link::toolchain::RUNTIME_ARCHIVE).ok();
+    let stamp = archive.as_ref().and_then(|path| fs::metadata(path).ok()).map(|metadata| {
+        (metadata.len(), metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()))
+    });
+    format!("{target}={archive:?}:{stamp:?}")
 }
 
 /// The executable that compiles: `paco-compile`, next to the `paco`
@@ -1897,7 +2047,6 @@ pub fn compiler_identity() -> String {
 /// host by `backend` makes.
 fn debug_key(compiler: &str, backend: BackendChoice) -> cache::Key {
     let host = paco_link::host_triple();
-    let toolchain = paco_link::toolchain::Toolchain::locate();
     let mut settings = vec![
         format!("debug {backend:?}"),
         host.to_string(),
@@ -1907,11 +2056,7 @@ fn debug_key(compiler: &str, backend: BackendChoice) -> cache::Key {
         format!("stdlib={}", stdlib_root().display()),
     ];
     for target in [host.replace("-gnu", "-musl"), host.replace("-musl", "-gnu")] {
-        let archive = toolchain.component(&target, paco_link::toolchain::RUNTIME_ARCHIVE).ok();
-        let stamp = archive.as_ref().and_then(|path| fs::metadata(path).ok()).map(|metadata| {
-            (metadata.len(), metadata.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()))
-        });
-        settings.push(format!("{target}={archive:?}:{stamp:?}"));
+        settings.push(runtime_stamp(&target));
     }
     if DENY_WARNINGS.get() {
         settings.push("deny-warnings".to_string());
@@ -1967,6 +2112,8 @@ pub(crate) struct Compilation {
     pub(crate) stdout: String,
     pub(crate) stderr: String,
     pub(crate) inputs: Vec<cache::Input>,
+    /// Whether it linked libraries or objects that aren't in `inputs`.
+    pub(crate) links_more: bool,
 }
 
 thread_local! {
@@ -2059,25 +2206,11 @@ fn compile_parsed_module(
     let entry_dir =
         use_resolution_dir.unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
     // Hashed before they are read, so an edit during the build makes the entry stale.
-    let mut inputs = cache::project_inputs(&project_root(&entry_dir).unwrap_or_else(|| entry_dir.clone()));
+    let mut inputs = cache::project_inputs(&entry_dir);
     let project = load_project_manifest(&entry_dir);
     check_compiler_version(project.as_ref())?;
     let (mut discovered, uses) =
-        discover_used_files(&entry_dir, &module, project.as_ref(), &mut sources, &mut reporter)?;
-    report_unimported_modules(&qualified_heads, &module, &discovered, &mut reporter);
-    validate_test_attribute_placement(&module, &sources, &mut reporter);
-    for discovered_file in &discovered {
-        report_unimported_modules(
-            &discovered_file.qualified_heads,
-            &discovered_file.module,
-            &discovered,
-            &mut reporter,
-        );
-        validate_test_attribute_placement(&discovered_file.module, &sources, &mut reporter);
-    }
-    if reporter.has_errors() {
-        return Err(emit(&reporter, &sources));
-    }
+        discover_program(&entry_dir, &module, &qualified_heads, project.as_ref(), &mut sources, &mut reporter)?;
     let prelude = load_prelude(&mut sources)?;
     resolve_array_lengths(&mut module, &mut discovered);
     reporter.write_names(unique_names(&mut module, &uses, &mut discovered, prelude.as_ref()));
@@ -2088,9 +2221,14 @@ fn compile_parsed_module(
     if let Some(prelude_module) = &prelude {
         imports.push((String::new(), prelude_module));
     }
-    let expanded = expand_derives_with_output(&module, &imports, &mut reporter, &mut comptime_output);
+    let derived = derived_items(&module, &imports, &mut reporter, &mut comptime_output).map_err(|_| {
+        apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
+        emit_with_hints(&mut reporter, &sources)
+    })?;
+    module.items.extend(derived);
+    let checked = run_check_pipeline(&module, &imports, &mut reporter);
     apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
-    let (module, _) = expanded.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
+    let checked = checked.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
 
     if lowering::entry_function(&module).is_none() {
         reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
@@ -2104,7 +2242,7 @@ fn compile_parsed_module(
     layout_imports.extend(discovered.iter().map(|file| (file.qualifier.clone(), &file.module)));
     let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(&module, &layout_imports);
     let mut externs = program_extern_signatures(&module, &discovered, &layouts);
-    let mut module_contexts = module_contexts(&module, &imports, &discovered, prelude.as_ref(), &mut reporter)
+    let mut module_contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
         .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
     label_origins(&mut module_contexts, &sources);
     layouts.set_impls(module_contexts[0].registry.shared_impls());
@@ -2132,6 +2270,8 @@ fn compile_parsed_module(
     let objects = write_object_files(backend, externs, &layouts, &sources, &bodies, &target, output)?;
 
     let link_request = collect_link_request(&modules, search_dirs);
+    let links_more =
+        !(link_request.libraries.is_empty() && link_request.search_dirs.is_empty() && extra_objects.is_empty());
     let link_result = paco_link::link_program(&paco_link::LinkRequest {
         objects: &objects.all,
         extra_objects: &extra_objects,
@@ -2161,7 +2301,7 @@ fn compile_parsed_module(
     // the moved-`stdlib`-module deprecation, task 4.1) — otherwise nothing
     // would ever surface a warning that did not also fail the build.
     let stderr = if reporter.diagnostics().is_empty() { comptime_output.stderr } else { emit(&reporter, &sources) };
-    Ok(Compilation { stdout: comptime_output.stdout, stderr, inputs })
+    Ok(Compilation { stdout: comptime_output.stdout, stderr, inputs, links_more })
 }
 
 /// The passes over the whole program before its code is generated.
@@ -2253,8 +2393,8 @@ fn write_groups(
     output: &std::path::Path,
 ) -> Result<ObjectFiles, String> {
     let failed = |error: String| format!("codegen error: {error}");
-    let cache = cache::Cache::open_existing(cache::cache_dir(|name| std::env::var_os(name)), cache::Policy::default());
-    let verify = std::env::var_os("PACO_CACHE_VERIFY").is_some_and(|value| value == "1");
+    let cache = build_cache();
+    let verify = verifies_cache();
     let groups = paco_codegen_cranelift::Groups::new(bodies, externs, layouts, sources, target, &compiler_identity())
         .map_err(failed)?;
     let mut files = ObjectFiles::default();
@@ -2315,17 +2455,16 @@ fn label_origins(contexts: &mut [ModuleContext<'_>], sources: &SourceMap) {
     }
 }
 
-/// Type- and borrow-checks the entry module (already checked for
-/// diagnostics), every discovered module and the prelude, for lowering.
+/// Type- and borrow-checks every discovered module and the prelude, for
+/// lowering with the entry module, which is `checked`.
 fn module_contexts<'a>(
     module: &'a Module,
+    (typed, drops): CheckedModule<'a>,
     imports: &[(String, &'a Module)],
     discovered: &'a [DiscoveredFile],
     prelude: Option<&'a Module>,
     reporter: &mut Reporter,
 ) -> Result<Vec<ModuleContext<'a>>, ()> {
-    let typed = paco_types::infer_module_with_imports(module, imports, reporter).map_err(|_| ())?;
-    let drops = paco_borrow::analyze_typed_module(module, imports, Some(&typed), reporter).map_err(|_| ())?;
     let root_symbol = module.name.as_ref().map(|decl| decl.name.clone()).unwrap_or_else(|| "root".to_string());
     let others = discovered.iter().map(|file| (&file.module, file.qualifier.as_str()));
     let global_symbols = paco_mir::program_symbols((module, &root_symbol), others);
@@ -2432,7 +2571,16 @@ fn llvm_object(
 }
 
 fn check_file(file: PathBuf) -> Result<DriverOutput, String> {
-    finish_check(check_program(file)?, None)
+    let key = || {
+        let settings = std::iter::once("check".to_string()).chain(front_end_settings()).collect();
+        cache::Key { compiler: compiler_identity(), settings }
+    };
+    let name = file.clone();
+    reported(&name, key, || {
+        CHECKED_INPUTS.take();
+        let result = check_program(file).and_then(|program| finish_check(program, None));
+        (result, CHECKED_INPUTS.take())
+    })
 }
 
 /// The name `check_source` and `lower_source` give the text. Its directory does
@@ -2472,7 +2620,8 @@ fn finish_check(program: CheckedProgram, build: Option<paco_mir::Profile>) -> Re
         layout_imports.extend(discovered.iter().map(|file| (file.qualifier.clone(), &file.module)));
         let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(&module, &layout_imports);
         let mut externs = program_extern_signatures(&module, &discovered, &layouts);
-        let mut contexts = module_contexts(&module, &imports, &discovered, prelude.as_ref(), &mut reporter)
+        let checked = run_check_pipeline(&module, &imports, &mut reporter).map_err(|_| emit(&reporter, &sources))?;
+        let mut contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
             .map_err(|_| emit(&reporter, &sources))?;
         label_origins(&mut contexts, &sources);
         layouts.set_impls(contexts[0].registry.shared_impls());
@@ -2671,25 +2820,18 @@ fn check_parsed_module(
 ) -> Result<CheckedProgram, String> {
     let entry_dir =
         use_resolution_dir.unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
+    // Hashed before they are read, so an edit during the check makes its result stale.
+    let mut inputs = cache::project_inputs(&entry_dir);
     let project = load_project_manifest(&entry_dir);
     check_compiler_version(project.as_ref())?;
     let (mut discovered, uses) =
-        discover_used_files(&entry_dir, &module, project.as_ref(), &mut sources, &mut reporter)?;
-    report_unimported_modules(&qualified_heads, &module, &discovered, &mut reporter);
-    validate_test_attribute_placement(&module, &sources, &mut reporter);
-    for discovered_file in &discovered {
-        report_unimported_modules(
-            &discovered_file.qualified_heads,
-            &discovered_file.module,
-            &discovered,
-            &mut reporter,
-        );
-        validate_test_attribute_placement(&discovered_file.module, &sources, &mut reporter);
-    }
-    if reporter.has_errors() {
-        return Err(emit(&reporter, &sources));
-    }
+        discover_program(&entry_dir, &module, &qualified_heads, project.as_ref(), &mut sources, &mut reporter)?;
     let prelude = load_prelude(&mut sources)?;
+    // Every file is found and read by now. An error before this can be about a
+    // file that isn't there, which no input says, so it isn't kept.
+    inputs.push(cache::Input::directory(stdlib_root().join("core")));
+    add_source_inputs(&mut inputs, &sources);
+    CHECKED_INPUTS.set(inputs);
     let (mut module, prelude) =
         if is_prelude_file(file) { (prelude.unwrap_or(module), None) } else { (module, prelude) };
     resolve_array_lengths(&mut module, &mut discovered);
@@ -2784,19 +2926,23 @@ fn resolve_names_from_imports(imports: &[(String, &Module)]) -> HashSet<String> 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratedItemError;
 
+type CheckedModule<'a> = (paco_types::TypedModule<'a>, paco_borrow::DropPlan<'a>);
+
 /// The resolve → type-check → borrow-check sequence `check_program` runs
 /// for hand-written code, factored out so `check_generated_item` and
 /// `expand_derives` can run it against a module they've already spliced
 /// generated code into — the same checking, not a separate pass.
-fn run_check_pipeline(
-    module: &Module,
-    imports: &[(String, &Module)],
+fn run_check_pipeline<'a>(
+    module: &'a Module,
+    imports: &[(String, &'a Module)],
     reporter: &mut Reporter,
-) -> Result<paco_borrow::TaskSummary, GeneratedItemError> {
+) -> Result<CheckedModule<'a>, GeneratedItemError> {
     let resolve_names = resolve_names_from_imports(imports);
     paco_resolve::resolve_module_with_imports(module, &resolve_names, reporter).map_err(|_| GeneratedItemError)?;
     let typed = paco_types::infer_module_with_imports(module, imports, reporter).map_err(|_| GeneratedItemError)?;
-    paco_borrow::check_typed_module(module, imports, &typed, reporter).map_err(|_| GeneratedItemError)
+    let drops =
+        paco_borrow::analyze_typed_module(module, imports, Some(&typed), reporter).map_err(|_| GeneratedItemError)?;
+    Ok((typed, drops))
 }
 
 pub fn check_generated_item(
@@ -2872,7 +3018,7 @@ fn expand_derives_with_output(
 ) -> Result<(Module, paco_borrow::TaskSummary), GeneratedItemError> {
     let mut expanded = module.clone();
     expanded.items.extend(derived_items(module, imports, reporter, output)?);
-    let tasks = run_check_pipeline(&expanded, imports, reporter)?;
+    let tasks = run_check_pipeline(&expanded, imports, reporter)?.1.tasks().clone();
     Ok((expanded, tasks))
 }
 

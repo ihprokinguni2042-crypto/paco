@@ -2869,6 +2869,8 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   which `--symbols` keeps (§11). A development build reuses the machine code of
   what didn't change from the cache of `paco run`, and gives the same binary as a
   build without it.
+- `paco check` and `paco build` print what they printed before, and do nothing else,
+  while no file they read or wrote changed. `--no-cache` does the work again.
 - `paco run [file] [-- args]` — build (cached) and run; same binary as
   `paco build`. The cache is `PACO_CACHE`, else
   `$XDG_CACHE_HOME/paco`, else `~/.cache/paco`.
