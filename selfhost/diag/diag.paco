@@ -61,6 +61,11 @@ pub struct Reporter {
         self.diagnostics.push(diagnostic);
     }
 
+    /// Takes over what `other` holds.
+    pub fn append(&mut self, other: Reporter) {
+        self.diagnostics.extend(other.diagnostics);
+    }
+
     pub fn has_errors(&self) -> bool {
         !self.diagnostics.is_empty()
     }
