@@ -4618,15 +4618,17 @@ fn check_test_signatures(module: &Module, bench: bool, reporter: &mut Reporter) 
     }
 }
 
+/// Whether `ty` is written as a `&mut` of a `Bencher`. Only the last name is
+/// compared: this runs before imports are resolved, and `core` may have any
+/// alias. Which `Bencher` it names is for the type checker to say.
 fn is_mut_bencher(ty: &Ty) -> bool {
     let Ty::Borrow { mutable: true, ty, .. } = ty else { return false };
-    // `Bencher<>` and `core::Bencher` name the same type.
     let path = match &**ty {
         Ty::Path(path, _) => path,
         Ty::Generic { path, args, .. } if args.is_empty() => path,
         _ => return false,
     };
-    matches!(path.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["Bencher"] | ["core", "Bencher"])
+    path.last().is_some_and(|name| name == "Bencher")
 }
 
 /// The binary of one test file and the functions it can run, by index:

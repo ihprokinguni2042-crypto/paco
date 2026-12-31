@@ -537,8 +537,8 @@ fn a_wrong_test_or_bench_signature_is_reported_at_the_function() {
     }
 }
 
-/// Every spelling the type checker reads as `Bencher`: with or without
-/// `core::`, and with or without an empty argument list.
+/// Every spelling the type checker reads as `Bencher`: bare, through `core`
+/// or an alias of it, and with or without an empty argument list.
 #[test]
 fn a_bench_may_spell_bencher_any_way_that_names_it() {
     let dir = scratch::dir("bencher_spellings");
@@ -548,9 +548,12 @@ fn a_bench_may_spell_bencher_any_way_that_names_it() {
         .map(|(index, ty)| format!("#[bench]\nfn spelling_{index}(b: &mut {ty}) {{\n    b.iter(|| 1);\n}}\n\n"))
         .collect();
     fs::write(dir.join("a_test.paco"), source).unwrap();
+    // The alias takes the name `core` away, so it needs a file of its own.
+    let aliased = "use stdlib::core as c;\n\n#[bench]\nfn aliased(b: &mut c::Bencher) {\n    b.iter(|| 1);\n}\n";
+    fs::write(dir.join("b_test.paco"), aliased).unwrap();
 
     let cli = Cli::try_parse_from(["paco", "test", "--bench", dir.to_str().unwrap()]).unwrap();
     let output = run(cli).unwrap_or_else(|error| panic!("{error}"));
 
-    assert!(output.stdout.contains("4 passed; 0 failed"), "{}", output.stdout);
+    assert!(output.stdout.contains("5 passed; 0 failed"), "{}", output.stdout);
 }
