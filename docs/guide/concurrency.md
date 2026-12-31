@@ -94,7 +94,8 @@ fn main() {
 ```
 
 - `for value in rx` ends when the channel is closed: after `tx.close()`, or when the
-  last sender is dropped. Move the sender into the task, so that it is dropped there.
+  last sender is dropped. Move the sender into the task, so that it is dropped there,
+  or drop the one you still have with `drop(tx)`.
 - `rx.recv()` returns `Result<T, RecvError>`, an `Err` once the channel is closed and
   empty. `tx.send(v)` returns an `Err` when there is no receiver left.
 - `tx.clone()` makes another sender, one for each task that sends. `tx.close()` closes

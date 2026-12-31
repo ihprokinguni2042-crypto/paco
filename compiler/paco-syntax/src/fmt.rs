@@ -712,6 +712,10 @@ impl<'a> Formatter<'a> {
             self.write_indent();
             self.write("type ");
             self.write(&assoc_type.name);
+            for (index, bound) in assoc_type.bounds.iter().enumerate() {
+                self.write(if index == 0 { ": " } else { " + " });
+                self.format_ty(bound);
+            }
             if let Some(default) = &assoc_type.default {
                 self.write(" = ");
                 self.format_ty(default);

@@ -45,6 +45,22 @@ prints it.
 
 - In VS Code, `.paco` files have the Paco face as their icon, and so has the extension
   ([#688](https://github.com/pacolang/paco/issues/688)).
+- Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
+  `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
+  `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
+  like, `to_digit` and `len_utf8` on `char`
+  ([#699](https://github.com/pacolang/paco/issues/699)).
+- Integers have `min`, `max`, `clamp`, `pow`, `abs`, `signum` and `rem_euclid`. `f64` and
+  `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
+  the text with that many decimals. `collect` joins an iterator of `string` into one
+  `string` ([#704](https://github.com/pacolang/paco/issues/704)).
+- A trait can say what its associated type satisfies, `type Node: Eq + Hash;`. Generic code
+  over the trait uses it without a `where`, and a type whose `Node` lacks a bound is
+  refused where it says so ([#707](https://github.com/pacolang/paco/issues/707)).
+- `drop(value)` drops a value before the end of its block, such as the last sender of a
+  channel ([#702](https://github.com/pacolang/paco/issues/702)).
+- `char::from_u32(code)` gives the character of a code point, or `None`
+  ([#649](https://github.com/pacolang/paco/issues/649)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
   ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file
@@ -68,6 +84,30 @@ prints it.
 
 ### Fixed
 
+- The build cache stays near its limit of 1 GiB however many programs run in a day. It was
+  checked once a day, and could fill the disk before that
+  ([#712](https://github.com/pacolang/paco/issues/712)).
+- `let names = if ready { load() } else { Vec::new() };` needs no type annotation: a branch
+  that leaves the type of its value open takes it from another, in a `match` too
+  ([#711](https://github.com/pacolang/paco/issues/711)).
+- `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
+  constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
+- Calling a method added with `methods f64` no longer crashes the compiler
+  ([#706](https://github.com/pacolang/paco/issues/706)).
+- `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
+  `place` that is not in the program
+  ([#701](https://github.com/pacolang/paco/issues/701)).
+- A function that a `methods` block gives a primitive can be generic or return a type with
+  arguments, such as `Option<char>`. It crashed the compiler
+  ([#700](https://github.com/pacolang/paco/issues/700)).
+- A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
+  another iterator gives can be used again after it went into a tuple or an array
+  ([#696](https://github.com/pacolang/paco/issues/696)).
+- A closure can build an empty collection for a generic function:
+  `found.unwrap_or_else(|| Vec::new())`
+  ([#697](https://github.com/pacolang/paco/issues/697)).
+- An unknown method in a chain is one error. The closures and fields that came after it
+  were reported too ([#698](https://github.com/pacolang/paco/issues/698)).
 - The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
   standard library, not a line of the program that has nothing to do with it
   ([#647](https://github.com/pacolang/paco/issues/647)).

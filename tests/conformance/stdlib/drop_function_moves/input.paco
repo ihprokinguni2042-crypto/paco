@@ -1,0 +1,11 @@
+module main;
+
+fn main() {
+    let names: Vec<string> = Vec::new();
+    drop(names);
+    print(names.len());
+    let ages: Vec<i64> = Vec::new();
+    let view = &ages;
+    drop(ages);
+    print(view.len());
+}

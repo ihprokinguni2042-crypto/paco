@@ -488,7 +488,7 @@ impl Parser<'_, '_> {
         let member_attrs = self.parse_outer_attributes()?;
         let member_is_pub = self.matches(TokenKind::Pub);
         if self.matches(TokenKind::Type) {
-            members.assoc_types.push(self.assoc_type_decl()?);
+            members.assoc_types.push(self.assoc_type_decl(false)?);
             return Ok(());
         }
         if self.check(TokenKind::Comptime)
@@ -559,7 +559,7 @@ impl Parser<'_, '_> {
         let member_attrs = self.parse_outer_attributes()?;
         let member_is_pub = self.matches(TokenKind::Pub);
         if self.matches(TokenKind::Type) {
-            members.assoc_types.push(self.assoc_type_decl()?);
+            members.assoc_types.push(self.assoc_type_decl(false)?);
             return Ok(());
         }
         if self.check(TokenKind::Comptime)
@@ -651,7 +651,7 @@ impl Parser<'_, '_> {
             member_is_pub = true;
         }
         if self.matches(TokenKind::Type) {
-            let assoc = self.assoc_type_decl()?;
+            let assoc = self.assoc_type_decl(false)?;
             if !of_trait {
                 self.reporter.push(Diagnostic::error(
                     "PACO-E0110",
@@ -762,7 +762,7 @@ impl Parser<'_, '_> {
             if self.matches(TokenKind::Fn) {
                 methods.push(self.trait_fn_decl()?);
             } else if self.matches(TokenKind::Type) {
-                assoc_types.push(self.assoc_type_decl()?);
+                assoc_types.push(self.assoc_type_decl(true)?);
             } else if self.matches(TokenKind::Const) {
                 consts.push(self.const_decl(false, Vec::new())?);
             } else {
@@ -805,13 +805,15 @@ impl Parser<'_, '_> {
         })
     }
 
-    fn assoc_type_decl(&mut self) -> ParseResult<AssocTypeDecl> {
+    fn assoc_type_decl(&mut self, in_trait: bool) -> ParseResult<AssocTypeDecl> {
         let start = self.previous().span.start();
         let name = self.consume_identifier("expected associated type name")?;
+        let bounds = if in_trait && self.matches(TokenKind::Colon) { self.bound_list()? } else { Vec::new() };
         let default = if self.matches(TokenKind::Equal) { Some(self.ty()?) } else { None };
         self.expect_semicolon();
         Ok(AssocTypeDecl {
             name,
+            bounds,
             default,
             span: Span::new(self.previous().span.file_id(), start, self.previous().span.end()),
         })
@@ -919,6 +921,14 @@ impl Parser<'_, '_> {
         bound
     }
 
+    fn bound_list(&mut self) -> ParseResult<Vec<Ty>> {
+        let mut bounds = vec![self.consume_bound()?];
+        while self.matches(TokenKind::Plus) {
+            bounds.push(self.consume_bound()?);
+        }
+        Ok(bounds)
+    }
+
     /// `where T: A + B, U: C` after a generic parameter list and before the
     /// item's body/target — an alternative to inline `<T: A + B>` bounds,
     /// folded into the same `GenericParam.bounds` so every later pass sees
@@ -939,13 +949,7 @@ impl Parser<'_, '_> {
             };
             let span = Span::new(name_span.file_id(), name_span.start(), self.previous().span.end());
             self.consume(TokenKind::Colon, "expected `:` after a `where` parameter name")?;
-            let mut bounds = Vec::new();
-            loop {
-                bounds.push(self.consume_bound()?);
-                if !self.matches(TokenKind::Plus) {
-                    break;
-                }
-            }
+            let bounds = self.bound_list()?;
             let declared = name == "Self" || generics.iter().any(|param| param.name == name);
             match (generics.iter_mut().find(|param| param.name == name), assoc) {
                 (_, Some(assoc)) if declared => generics.push(GenericParam {
@@ -1040,11 +1044,17 @@ impl Parser<'_, '_> {
         match self.peek().kind {
             TokenKind::Integer => true,
             TokenKind::Identifier => is_operator(next),
+            // `(N + 1) * 2`, `((N + 1) * 2)`; `((i64, i64), i64)` is a type.
             TokenKind::LeftParen => {
-                let after = self.tokens.get(self.current + 2).map(|token| token.kind);
-                next == Some(TokenKind::Integer)
-                    || next == Some(TokenKind::LeftParen)
-                    || (next == Some(TokenKind::Identifier) && is_operator(after))
+                let mut inside = self.tokens[self.current..]
+                    .iter()
+                    .map(|token| token.kind)
+                    .skip_while(|kind| *kind == TokenKind::LeftParen);
+                match inside.next() {
+                    Some(TokenKind::Integer) => true,
+                    Some(TokenKind::Identifier) => is_operator(inside.next()),
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -2716,15 +2726,7 @@ impl Parser<'_, '_> {
         }
         if self.matches(TokenKind::Identifier) {
             let name = self.previous().lexeme.clone();
-            let mut bounds = Vec::new();
-            if self.matches(TokenKind::Colon) {
-                loop {
-                    bounds.push(self.consume_bound()?);
-                    if !self.matches(TokenKind::Plus) {
-                        break;
-                    }
-                }
-            }
+            let bounds = if self.matches(TokenKind::Colon) { self.bound_list()? } else { Vec::new() };
             let span = Span::new(start.file_id(), start.start(), self.previous().span.end());
             return Ok(GenericParam { name, kind: GenericParamKind::Type, bounds, span });
         }

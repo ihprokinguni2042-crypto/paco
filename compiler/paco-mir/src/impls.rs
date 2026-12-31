@@ -108,12 +108,21 @@ pub fn block_owner(target: &Ty) -> Option<String> {
     match target {
         Ty::Path(path, _) | Ty::Generic { path, .. } => {
             let path = if path.first().is_some_and(|first| first == "core") { &path[1..] } else { &path[..] };
-            Some(path.join("::"))
+            Some(match path {
+                [name] => primitive_owner(name).to_string(),
+                _ => path.join("::"),
+            })
         }
         Ty::Slice(..) => Some(paco_types::SLICE_TYPE_NAME.to_string()),
         Ty::Array(..) => Some(paco_types::ARRAY_TYPE_NAME.to_string()),
         _ => None,
     }
+}
+
+/// The one name that the methods of a type go by: `f64` and `float` are the
+/// same type. Any other name is returned unchanged.
+pub fn primitive_owner(name: &str) -> &str {
+    paco_types::FloatWidth::from_name(name).map_or(name, |width| width.name())
 }
 
 /// The symbol of a method of `block`, declared in the module whose symbols

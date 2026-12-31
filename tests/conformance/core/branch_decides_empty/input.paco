@@ -1,0 +1,62 @@
+module main;
+
+struct Names {
+    list: Vec<string>,
+}
+
+fn load() -> Vec<string> {
+    ["a", "b"].into_iter().collect()
+}
+
+fn read(ok: bool) -> Result<Vec<string>, string> {
+    if ok { Ok(load()) } else { Err("no") }
+}
+
+fn parse(full: bool) -> Result<Names, string> {
+    let list = if full { read(true)? } else { Vec::new() };
+    Ok(Names { list })
+}
+
+fn main() {
+    let ready = true;
+    let names = if ready { load() } else { Vec::new() };
+    print(names);
+    let swapped = if ready { Vec::new() } else { load() };
+    print(swapped.len());
+    let mut arm = match Some(3) {
+        Some(1) => Vec::new(),
+        Some(n) if n > 5 => load(),
+        Some(_) => {
+            let more = load();
+            more
+        }
+        None => Vec::new(),
+    };
+    arm.push("c");
+    print(arm);
+    let chain = if !ready {
+        Vec::new()
+    } else if names.len() > 5 {
+        Vec::new()
+    } else {
+        load()
+    };
+    print(chain);
+    let inside = if ready { Some(Vec::new()) } else { Some(load()) };
+    print(inside);
+    let pair = if ready { (Map::new(), 1) } else { ([("k", 2)].into_iter().collect<Map<string, i64>>(), 2) };
+    let (map, _) = pair;
+    print(map.len());
+    // What a later use decides reaches the branch too.
+    let mut late = Vec::new();
+    let copy = if ready { late.clone() } else { Vec::new() };
+    late.push(7);
+    print((copy.len(), late));
+    // In a closure.
+    let pick = |full: bool| if full { load().len() } else { (if full { load() } else { Vec::new() }).len() };
+    print((pick(true), pick(false)));
+    match parse(false) {
+        Ok(names) => print(names.list.len()),
+        Err(e) => print(e),
+    }
+}

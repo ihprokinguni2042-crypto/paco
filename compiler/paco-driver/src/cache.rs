@@ -39,6 +39,10 @@ impl Default for Policy {
     }
 }
 
+/// How long a new binary stays whatever the cache holds: a process that just
+/// published it, or found it, is about to run it.
+const IN_USE: Duration = Duration::from_secs(60);
+
 pub struct Cache {
     root: PathBuf,
     /// A directory made for this process because the cache could not be
@@ -514,19 +518,42 @@ impl Cache {
             .map_err(|error| failure("write", &staged, error))?;
         let index_path = self.manifest_path(&index);
         Self::rename_retrying(&staged, &index_path).map_err(|error| failure("rename", &index_path, error))?;
+        self.count_stored(&cached);
         self.prune_if_due();
         Ok(Entry { binary: cached, stdout: stdout.to_string(), stderr: stderr.to_string() })
     }
 
+    /// The file whose length says how many KiB of binaries were published
+    /// since the last prune: appending to it needs no lock, and reading it
+    /// costs a build one `stat`.
+    fn stored(&self) -> PathBuf {
+        self.root.join("stored")
+    }
+
+    fn count_stored(&self, binary: &Path) {
+        let size = |path: &Path| fs::metadata(path).map_or(0, |metadata| metadata.len());
+        let kib = (size(binary) + size(&debug_file(binary))).div_ceil(1024);
+        // Without the count, the cache is still pruned once per interval.
+        let _ = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(self.stored())
+            .and_then(|mut file| file.write_all(&vec![0; kib as usize]));
+    }
+
+    /// Prunes once per interval, and sooner when the binaries published since
+    /// the last time take a quarter of what the cache may hold.
     pub fn prune_if_due(&self) {
         let marker = self.root.join("last-prune");
+        let stored = fs::metadata(self.stored()).map_or(0, |metadata| metadata.len() * 1024);
         let due = fs::metadata(&marker)
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
             .is_none_or(|age| age >= self.policy.prune_interval);
-        if due {
+        if due || stored >= self.policy.max_size / 4 {
             let _ = fs::write(&marker, b"");
+            let _ = fs::remove_file(self.stored());
             self.prune();
         }
     }
@@ -555,7 +582,7 @@ impl Cache {
             let name = binary.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let name = name.strip_suffix(".dwarf").unwrap_or(&name);
             let name = name.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(name);
-            if !references.contains_key(name) && age(&binary).is_some_and(|age| age >= self.policy.touch_interval) {
+            if !references.contains_key(name) && age(&binary).is_some_and(|age| age >= IN_USE) {
                 let _ = fs::remove_file(&binary);
             }
         }
@@ -575,7 +602,7 @@ impl Cache {
             }
         }
         for (age, manifest, output) in manifests {
-            if age <= self.policy.max_age && total <= self.policy.max_size {
+            if age <= self.policy.max_age && total <= self.policy.max_size || age < IN_USE {
                 continue;
             }
             total = total.saturating_sub(size(&manifest));

@@ -1,0 +1,42 @@
+module main;
+
+// What copies can be used again, whatever the loop took it from.
+
+#[derive(Copy)]
+struct Cell {
+    row: i64,
+}
+
+fn same<T: Copy>(items: Vec<T>) -> Vec<(T, T)> {
+    let mut out = Vec::new();
+    for item in items.into_iter().map(|item| item) {
+        out.push((item, item));
+    }
+    out
+}
+
+fn main() {
+    let mut pairs = Vec::new();
+    for x in 1..=2 {
+        pairs.push((x, x));
+    }
+    for x in (1..=2).rev() {
+        pairs.push((x, x));
+    }
+    for (i, x) in [5, 6].into_iter().enumerate() {
+        pairs.push((i, x));
+        pairs.push((x, i));
+    }
+    let mut odd = (1..=9).filter(|x| *x % 2 == 1);
+    while let Some(x) = odd.next() {
+        if (x, 1) != (7, 1) {
+            pairs.push((x, 0));
+        }
+    }
+    for cell in (1..=2).map(|row| Cell { row }) {
+        let both = [cell, cell];
+        pairs.push((cell.row, both[1].row));
+    }
+    print(pairs);
+    print(same(["a"].into_iter().map(|_| 'a').collect<Vec<char>>()));
+}

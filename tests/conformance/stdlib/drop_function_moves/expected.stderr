@@ -1,0 +1,6 @@
+error[PACO-E0501] input.paco:6:11: use of moved value `names`
+  note at input.paco:5:10: value moved here
+error[PACO-E0606] input.paco:9:10: cannot move `ages` while it is borrowed
+  note at input.paco:8:16: first borrow is here
+  note at input.paco:10:11: borrow is still used here
+

@@ -99,6 +99,12 @@ pub fn uint_to_string(value: u64) -> String {
     value.to_string()
 }
 
+/// `value` with `digits` decimals, rounded from its exact value. The standard
+/// library checks that `digits` is 0 to 100.
+pub fn float_to_fixed(value: f64, digits: i64) -> String {
+    format!("{value:.*}", digits.clamp(0, 100) as usize)
+}
+
 pub fn bool_to_string(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
@@ -120,6 +126,15 @@ mod tests {
         assert_eq!(slice_utf8(text, 2, 6), None);
         let (buf, len) = encode_char('€' as u32);
         assert_eq!(&buf[..len], "€".as_bytes());
+    }
+
+    #[test]
+    fn to_fixed_rounds_the_exact_value() {
+        assert_eq!(float_to_fixed(1.5, 2), "1.50");
+        assert_eq!(float_to_fixed(2.675, 2), "2.67");
+        assert_eq!(float_to_fixed(-0.5, 0), "-0");
+        assert_eq!(float_to_fixed(1e21, 1), "1000000000000000000000.0");
+        assert_eq!(float_to_fixed(f64::NAN, 2), "NaN");
     }
 
     #[test]

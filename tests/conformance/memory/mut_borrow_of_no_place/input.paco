@@ -1,0 +1,14 @@
+module main;
+
+const LIMIT: i64 = 3;
+
+fn next(n: &mut i64) {
+    *n += 1;
+}
+
+fn main() {
+    let count = 1;
+    next(&mut count);
+    next(&mut LIMIT);
+    next(&mut (count + 1));
+}

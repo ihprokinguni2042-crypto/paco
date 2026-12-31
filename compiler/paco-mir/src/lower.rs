@@ -31,7 +31,7 @@ use crate::body::{
 };
 use crate::comptime::{ComptimeKey, ComptimeValue, splice_sites};
 use crate::generator::RESUME_PARAMS;
-use crate::impls::{ImplTable, block_owner, is_qualified, method_symbol};
+use crate::impls::{ImplTable, block_owner, is_qualified, method_symbol, primitive_owner};
 use crate::type_layout::TypeLayouts;
 use closure::Captured;
 
@@ -4529,6 +4529,7 @@ impl<'a> Lowerer<'a> {
             let call_args = self.lower_operand_values(args);
             return self.cell_call("new", call_args, ty);
         }
+        let type_name = primitive_owner(type_name);
         let qualified = format!("{type_name}::{function}");
         if self.registry.function(&qualified).is_some_and(is_builtin_grad) {
             return self.lower_grad(args, call_expr);
@@ -4542,6 +4543,8 @@ impl<'a> Lowerer<'a> {
             None => {
                 let mut symbolic = match self.typed.call_target(call_expr) {
                     Some(target) => nominal_type_args(&self.symbolic(target)).to_vec(),
+                    // `char::from_u32` gives an `Option<char>`, whose argument isn't one of `char`.
+                    None if self.registry.owner_generics(type_name).is_empty() => Vec::new(),
                     None => nominal_type_args(&self.symbolic_type_of(call_expr)).to_vec(),
                 };
                 symbolic.extend(self.own_generic_args(call_expr));

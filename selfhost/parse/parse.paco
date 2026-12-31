@@ -414,7 +414,7 @@ struct Parser {
         is_pub: bool,
     ) -> Result<(), ParseError> {
         if self.matches(lex::TokenKind::Type) {
-            members.assoc_types.push(self.assoc_type_decl()?);
+            members.assoc_types.push(self.assoc_type_decl(false)?);
             return Ok(());
         }
         if self.matches(lex::TokenKind::Const) {
@@ -500,7 +500,7 @@ struct Parser {
                 is_pub = true;
             }
             if self.matches(lex::TokenKind::Type) {
-                let assoc = self.assoc_type_decl()?;
+                let assoc = self.assoc_type_decl(false)?;
                 if !in_trait {
                     let message = "an associated type is declared in the type's own body or in a `methods T: Trait` block";
                     self.reporter.push(diag::Diagnostic::error("PACO-E0110", assoc.span, message));
@@ -597,7 +597,7 @@ struct Parser {
             if self.matches(lex::TokenKind::Fn) {
                 fns.push(self.trait_fn_decl()?);
             } else if self.matches(lex::TokenKind::Type) {
-                assoc_types.push(self.assoc_type_decl()?);
+                assoc_types.push(self.assoc_type_decl(true)?);
             } else if self.matches(lex::TokenKind::Const) {
                 consts.push(self.const_decl(false, Vec::new())?);
             } else {
@@ -625,12 +625,14 @@ struct Parser {
         Ok(ast::FnSignature { name, generics, params, return_ty, body, attrs: Vec::new(), span })
     }
 
-    fn assoc_type_decl(&mut self) -> Result<ast::AssocTypeDecl, ParseError> {
+    fn assoc_type_decl(&mut self, in_trait: bool) -> Result<ast::AssocTypeDecl, ParseError> {
         let start = self.previous().span.start();
         let name = self.consume_identifier("expected associated type name")?;
+        let has_bounds = in_trait && self.matches(lex::TokenKind::Colon);
+        let bounds = if has_bounds { self.bound_list()? } else { Vec::new() };
         let default = if self.matches(lex::TokenKind::Equal) { Some(self.ty()?) } else { None };
         self.expect_semicolon();
-        Ok(ast::AssocTypeDecl { name, default, span: self.span_from(start) })
+        Ok(ast::AssocTypeDecl { name, bounds, default, span: self.span_from(start) })
     }
 
     fn existential_ty(&mut self) -> Result<ast::Ty, ParseError> {
@@ -826,10 +828,17 @@ struct Parser {
         match self.peek().kind {
             lex::TokenKind::Integer => true,
             lex::TokenKind::Identifier => is_arithmetic(next),
-            lex::TokenKind::LeftParen => match next {
-                lex::TokenKind::Integer | lex::TokenKind::LeftParen => true,
-                lex::TokenKind::Identifier => is_arithmetic(self.kind_at(self.current + 2)),
-                _ => false,
+            // `(N + 1) * 2`, `((N + 1) * 2)`; `((i64, i64), i64)` is a type.
+            lex::TokenKind::LeftParen => {
+                let mut inside = self.current + 1;
+                while self.kind_at(inside) == lex::TokenKind::LeftParen {
+                    inside += 1;
+                }
+                match self.kind_at(inside) {
+                    lex::TokenKind::Integer => true,
+                    lex::TokenKind::Identifier => is_arithmetic(self.kind_at(inside + 1)),
+                    _ => false,
+                }
             },
             _ => false,
         }

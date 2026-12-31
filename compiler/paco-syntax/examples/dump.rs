@@ -329,6 +329,7 @@ impl Dump {
         for decl in assoc_types {
             self.open("assoc_types", "AssocTypeDecl", decl.span);
             self.text("name", &decl.name);
+            self.tys("bounds", &decl.bounds);
             if let Some(ty) = &decl.default {
                 self.ty("default", ty);
             }

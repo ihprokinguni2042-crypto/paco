@@ -1,0 +1,7 @@
+error[PACO-E0501] input.paco:10:15: use of moved value `cell`
+  note at input.paco:9:21: value moved here
+error[PACO-E0501] input.paco:17:15: use of moved value `text`
+  note at input.paco:16:21: value moved here
+error[PACO-E0501] input.paco:24:21: use of moved value `item`
+  note at input.paco:23:21: value moved here
+

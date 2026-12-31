@@ -115,7 +115,7 @@ impl Walk<'_> {
 
     /// Lists and checks the bounds of `params`, some of those `env` has.
     fn bounds(&mut self, params: &[GenericParam], env: &HashMap<String, Type>) {
-        self.program.check_bounds_declared(params, env, self.reporter);
+        self.program.check_bounds_declared(params.iter().map(|param| &param.bounds), env, self.reporter);
         for param in params {
             for (param_name, bounds) in self.program.resolve_bounds([param], env) {
                 for Bound { id, args, assoc } in bounds {

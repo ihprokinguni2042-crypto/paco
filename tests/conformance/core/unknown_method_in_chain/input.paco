@@ -1,0 +1,15 @@
+module main;
+
+struct User {
+    name: string,
+    parent: Option<string>,
+}
+
+fn main() {
+    let users: Vec<User> = Vec::new();
+    let names = users.iter().filtr(|user| user.name.len() > 1).map(|user| match user.parent {
+        Some(name) => name.clone(),
+        None => user.name.clone(),
+    }).collect<Vec<string>>();
+    print(names);
+}

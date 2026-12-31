@@ -1,0 +1,76 @@
+module main;
+
+struct User {
+    name: string,
+    age: i64,
+}
+
+fn chars() {
+    for code in [65, 233, 8364, 128512, 0, 55295, 55296, 57343, 57344, 1114111, 1114112] {
+        match char::from_u32(code as u32) {
+            Some(c) => print((c as i64, c.len_utf8())),
+            None => print("no character"),
+        }
+    }
+    print(char::from_u32(233));
+    for c in ['7', 'a', 'Z', ' ', '\n', '_', 'é'] {
+        let letter = (c.is_ascii_lowercase(), c.is_ascii_uppercase(), c.is_ascii_alphabetic());
+        print((letter, c.is_ascii_digit(), c.is_ascii_alphanumeric(), c.is_ascii_whitespace()));
+    }
+    print(['7', '8', 'f', 'F', 'g', '-'].into_iter().map(|c| c.to_digit(16)).collect<Vec<Option<i64>>>());
+    print(['1', '2', 'z'].into_iter().map(|c| c.to_digit(2)).collect<Vec<Option<i64>>>());
+    print('z'.to_digit(36));
+}
+
+fn iterators() {
+    print((1..=9).filter_map(|x| if x % 3 == 0 { Some(x * 10) } else { None }).collect<Vec<i64>>());
+    print([1, 2, 5, 1].into_iter().take_while(|x| *x < 3).collect<Vec<i64>>());
+    print([1, 2, 5, 1].into_iter().skip_while(|x| *x < 3).collect<Vec<i64>>());
+    let mut low = (1..9).take_while(|x| *x < 2);
+    print((low.next(), low.next(), low.next()));
+    print((1..=4).sum());
+    print([0.5, 0.25].into_iter().sum());
+    let none: Vec<i64> = Vec::new();
+    print(none.into_iter().sum());
+}
+
+fn options() {
+    let some = Some("text");
+    print(some.clone().filter(|s| *s == "text").is_some());
+    print(some.clone().filter(|s| *s == "other").is_some());
+    print(some.clone().is_some_and(|s| s == "text"));
+    let none: Option<i64> = None;
+    print((Some(1).or(Some(2)), none.or(Some(2)), Some(1).or_else(|| None), none.or_else(|| Some(3))));
+    let failed: Result<i64, string> = Err("three");
+    print(failed.clone().or_else(|e| if e == "three" { Ok(3) } else { Err(1) }).unwrap_or(0));
+    print(failed.err());
+    let fine: Result<i64, string> = Ok(1);
+    print(fine.err());
+}
+
+fn vectors() {
+    let mut users = Vec::new();
+    for (name, age) in [("Rui", 40), ("Ana", 31), ("Bia", 40), ("Caio", 9)] {
+        users.push(User { name, age });
+    }
+    if let Some(user) = users.first_mut() {
+        user.age += 1;
+    }
+    if let Some(user) = users.last_mut() {
+        user.age += 1;
+    }
+    users.sort_by_key(|user| user.age);
+    print(users.iter().map(|user| (user.name.clone(), user.age)).collect<Vec<(string, i64)>>());
+    users.sort_by_key(|user| user.name.clone());
+    users.retain(|user| user.age > 10);
+    print(users.iter().map(|user| user.name.clone()).collect<Vec<string>>());
+    users.retain(|_| false);
+    print((users.len(), users.last_mut().is_none(), users.first_mut().is_none()));
+}
+
+fn main() {
+    chars();
+    iterators();
+    options();
+    vectors();
+}

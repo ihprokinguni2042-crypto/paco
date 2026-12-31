@@ -1,0 +1,23 @@
+module main;
+
+struct Grid<const N: i64> {
+    cells: [i64; N],
+}
+
+fn edges() -> Vec<((i64, i64), i64)> {
+    [((0, 1), 5), ((1, 2), 7)].into_iter().collect()
+}
+
+fn deep() -> Option<(((bool, i64), i64), string)> {
+    Some((((true, 1), 2), "three"))
+}
+
+fn grid() -> Grid<(1 + 1) * 2> {
+    Grid { cells: [1, 2, 3, 4] }
+}
+
+fn main() {
+    print(edges());
+    print(deep());
+    print(grid().cells.len());
+}

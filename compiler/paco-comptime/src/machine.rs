@@ -1680,6 +1680,7 @@ impl<'p, 'b> Machine<'p, 'b> {
                 Some(self.new_string(paco_runtime::text::bool_to_string(value).as_bytes())?)
             }
             "float_to_string" => self.float_to_string(args)?,
+            "float_to_fixed" => self.float_to_fixed(args)?,
             "char_to_string" => self.char_to_string(args)?,
             "slice_of_zeros" => self.slice_of_zeros(args, dest_ty.as_ref())?,
             "slice_as_ptr" | "slice_as_mut_ptr" => {
@@ -1885,6 +1886,12 @@ impl<'p, 'b> Machine<'p, 'b> {
         };
         let value = float_value(&self.operand(&args[0])?, width);
         Ok(Some(self.new_string(paco_runtime::format_float_code(value, format_code(width)).as_bytes())?))
+    }
+
+    fn float_to_fixed(&mut self, args: &[Operand]) -> Result<Option<Vec<u8>>, Error> {
+        let value = float_value(&self.operand(&args[0])?, FloatWidth::F64);
+        let digits = self.int_operand(&args[1], &Type::Int(IntWidth::I64))? as i64;
+        Ok(Some(self.new_string(paco_runtime::text::float_to_fixed(value, digits).as_bytes())?))
     }
 
     fn char_to_string(&mut self, args: &[Operand]) -> Result<Option<Vec<u8>>, Error> {

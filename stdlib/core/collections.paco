@@ -103,6 +103,17 @@ pub struct Vec<T> {
         self.get(self.len - 1)
     }
 
+    /// Like `first`, for changing the element in place.
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    /// Like `last`, for changing the element in place.
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        let last = self.len - 1;
+        self.get_mut(last)
+    }
+
     pub fn len(&self) -> i64 {
         self.len
     }
@@ -137,6 +148,19 @@ pub struct Vec<T> {
         for value in other {
             self.push(value);
         }
+    }
+
+    /// Keeps the elements for which `keep` is true, in order, and drops the
+    /// others.
+    pub fn retain(&mut self, keep: fn(&T) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.len {
+            if keep(&self.data[i]) {
+                self.swap(kept, i);
+                kept += 1;
+            }
+        }
+        self.truncate(kept);
     }
 
     /// Reverses the order of the elements in place.
@@ -866,6 +890,12 @@ pub methods<T> Vec<T> {
     /// number otherwise. Stable, O(n log n).
     pub fn sort_by(&mut self, compare: fn(&T, &T) -> i64) {
         sort_prefix_by(&mut self.data, self.len, compare);
+    }
+
+    /// Sorts by what `key` gives for each element. Stable, O(n log n); `key`
+    /// runs twice for each comparison.
+    pub fn sort_by_key<K: Ord>(&mut self, key: fn(&T) -> K) {
+        self.sort_by(|a, b| key(a).cmp(&key(b)));
     }
 }
 

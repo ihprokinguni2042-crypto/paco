@@ -70,11 +70,16 @@ fn main() {
 - A literal takes the type its context expects, and is `i64` or `f64` without one. A
   literal that doesn't fit is an error.
 - No number converts by itself. Write `x as f64`. `as` never panics: it truncates or
-  extends an integer, and a float that doesn't fit becomes the nearest value. Only a `u8` converts to a `char`.
+  extends an integer, and a float that doesn't fit becomes the nearest value. Only a `u8` converts to a `char`; `char::from_u32(code)` gives an `Option<char>`.
 - An overflow panics in a debug build and wraps with `--release`. Say what you mean
   with `wrapping_add`, `saturating_add`, `checked_add` or `overflowing_add`, which
   exist for `sub`, `mul`, `div` and `rem` too.
 - Integer `/` rounds toward zero. Division by zero and an index out of bounds panic.
+- Integers have `min`, `max`, `clamp(low, high)` and `pow(n)`, and the signed ones
+  `abs`, `signum` and `rem_euclid(n)`, a remainder that is never negative. Floats have
+  `min`, `max`, `clamp`, `abs`, `sqrt`, `powf`, `floor`, `ceil`, `round`, `trunc` and
+  `is_nan`.
+- `price.to_fixed(2)` is the text of a float with two decimals: `"1.50"`.
 - `&&` `||` `!` are logic. `&` `|` `^` `<<` `>>` work on the bits of integers.
 
 ```paco
@@ -86,6 +91,8 @@ fn main() {
     print(small as i64 + 100);
     let ratio = 7 as f64 / 2.0;
     print(ratio.sqrt());
+    print(ratio.to_fixed(2));
+    print((-7).rem_euclid(5).max(1));
     let point = (3, "three");
     let (n, _) = point;
     print(n);
