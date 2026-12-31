@@ -413,9 +413,8 @@ fn a_missing_path_is_an_error_naming_it() {
     // the path.
     let missing = dir.join("typo");
     let missing = missing.to_str().expect("a UTF-8 path");
-    for extra in [["--bench"], ["works"]] {
-        let args = ["paco", "test", missing, extra[0]];
-        let cli = Cli::try_parse_from(args).expect("valid arguments");
+    for extra in ["--bench", "works"] {
+        let cli = Cli::try_parse_from(["paco", "test", missing, extra]).expect("valid arguments");
         let error = run(cli).expect_err("a missing path is refused");
         assert!(error.contains(&format!("`{missing}`")), "{error}");
     }

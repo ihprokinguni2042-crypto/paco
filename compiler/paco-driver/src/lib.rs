@@ -3698,7 +3698,8 @@ fn test_command(
 /// directory, else its parent — so both `paco test` (current directory)
 /// and `paco test some/file.paco` (that file's directory) say where to look
 /// for tests. A path that does not exist is an error, so a typo cannot run
-/// the tests of its parent.
+/// the tests of its parent. The project they belong to is `project_root`'s to
+/// find.
 fn test_project_dir(path: Option<PathBuf>) -> Result<PathBuf, String> {
     let path = path.unwrap_or_else(|| PathBuf::from("."));
     let metadata = fs::metadata(&path).map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
