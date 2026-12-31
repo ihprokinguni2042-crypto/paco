@@ -182,7 +182,7 @@ fn check(
         let at = (0..).map(FileId::new).take_while(|file| sources.file_name(*file).is_some());
         let at =
             at.filter(|file| sources.file_name(*file).is_some_and(|name| canonical(Path::new(name)) == path)).last();
-        let mut others = OtherBodies { cursor: at.map(|file| (file, offset)) };
+        let mut others = OtherBodies { sources: &sources, cursor: at.map(|file| (file, offset)) };
         others.visit_module_mut(&mut module);
         discovered.iter_mut().for_each(|file| others.visit_module_mut(&mut file.module));
     }
@@ -270,13 +270,14 @@ fn check(
 /// Empties the body of each function the cursor isn't in, except the ones
 /// that say something about the rest: what runs at compile time, and what
 /// only its body says the type of.
-struct OtherBodies {
+struct OtherBodies<'a> {
+    sources: &'a SourceMap,
     cursor: Option<(FileId, usize)>,
 }
 
-impl MutVisit for OtherBodies {
+impl MutVisit for OtherBodies<'_> {
     fn visit_fn_decl_mut(&mut self, function: &mut FnDecl) {
-        let span = function.span;
+        let span = self.sources.in_file(function.span).unwrap_or(function.span);
         let has_cursor = self
             .cursor
             .is_some_and(|(file, offset)| span.file_id() == file && span.start() <= offset && offset <= span.end());

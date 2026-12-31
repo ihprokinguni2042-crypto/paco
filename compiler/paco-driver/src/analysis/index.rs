@@ -266,6 +266,8 @@ impl<'a> Builder<'a> {
     // Places and texts.
 
     fn place(&self, span: Span) -> Place {
+        // Everything in the index is counted from the start of its file.
+        let span = self.sources.in_file(span).unwrap_or(span);
         Place { file: span.file_id(), start: span.start(), end: span.end() }
     }
 

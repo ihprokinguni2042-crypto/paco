@@ -1,0 +1,2824 @@
+module parse;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/lex;
+use pacoc/span;
+use pacoc/text;
+use stdlib::string;
+
+/// How many brackets, prefix operators, types and patterns can be open inside
+/// one another. Every pass recurses over the tree, so its depth has a bound.
+const MAX_NESTING: i64 = 256;
+
+/// How tall an expression's tree can be. A chain, `a + b + c` or `x.f().g()`,
+/// nests nothing in the source but adds a level to the tree for each link.
+const MAX_CHAIN: i64 = 1024;
+
+/// The parser gave up; what was wrong is in the reporter.
+pub struct ParseError {}
+
+pub fn parse_module(tokens: Vec<lex::Token>, reporter: &mut diag::Reporter) -> Result<ast::Module, ParseError> {
+    let mut parser = Parser {
+        tokens,
+        reporter: diag::Reporter::new(),
+        current: 0,
+        allow_struct_literals: Rc::new(Cell::new(true)),
+        allow_existentials: false,
+        allow_assoc_bindings: false,
+        nesting: Rc::new(Cell::new(0)),
+        chain: Rc::new(Cell::new(0)),
+        quotes: 0,
+        for_depth: 0
+    };
+    let parsed = parser.parse_module();
+    reporter.append(parser.reporter);
+    let mut module_ = parsed?;
+    add_default_blocks(&mut module_);
+    expand_self(&mut module_);
+    Ok(module_)
+}
+
+/// `[ "comptime" | "iter" ] [ "unsafe" ] [ "extern" StringLiteral ]`.
+struct Modifiers {
+    is_comptime: bool,
+    is_unsafe: bool,
+    is_iter: bool,
+    extern_abi: Option<string>,
+}
+
+/// What the body of a struct, an enum or a `methods` block holds besides its
+/// fields or variants.
+struct Members {
+    fns: Vec<ast::FnDecl>,
+    consts: Vec<ast::ConstDecl>,
+    assoc_types: Vec<ast::AssocTypeDecl>,
+}
+
+/// What a call's parentheses hold.
+struct Arguments {
+    args: Vec<ast::Expr>,
+    names: Vec<ast::ArgName>,
+}
+
+struct Parser {
+    // shortcut: #643, what `with_struct_literals` and `nested` put back after
+    // their callback is in cells.
+    // shortcut: #531, a struct that holds borrows can't lend its methods a
+    // local, so the parser owns the tokens and its own reporter.
+    tokens: Vec<lex::Token>,
+    reporter: diag::Reporter,
+    current: i64,
+    /// Off in the header of an `if`, `while`, `for` or `match`, where a
+    /// literal's `{` would open the body; on again inside brackets.
+    allow_struct_literals: Rc<Cell<bool>>,
+    /// Inside a return or field type, where `?b` may name a dimension.
+    allow_existentials: bool,
+    /// Inside a bound, whose arguments may be `Item = Type`.
+    allow_assoc_bindings: bool,
+    /// How many `for` bodies this is in, which tells their cursors apart.
+    for_depth: i64,
+    /// How many levels are open here; see `MAX_NESTING`.
+    nesting: Rc<Cell<i64>>,
+    /// A bound on the height of the expressions parsed so far at this level;
+    /// see `MAX_CHAIN`.
+    chain: Rc<Cell<i64>>,
+    /// How many `quote` templates enclose this point, less the splices that
+    /// step back out of one.
+    quotes: i64,
+
+    fn parse_module(&mut self) -> Result<ast::Module, ParseError> {
+        let start = self.peek().span.start();
+        let name = self.module_decl()?;
+        let mut items: Vec<ast::Item> = Vec::new();
+
+        while !self.check(lex::TokenKind::Eof) {
+            if self.check(lex::TokenKind::Module) {
+                self.error_here("PACO-E0110", "`module` declaration must be the first thing in the file");
+                self.advance();
+                continue;
+            }
+            let attrs = self.parse_outer_attributes()?;
+            let is_pub = self.matches(lex::TokenKind::Pub);
+            if self.starts_modifiers() {
+                let modifiers = self.function_modifiers()?;
+                if self.matches(lex::TokenKind::Fn) {
+                    let mut decl = self.function_decl(is_pub, modifiers)?;
+                    decl.attrs = attrs;
+                    items.push(ast::Item::Fn(decl));
+                } else if let Some(abi) = modifiers.extern_abi {
+                    let mut block = self.extern_block(abi)?;
+                    block.attrs = attrs;
+                    items.push(ast::Item::Extern(block));
+                } else {
+                    self.error_here("PACO-E0110", "expected `fn` after `unsafe`");
+                    self.synchronize_item();
+                }
+            } else if self.matches(lex::TokenKind::Fn) {
+                let mut decl = self.function_decl(is_pub, no_modifiers())?;
+                decl.attrs = attrs;
+                items.push(ast::Item::Fn(decl));
+            } else if self.matches(lex::TokenKind::Struct) {
+                let mut decl = self.struct_decl(is_pub)?;
+                decl.attrs = attrs;
+                items.push(ast::Item::Struct(decl));
+            } else if self.at_union() {
+                self.advance();
+                let mut decl = self.struct_decl(is_pub)?;
+                decl.is_union = true;
+                decl.attrs = attrs;
+                items.push(ast::Item::Struct(decl));
+            } else if self.matches(lex::TokenKind::Enum) {
+                let mut decl = self.enum_decl(is_pub)?;
+                decl.attrs = attrs;
+                items.push(ast::Item::Enum(decl));
+            } else if self.matches(lex::TokenKind::Methods) {
+                let mut block = self.methods_block()?;
+                block.attrs = attrs;
+                items.push(ast::Item::Methods(block));
+            } else if self.matches(lex::TokenKind::Use) {
+                items.push(ast::Item::Use(self.use_decl()?));
+            } else if self.matches(lex::TokenKind::Const) {
+                items.push(ast::Item::Const(self.const_decl(is_pub, attrs)?));
+            } else if self.matches(lex::TokenKind::Trait) {
+                let mut decl = self.trait_decl(is_pub)?;
+                decl.attrs = attrs;
+                items.push(ast::Item::Trait(decl));
+            } else {
+                self.error_here("PACO-E0110", "expected item declaration");
+                self.synchronize_item();
+            }
+        }
+
+        Ok(ast::Module { name, items, span: self.span_between(start, self.peek().span.end()) })
+    }
+
+    /// Whether a `union` declaration starts here. The word is no keyword, so
+    /// that a method like `Set::union` can have the name.
+    fn at_union(&self) -> bool {
+        self.peek().lexeme == "union" && self.next_is(lex::TokenKind::Identifier)
+    }
+
+    fn module_decl(&mut self) -> Result<Option<ast::ModuleDecl>, ParseError> {
+        if !self.matches(lex::TokenKind::Module) {
+            return Ok(None);
+        }
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected module name")?;
+        self.expect_semicolon();
+        Ok(Some(ast::ModuleDecl { name, span: self.span_from(start) }))
+    }
+
+    fn function_decl(&mut self, is_pub: bool, modifiers: Modifiers) -> Result<ast::FnDecl, ParseError> {
+        let start = self.previous().span.start();
+        let mut name = "";
+        let mut name_splice: Option<Box<ast::Expr>> = None;
+        if self.matches(lex::TokenKind::Hash) {
+            let (inner, _) = self.splice_after_hash()?;
+            name_splice = Some(Box::new(inner));
+        } else {
+            name = self.consume_name("expected function name")?;
+        }
+        let mut generics = self.generic_params()?;
+        self.consume(lex::TokenKind::LeftParen, "expected `(` after function name")?;
+        let params = self.parameter_list()?;
+        self.consume(lex::TokenKind::RightParen, "expected `)` after parameters")?;
+        let return_ty = if self.matches(lex::TokenKind::Arrow) { Some(self.existential_ty()?) } else { None };
+        self.where_clause(&mut generics)?;
+        let body = self.block()?;
+        let span = self.span_between(start, max(body.span.end(), self.previous().span.end()));
+        let Modifiers { is_comptime, is_unsafe, is_iter, extern_abi } = modifiers;
+        Ok(ast::FnDecl {
+            name,
+            name_splice,
+            generics,
+            params,
+            return_ty,
+            body,
+            is_pub,
+            is_unsafe,
+            is_iter,
+            is_comptime,
+            extern_abi,
+            attrs: Vec::new(),
+            span
+        })
+    }
+
+    /// `{ OuterAttribute }` — zero or more `#[...]` attributes immediately
+    /// before an item/member. Parses eagerly: as long as the next token is
+    /// `#`, one more attribute is expected (a malformed one still consumes
+    /// through its own error rather than being silently skipped).
+    fn parse_outer_attributes(&mut self) -> Result<Vec<ast::Attribute>, ParseError> {
+        let mut attrs: Vec<ast::Attribute> = Vec::new();
+        while self.check(lex::TokenKind::Hash) {
+            attrs.push(self.parse_one_attribute()?);
+        }
+        Ok(attrs)
+    }
+
+    /// `OuterAttribute = "#" "[" Identifier [ "(" [ AttributeArgList ] ")" ] "]"`.
+    fn parse_one_attribute(&mut self) -> Result<ast::Attribute, ParseError> {
+        let start = self.consume(lex::TokenKind::Hash, "expected `#`")?.start();
+        self.consume(lex::TokenKind::LeftBracket, "expected `[` after `#`")?;
+        let name = self.consume_identifier("expected attribute name")?;
+        let mut args: Vec<ast::AttributeArg> = Vec::new();
+        if self.matches(lex::TokenKind::LeftParen) {
+            args = self.parse_attribute_args()?;
+        }
+        let right = self.consume(lex::TokenKind::RightBracket, "expected `]` after attribute")?;
+        Ok(ast::Attribute { name, args, span: self.span_between(start, right.end()) })
+    }
+
+    /// The arguments after an attribute's `(`, up to and including its `)`.
+    fn parse_attribute_args(&mut self) -> Result<Vec<ast::AttributeArg>, ParseError> {
+        let mut args: Vec<ast::AttributeArg> = Vec::new();
+        while !self.check(lex::TokenKind::RightParen) {
+            args.push(self.parse_attribute_arg()?);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::RightParen, "expected `)` after attribute arguments")?;
+        Ok(args)
+    }
+
+    /// `AttributeArg = Literal | Path | Identifier [ "(" AttributeArgList ")" ] | OuterAttribute`. A
+    /// bare identifier and a single-segment path are the same production
+    /// here (`AttributeArg::Path` with one segment) — nothing downstream
+    /// needs to distinguish them.
+    fn parse_attribute_arg(&mut self) -> Result<ast::AttributeArg, ParseError> {
+        if self.check(lex::TokenKind::Hash) {
+            return Ok(ast::AttributeArg::Nested(self.nested(|p: &mut Parser| p.parse_one_attribute())?));
+        }
+        let start = self.peek().span;
+        if !self.check(lex::TokenKind::Identifier) {
+            return Ok(ast::AttributeArg::Literal(self.literal_token()?, start));
+        }
+        let first = self.consume_identifier("expected identifier")?;
+        if self.matches(lex::TokenKind::LeftParen) {
+            let args = self.parse_attribute_args()?;
+            return Ok(ast::AttributeArg::Call(first, args, self.span_from(start.start())));
+        }
+        if !self.matches(lex::TokenKind::Equal) {
+            let mut path = one(first);
+            self.path_segments(&mut path, "expected identifier after `::`")?;
+            return Ok(ast::AttributeArg::Path(path, self.span_from(start.start())));
+        }
+        if self.starts_attribute_literal() {
+            let literal = self.literal_token()?;
+            return Ok(ast::AttributeArg::AssignLiteral(first, literal, self.span_from(start.start())));
+        }
+        let mut path = one(self.consume_identifier("expected a path or literal after `=`")?);
+        self.path_segments(&mut path, "expected identifier after `::`")?;
+        Ok(ast::AttributeArg::Assign(first, path, self.span_from(start.start())))
+    }
+
+    fn starts_attribute_literal(&self) -> bool {
+        match self.peek().kind {
+            lex::TokenKind::String | lex::TokenKind::Integer | lex::TokenKind::Float => true,
+            lex::TokenKind::True | lex::TokenKind::False => true,
+            _ => false,
+        }
+    }
+
+    fn literal_token(&mut self) -> Result<ast::Literal, ParseError> {
+        if self.starts_attribute_literal() {
+            self.advance();
+            return Ok(self.previous_literal());
+        }
+        self.error_here("PACO-E0112", "expected a literal, path, or nested attribute");
+        Err(ParseError {})
+    }
+
+    /// The value of the literal token just consumed.
+    fn previous_literal(&mut self) -> ast::Literal {
+        match self.previous().kind {
+            lex::TokenKind::Integer => {
+                ast::Literal::Int { negative: false, magnitude: self.previous_int_value() }
+            }
+            lex::TokenKind::Float => {
+                let digits = text::without(&self.previous().lexeme, '_');
+                ast::Literal::Float(digits.parse_float().unwrap_or(0.0))
+            }
+            lex::TokenKind::True => ast::Literal::Bool(true),
+            lex::TokenKind::False => ast::Literal::Bool(false),
+            lex::TokenKind::Char => {
+                let text = lex::literal_text(&self.previous().lexeme, '\'');
+                ast::Literal::Char(text.chars().next().unwrap_or('\0'))
+            }
+            _ => ast::Literal::String(lex::literal_text(&self.previous().lexeme, '"')),
+        }
+    }
+
+    fn starts_modifiers(&self) -> bool {
+        match self.peek().kind {
+            lex::TokenKind::Comptime | lex::TokenKind::Unsafe => true,
+            lex::TokenKind::Iter | lex::TokenKind::Extern => true,
+            _ => false,
+        }
+    }
+
+    /// `[ "comptime" | "iter" ] [ "unsafe" ] [ "extern" StringLiteral ]`
+    /// (`grammar.ebnf`'s `FunctionDecl`). `comptime`/`iter` are mutually
+    /// exclusive by construction: matching `comptime` consumes the token,
+    /// so `iter` is never even checked.
+    fn function_modifiers(&mut self) -> Result<Modifiers, ParseError> {
+        let is_comptime = self.matches(lex::TokenKind::Comptime);
+        let is_iter = !is_comptime && self.matches(lex::TokenKind::Iter);
+        let is_unsafe = self.matches(lex::TokenKind::Unsafe);
+        let extern_abi = if self.matches(lex::TokenKind::Extern) { Some(self.abi_literal()?) } else { None };
+        Ok(Modifiers { is_comptime, is_unsafe, is_iter, extern_abi })
+    }
+
+    fn abi_literal(&mut self) -> Result<string, ParseError> {
+        self.consume(lex::TokenKind::String, "expected an ABI string literal after `extern`")?;
+        Ok(lex::literal_text(&self.previous().lexeme, '"'))
+    }
+
+    fn extern_block(&mut self, abi: string) -> Result<ast::ExternBlock, ParseError> {
+        let start = self.previous().span.start();
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` after extern ABI")?;
+        let mut functions: Vec<ast::FnSignature> = Vec::new();
+        while !self.at_body_end() {
+            let attrs = self.parse_outer_attributes()?;
+            self.consume(lex::TokenKind::Fn, "expected a function declaration in an extern block")?;
+            let mut signature = self.extern_fn_decl()?;
+            signature.attrs = attrs;
+            functions.push(signature);
+        }
+        let right = self.consume(lex::TokenKind::RightBrace, "expected `}` after extern block")?;
+        Ok(ast::ExternBlock { abi, functions, attrs: Vec::new(), span: self.span_between(start, right.end()) })
+    }
+
+    fn extern_fn_decl(&mut self) -> Result<ast::FnSignature, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected function name")?;
+        let generics = self.generic_params()?;
+        self.consume(lex::TokenKind::LeftParen, "expected `(` after function name")?;
+        let params = self.parameter_list()?;
+        self.consume(lex::TokenKind::RightParen, "expected `)` after parameters")?;
+        let return_ty = if self.matches(lex::TokenKind::Arrow) { Some(self.ty()?) } else { None };
+        let message = "expected `;` after an extern function signature (no body allowed)";
+        self.consume(lex::TokenKind::Semicolon, message)?;
+        let span = self.span_from(start);
+        Ok(ast::FnSignature { name, generics, params, return_ty, body: None, attrs: Vec::new(), span })
+    }
+
+    fn struct_decl(&mut self, is_pub: bool) -> Result<ast::StructDecl, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected struct name")?;
+        let mut generics = self.generic_params()?;
+        self.where_clause(&mut generics)?;
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` before struct body")?;
+        let mut fields: Vec<ast::FieldDecl> = Vec::new();
+        let mut members = no_members();
+
+        while !self.at_body_end() {
+            let attrs = self.parse_outer_attributes()?;
+            let member_is_pub = self.matches(lex::TokenKind::Pub);
+            if self.starts_member() {
+                self.member(&mut members, attrs, member_is_pub)?;
+                continue;
+            }
+            let mut field = self.field_decl(member_is_pub)?;
+            field.attrs = attrs;
+            fields.push(field);
+            if !self.matches(lex::TokenKind::Comma) && !self.check(lex::TokenKind::RightBrace) {
+                self.missing_separator("PACO-E0112", ",", "expected `,` after a struct field");
+            }
+        }
+
+        let right = self.consume(lex::TokenKind::RightBrace, "expected `}` after struct body")?;
+        let Members { fns, consts, assoc_types } = members;
+        Ok(ast::StructDecl {
+            name,
+            generics,
+            fields,
+            fns,
+            consts,
+            assoc_types,
+            is_pub,
+            is_union: false,
+            attrs: Vec::new(),
+            span: self.span_between(start, right.end())
+        })
+    }
+
+    fn starts_member(&self) -> bool {
+        match self.peek().kind {
+            lex::TokenKind::Type | lex::TokenKind::Fn | lex::TokenKind::Const => true,
+            _ => self.starts_modifiers(),
+        }
+    }
+
+    /// A member of a struct or an enum that `starts_member` announced.
+    fn member(
+        &mut self,
+        members: &mut Members,
+        attrs: Vec<ast::Attribute>,
+        is_pub: bool,
+    ) -> Result<(), ParseError> {
+        if self.matches(lex::TokenKind::Type) {
+            members.assoc_types.push(self.assoc_type_decl()?);
+            return Ok(());
+        }
+        if self.matches(lex::TokenKind::Const) {
+            members.consts.push(self.const_decl(is_pub, attrs)?);
+        } else {
+            let modifiers = self.function_modifiers()?;
+            self.consume(lex::TokenKind::Fn, "expected `fn` after comptime/unsafe/iter/extern modifiers")?;
+            let mut decl = self.function_decl(is_pub, modifiers)?;
+            decl.attrs = attrs;
+            members.fns.push(decl);
+        }
+        self.matches(lex::TokenKind::Comma);
+        Ok(())
+    }
+
+    fn enum_decl(&mut self, is_pub: bool) -> Result<ast::EnumDecl, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected enum name")?;
+        let mut generics = self.generic_params()?;
+        self.where_clause(&mut generics)?;
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` before enum body")?;
+        let mut variants: Vec<ast::EnumVariant> = Vec::new();
+        let mut members = no_members();
+
+        while !self.at_body_end() {
+            let attrs = self.parse_outer_attributes()?;
+            let member_is_pub = self.matches(lex::TokenKind::Pub);
+            if self.starts_member() {
+                self.member(&mut members, attrs, member_is_pub)?;
+                continue;
+            }
+            if member_is_pub {
+                self.error_here("PACO-E0110", "`pub` is not allowed directly before an enum variant");
+            }
+            let mut variant = self.enum_variant()?;
+            variant.attrs = attrs;
+            variants.push(variant);
+            if !self.matches(lex::TokenKind::Comma) && !self.check(lex::TokenKind::RightBrace) {
+                self.missing_separator("PACO-E0112", ",", "expected `,` after an enum variant");
+            }
+        }
+
+        let right = self.consume(lex::TokenKind::RightBrace, "expected `}` after enum body")?;
+        let Members { fns, consts, assoc_types } = members;
+        Ok(ast::EnumDecl {
+            name,
+            generics,
+            variants,
+            fns,
+            consts,
+            assoc_types,
+            is_pub,
+            attrs: Vec::new(),
+            span: self.span_between(start, right.end())
+        })
+    }
+
+    fn methods_block(&mut self) -> Result<ast::MethodsBlock, ParseError> {
+        let start = self.previous().span.start();
+        let mut generics = self.generic_params()?;
+        let target = self.ty()?;
+        if let ast::Ty::Path(path, span) = &target {
+            if path.len() == 1 && path[0] == "Self" {
+                let message = "`methods Self` names no type: `Self` has a meaning only inside a type, a trait or a block";
+                self.reporter.push(diag::Diagnostic::error("PACO-E0310", *span, message));
+            }
+        }
+        let trait_ref = if self.matches(lex::TokenKind::Colon) { Some(self.ty()?) } else { None };
+        self.where_clause(&mut generics)?;
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` before methods body")?;
+        let mut members = no_members();
+        let in_trait = trait_ref.is_some();
+
+        while !self.at_body_end() {
+            let attrs = self.parse_outer_attributes()?;
+            let pub_span = self.peek().span;
+            let mut is_pub = self.matches(lex::TokenKind::Pub);
+            if in_trait {
+                if is_pub {
+                    let message = "a member of a `methods T: Trait` block is as visible as the trait and takes no `pub`";
+                    self.reporter.push(diag::Diagnostic::error("PACO-E0110", pub_span, message));
+                }
+                is_pub = true;
+            }
+            if self.matches(lex::TokenKind::Type) {
+                let assoc = self.assoc_type_decl()?;
+                if !in_trait {
+                    let message = "an associated type is declared in the type's own body or in a `methods T: Trait` block";
+                    self.reporter.push(diag::Diagnostic::error("PACO-E0110", assoc.span, message));
+                }
+                members.assoc_types.push(assoc);
+            } else if self.matches(lex::TokenKind::Const) {
+                if in_trait {
+                    let message = "a `methods T: Trait` block defines the trait's methods and associated types only";
+                    self.reporter.push(diag::Diagnostic::error("PACO-E0110", self.previous().span, message));
+                }
+                members.consts.push(self.const_decl(is_pub, attrs)?);
+            } else {
+                let modifiers = self.function_modifiers()?;
+                self.consume(lex::TokenKind::Fn, "expected method declaration")?;
+                let mut decl = self.function_decl(is_pub, modifiers)?;
+                decl.attrs = attrs;
+                members.fns.push(decl);
+            }
+        }
+
+        let right = self.consume(lex::TokenKind::RightBrace, "expected `}` after methods body")?;
+        let span = self.span_between(start, right.end());
+        let Members { fns, consts, assoc_types } = members;
+        let mut block = ast::MethodsBlock { generics, target, trait_ref, fns, consts, assoc_types, attrs: Vec::new(), span };
+        block.qualify_methods();
+        Ok(block)
+    }
+
+    /// Rejects `use a::{b}` and `use a::*`.
+    fn reject_selective_import(&mut self) -> Result<(), ParseError> {
+        if !self.check(lex::TokenKind::LeftBrace) && !self.check(lex::TokenKind::Star) {
+            return Ok(());
+        }
+        self.error_here("PACO-E0112", "imports bind whole modules: write `use a;` and call `a::b`");
+        Err(ParseError {})
+    }
+
+    fn use_decl(&mut self) -> Result<ast::UseDecl, ParseError> {
+        let start = self.previous().span.start();
+        self.reject_selective_import()?;
+        let mut path = one(self.consume_identifier("expected module path")?);
+        let mut kind = ast::UsePathKind::Plain;
+        if self.check(lex::TokenKind::ColonColon) {
+            while self.matches(lex::TokenKind::ColonColon) {
+                self.reject_selective_import()?;
+                path.push(self.consume_identifier("expected path segment after `::`")?);
+            }
+        } else if self.check(lex::TokenKind::Dot) || self.check(lex::TokenKind::Slash) {
+            kind = ast::UsePathKind::Domain;
+            while self.matches(lex::TokenKind::Dot) {
+                path.push(self.consume_identifier("expected path segment after `.`")?);
+            }
+            self.consume(lex::TokenKind::Slash, "expected `/` after domain segments")?;
+            path.push(self.consume_identifier("expected path segment after `/`")?);
+            while self.matches(lex::TokenKind::Slash) {
+                path.push(self.consume_identifier("expected path segment after `/`")?);
+            }
+        }
+        let alias = if self.matches(lex::TokenKind::As) {
+            Some(self.consume_identifier("expected alias name after `as`")?)
+        } else {
+            None
+        };
+        let end = self.previous().span.end();
+        self.expect_semicolon();
+        Ok(ast::UseDecl { path, alias, kind, span: self.span_between(start, end) })
+    }
+
+    /// `const NAME: Type = Expr [;]`. Modeled on `let_stmt`, but the type
+    /// annotation is mandatory (RFC 0008, constants) and a value is always required.
+    fn const_decl(&mut self, is_pub: bool, attrs: Vec<ast::Attribute>) -> Result<ast::ConstDecl, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected constant name")?;
+        let message = "expected `:` after constant name (const requires a type annotation)";
+        self.consume(lex::TokenKind::Colon, message)?;
+        let ty = self.ty()?;
+        self.consume(lex::TokenKind::Equal, "expected `=` after constant type")?;
+        let value = self.expr()?;
+        self.expect_semicolon();
+        Ok(ast::ConstDecl { name, ty, value, is_pub, attrs, span: self.span_from(start) })
+    }
+
+    fn trait_decl(&mut self, is_pub: bool) -> Result<ast::TraitDecl, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected trait name")?;
+        let mut generics = self.generic_params()?;
+        self.where_clause(&mut generics)?;
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` before trait body")?;
+        let mut fns: Vec<ast::FnSignature> = Vec::new();
+        let mut consts: Vec<ast::ConstDecl> = Vec::new();
+        let mut assoc_types: Vec<ast::AssocTypeDecl> = Vec::new();
+
+        while !self.at_body_end() {
+            if self.matches(lex::TokenKind::Fn) {
+                fns.push(self.trait_fn_decl()?);
+            } else if self.matches(lex::TokenKind::Type) {
+                assoc_types.push(self.assoc_type_decl()?);
+            } else if self.matches(lex::TokenKind::Const) {
+                consts.push(self.const_decl(false, Vec::new())?);
+            } else {
+                self.error_here("PACO-E0110", "expected item declaration");
+                self.synchronize_trait_member();
+            }
+        }
+
+        let right = self.consume(lex::TokenKind::RightBrace, "expected `}` after trait body")?;
+        let span = self.span_between(start, right.end());
+        Ok(ast::TraitDecl { name, generics, fns, consts, assoc_types, is_pub, attrs: Vec::new(), span })
+    }
+
+    fn trait_fn_decl(&mut self) -> Result<ast::FnSignature, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_name("expected function name")?;
+        let mut generics = self.generic_params()?;
+        self.consume(lex::TokenKind::LeftParen, "expected `(` after function name")?;
+        let params = self.parameter_list()?;
+        self.consume(lex::TokenKind::RightParen, "expected `)` after parameters")?;
+        let return_ty = if self.matches(lex::TokenKind::Arrow) { Some(self.existential_ty()?) } else { None };
+        self.where_clause(&mut generics)?;
+        let body = if self.matches(lex::TokenKind::Semicolon) { None } else { Some(self.block()?) };
+        let span = self.span_from(start);
+        Ok(ast::FnSignature { name, generics, params, return_ty, body, attrs: Vec::new(), span })
+    }
+
+    fn assoc_type_decl(&mut self) -> Result<ast::AssocTypeDecl, ParseError> {
+        let start = self.previous().span.start();
+        let name = self.consume_identifier("expected associated type name")?;
+        let default = if self.matches(lex::TokenKind::Equal) { Some(self.ty()?) } else { None };
+        self.expect_semicolon();
+        Ok(ast::AssocTypeDecl { name, default, span: self.span_from(start) })
+    }
+
+    fn existential_ty(&mut self) -> Result<ast::Ty, ParseError> {
+        let outer = self.allow_existentials;
+        self.allow_existentials = true;
+        let ty = self.ty();
+        self.allow_existentials = outer;
+        ty
+    }
+
+    fn field_decl(&mut self, is_pub: bool) -> Result<ast::FieldDecl, ParseError> {
+        let start = self.peek().span.start();
+        let name = self.consume_identifier("expected field name")?;
+        self.consume(lex::TokenKind::Colon, "expected `:` after field name")?;
+        let ty = self.existential_ty()?;
+        Ok(ast::FieldDecl { name, ty, is_pub, attrs: Vec::new(), span: self.span_from(start) })
+    }
+
+    fn enum_variant(&mut self) -> Result<ast::EnumVariant, ParseError> {
+        let start = self.peek().span.start();
+        let name = self.consume_identifier("expected enum variant name")?;
+        let mut fields = ast::VariantFields::Unit;
+        if self.matches(lex::TokenKind::LeftParen) {
+            let tys = self.ty_list(lex::TokenKind::RightParen)?;
+            self.consume(lex::TokenKind::RightParen, "expected `)` after enum variant fields")?;
+            fields = ast::VariantFields::Tuple(tys);
+        } else if self.matches(lex::TokenKind::LeftBrace) {
+            let mut decls: Vec<ast::FieldDecl> = Vec::new();
+            if !self.check(lex::TokenKind::RightBrace) {
+                loop {
+                    decls.push(self.field_decl(false)?);
+                    if !self.matches(lex::TokenKind::Comma) || self.check(lex::TokenKind::RightBrace) {
+                        break;
+                    }
+                }
+            }
+            self.consume(lex::TokenKind::RightBrace, "expected `}` after enum variant fields")?;
+            fields = ast::VariantFields::Struct(decls);
+        }
+        let discriminant = if self.matches(lex::TokenKind::Equal) { Some(self.expr()?) } else { None };
+        Ok(ast::EnumVariant { name, fields, discriminant, attrs: Vec::new(), span: self.span_from(start) })
+    }
+
+    fn generic_params(&mut self) -> Result<Vec<ast::GenericParam>, ParseError> {
+        let mut params: Vec<ast::GenericParam> = Vec::new();
+        if !self.matches(lex::TokenKind::Less) {
+            return Ok(params);
+        }
+        while !self.check(lex::TokenKind::Greater) {
+            let param = self.consume_generic_parameter()?;
+            if let Some(pack) = first_pack(&params) {
+                let message = if is_pack(&param) {
+                    "only one const parameter pack is allowed per generic parameter list"
+                } else {
+                    "a const parameter pack must be the last generic parameter"
+                };
+                self.reporter.push(diag::Diagnostic::error("PACO-E0114", pack, message));
+            }
+            params.push(param);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::Greater, "expected `>` after generic parameters")?;
+        Ok(params)
+    }
+
+    /// One bound in a `T: A + B` or `where` bound list: an optional leading
+    /// `?` (the grammar's `?Sized`-style opt-out marker; accepted
+    /// syntactically but rejected as not supported yet) followed by the
+    /// trait type.
+    fn consume_bound(&mut self) -> Result<ast::Ty, ParseError> {
+        if self.matches(lex::TokenKind::Question) {
+            self.error_here("PACO-E0114", "`?` bounds are not supported yet");
+        }
+        let outer = self.allow_assoc_bindings;
+        self.allow_assoc_bindings = true;
+        let bound = self.ty();
+        self.allow_assoc_bindings = outer;
+        bound
+    }
+
+    fn bound_list(&mut self) -> Result<Vec<ast::Ty>, ParseError> {
+        let mut bounds: Vec<ast::Ty> = Vec::new();
+        loop {
+            bounds.push(self.consume_bound()?);
+            if !self.matches(lex::TokenKind::Plus) {
+                break;
+            }
+        }
+        Ok(bounds)
+    }
+
+    /// `where T: A + B, U: C` after a generic parameter list and before the
+    /// item's body/target — an alternative to inline `<T: A + B>` bounds,
+    /// folded into the same `GenericParam.bounds` so every later pass sees
+    /// one shape regardless of which syntax the source used. A `where`
+    /// clause naming a parameter not declared in `generics` is an error.
+    /// `where T::Item: A` has no parameter to fold into, and adds a
+    /// `GenericParamKind::Projection`.
+    fn where_clause(&mut self, generics: &mut Vec<ast::GenericParam>) -> Result<(), ParseError> {
+        if !self.matches(lex::TokenKind::Where) {
+            return Ok(());
+        }
+        loop {
+            let name_span = self.peek().span;
+            let name = self.consume_identifier("expected a generic parameter name after `where`")?;
+            let mut projection: Option<string> = None;
+            if self.matches(lex::TokenKind::ColonColon) {
+                let assoc = self.consume_identifier("expected an associated type name after `::`")?;
+                projection = Some(name + "::" + assoc);
+            }
+            let span = self.span_from(name_span.start());
+            self.consume(lex::TokenKind::Colon, "expected `:` after a `where` parameter name")?;
+            let bounds = self.bound_list()?;
+            let index = position_of(&*generics, &name);
+            if projection.is_some() && (name == "Self" || index >= 0) {
+                let name = projection.unwrap();
+                generics.push(ast::GenericParam { name, kind: ast::GenericParamKind::Projection, bounds, span });
+            } else if projection.is_none() && index >= 0 {
+                generics[index].bounds.extend(bounds);
+            } else {
+                let message = "`where` names `" + name + "`, which is not a declared generic parameter";
+                self.reporter.push(diag::Diagnostic::error("PACO-E0114", name_span, message));
+            }
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// One generic argument: a type, the `Dyn` dimension marker, or a const
+    /// expression (`768`, `M * 2`, `(N + 1) * 2`).
+    fn generic_arg(&mut self) -> Result<ast::Ty, ParseError> {
+        // `Item = T` fixes an associated type, in the bound itself and not in
+        // a type nested in it.
+        let allow_assoc_bindings = self.allow_assoc_bindings;
+        self.allow_assoc_bindings = false;
+        let binds = allow_assoc_bindings
+            && self.check(lex::TokenKind::Identifier)
+            && self.next_is(lex::TokenKind::Equal);
+        let arg = if binds { self.assoc_binding() } else { self.plain_generic_arg() };
+        self.allow_assoc_bindings = allow_assoc_bindings;
+        arg
+    }
+
+    fn assoc_binding(&mut self) -> Result<ast::Ty, ParseError> {
+        self.advance();
+        let start = self.previous().span.start();
+        let name = self.previous().lexeme.clone();
+        self.advance();
+        let ty = self.ty()?;
+        let span = self.span_between(start, ty.span().end());
+        Ok(ast::Ty::AssocBinding(name, Box::new(ty), span))
+    }
+
+    fn plain_generic_arg(&mut self) -> Result<ast::Ty, ParseError> {
+        let start = self.peek().span;
+        if self.check(lex::TokenKind::Identifier) {
+            let path_follows = self.next_is(lex::TokenKind::ColonColon) || self.next_is(lex::TokenKind::Less);
+            if self.peek().lexeme == "Dyn" && !path_follows {
+                self.advance();
+                return Ok(ast::Ty::DynDim(start));
+            }
+            if self.next_is(lex::TokenKind::DotDotDot) {
+                self.advance();
+                let name = self.previous().lexeme.clone();
+                self.advance();
+                return Ok(ast::Ty::Expand(name, self.span_from(start.start())));
+            }
+        }
+        if self.check(lex::TokenKind::Question) && self.next_is(lex::TokenKind::Identifier) {
+            if !self.allow_existentials {
+                let message = "`?name` names a dimension the producer chooses; it is allowed only in a return type or a struct field type";
+                self.error_here("PACO-E0112", message);
+            }
+            self.advance();
+            self.advance();
+            let name = self.previous().lexeme.clone();
+            return Ok(ast::Ty::Existential(name, self.span_from(start.start())));
+        }
+        if self.starts_const_arg() {
+            let expr = self.additive()?;
+            let span = expr.span();
+            return Ok(ast::Ty::Const(Box::new(expr), span));
+        }
+        self.ty()
+    }
+
+    fn starts_const_arg(&self) -> bool {
+        let next = self.kind_at(self.current + 1);
+        match self.peek().kind {
+            lex::TokenKind::Integer => true,
+            lex::TokenKind::Identifier => is_arithmetic(next),
+            lex::TokenKind::LeftParen => match next {
+                lex::TokenKind::Integer | lex::TokenKind::LeftParen => true,
+                lex::TokenKind::Identifier => is_arithmetic(self.kind_at(self.current + 2)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn parameter_list(&mut self) -> Result<Vec<ast::Param>, ParseError> {
+        let mut params: Vec<ast::Param> = Vec::new();
+        while !self.check(lex::TokenKind::RightParen) {
+            params.push(self.parameter()?);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        Ok(params)
+    }
+
+    fn parameter(&mut self) -> Result<ast::Param, ParseError> {
+        let start = self.peek().span.start();
+        // A leading `&` can only begin a receiver here: an ordinary
+        // parameter is always `name: Type`.
+        if self.matches(lex::TokenKind::Ampersand) {
+            let lifetime = self.lifetime();
+            let mutable = self.matches(lex::TokenKind::Mut);
+            let name = self.consume_identifier("expected `self` after `&` in receiver")?;
+            if name != "self" {
+                let message = "only `self` may be borrowed in a parameter list; write `name: &Type` for an ordinary borrowed parameter";
+                self.error_here("PACO-E0112", message);
+            }
+            let span = self.span_from(start);
+            let target = ast::Ty::Path(one("Self"), self.previous().span);
+            let ty = ast::Ty::Borrow { mutable, lifetime, ty: Box::new(target), span };
+            return Ok(ast::Param { pattern: ast::Pat::Ident(name, span), ty, span });
+        }
+        let name = self.consume_identifier("expected parameter name")?;
+        let ty = if name == "self" {
+            ast::Ty::Path(one("Self"), self.previous().span)
+        } else {
+            self.consume(lex::TokenKind::Colon, "expected `:` after parameter name")?;
+            self.ty()?
+        };
+        let span = self.span_from(start);
+        Ok(ast::Param { pattern: ast::Pat::Ident(name, span), ty, span })
+    }
+
+    /// The `'a` of `&'a T`, without its quote.
+    fn lifetime(&mut self) -> Option<string> {
+        if self.matches(lex::TokenKind::Lifetime) { Some(self.previous_lifetime()) } else { None }
+    }
+
+    fn ty(&mut self) -> Result<ast::Ty, ParseError> {
+        self.nested(|p: &mut Parser| p.ty_at_this_level())
+    }
+
+    fn ty_at_this_level(&mut self) -> Result<ast::Ty, ParseError> {
+        let start = self.peek().span.start();
+        // `type` (the comptime-only pseudo-type, `phase-9-comptime`
+        // Decision 5) lexes as the `TokenKind::Type` keyword — the same
+        // token `type Alias = ..` declarations start with — so it needs
+        // its own case here rather than falling through to `path()`,
+        // which only accepts `TokenKind::Identifier`.
+        if self.matches(lex::TokenKind::Type) {
+            return Ok(ast::Ty::Path(one("type"), self.previous().span));
+        }
+        // `#(expr)` in a type position — only meaningful inside a `quote {
+        // .. }` template (`phase-9-comptime` Decision 7).
+        if self.matches(lex::TokenKind::Hash) {
+            let (inner, span) = self.splice_after_hash()?;
+            return Ok(ast::Ty::Splice(Box::new(inner), span));
+        }
+        if self.matches(lex::TokenKind::LeftParen) {
+            let mut items = self.ty_list(lex::TokenKind::RightParen)?;
+            self.consume(lex::TokenKind::RightParen, "expected `)` after tuple type")?;
+            // A single type with no trailing comma is a parenthesized type, not a
+            // 1-tuple — there is no `(T,)` 1-tuple syntax to disambiguate it from,
+            // since no `Idx`/`Type::Tuple` use case in this compiler needs one.
+            if items.len() == 1 {
+                return Ok(items.remove(0));
+            }
+            return Ok(ast::Ty::Tuple(items, self.span_from(start)));
+        }
+        if self.starts_fn_ty() {
+            return self.fn_ty(start);
+        }
+        if self.matches(lex::TokenKind::Ampersand) {
+            let lifetime = self.lifetime();
+            let mutable = self.matches(lex::TokenKind::Mut);
+            let ty = self.ty()?;
+            let span = self.span_between(start, ty.span().end());
+            return Ok(ast::Ty::Borrow { mutable, lifetime, ty: Box::new(ty), span });
+        }
+        if self.matches(lex::TokenKind::LeftBracket) {
+            if !self.matches(lex::TokenKind::RightBracket) {
+                return self.array_ty(start);
+            }
+            let ty = self.ty()?;
+            let span = self.span_between(start, ty.span().end());
+            return Ok(ast::Ty::Slice(Box::new(ty), span));
+        }
+        if self.matches(lex::TokenKind::Star) {
+            let mutable = self.matches(lex::TokenKind::Mut);
+            if !mutable {
+                self.consume(lex::TokenKind::Const, "expected `const` or `mut` after `*` in a type")?;
+            }
+            let ty = self.ty()?;
+            let span = self.span_between(start, ty.span().end());
+            return Ok(ast::Ty::RawPointer { mutable, ty: Box::new(ty), span });
+        }
+        if self.matches(lex::TokenKind::Dyn) {
+            let trait_path = self.path()?;
+            let outer = self.allow_assoc_bindings;
+            self.allow_assoc_bindings = true;
+            let mut result: Result<Vec<ast::Ty>, ParseError> = Ok(Vec::new());
+            if self.matches(lex::TokenKind::Less) {
+                result = self.generic_args_after_less();
+            }
+            self.allow_assoc_bindings = outer;
+            let args = result?;
+            return Ok(ast::Ty::Dyn { trait_path, args, span: self.span_from(start) });
+        }
+        let path = self.path()?;
+        if self.matches(lex::TokenKind::Less) {
+            let args = self.generic_args_after_less()?;
+            return Ok(ast::Ty::Generic { path, args, span: self.span_from(start) });
+        }
+        Ok(ast::Ty::Path(path, self.previous().span))
+    }
+
+    /// Types separated by commas, up to `close`, which is left to consume.
+    fn ty_list(&mut self, close: lex::TokenKind) -> Result<Vec<ast::Ty>, ParseError> {
+        let mut tys: Vec<ast::Ty> = Vec::new();
+        if self.check(close) {
+            return Ok(tys);
+        }
+        loop {
+            tys.push(self.ty()?);
+            if !self.matches(lex::TokenKind::Comma) || self.check(close) {
+                break;
+            }
+        }
+        Ok(tys)
+    }
+
+    fn starts_fn_ty(&self) -> bool {
+        match self.peek().kind {
+            lex::TokenKind::Unsafe | lex::TokenKind::Extern => true,
+            lex::TokenKind::Fn | lex::TokenKind::Move => true,
+            _ => false,
+        }
+    }
+
+    fn fn_ty(&mut self, start: i64) -> Result<ast::Ty, ParseError> {
+        let is_move = self.matches(lex::TokenKind::Move);
+        let is_unsafe = !is_move && self.matches(lex::TokenKind::Unsafe);
+        let mut extern_abi: Option<string> = None;
+        if !is_move && self.matches(lex::TokenKind::Extern) {
+            extern_abi = Some(self.abi_literal()?);
+        }
+        if is_unsafe && extern_abi.is_none() {
+            self.consume(lex::TokenKind::Extern, "expected `extern` after `unsafe` in a function type")?;
+        }
+        self.consume(lex::TokenKind::Fn, "expected `fn` in a function type")?;
+        self.consume(lex::TokenKind::LeftParen, "expected `(` after `fn` in a function type")?;
+        let mut params: Vec<ast::Ty> = Vec::new();
+        while !self.check(lex::TokenKind::RightParen) {
+            params.push(self.ty()?);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        let right = self.consume(lex::TokenKind::RightParen, "expected `)` after function type parameters")?;
+        let mut end = right.end();
+        let mut return_ty: Option<Box<ast::Ty>> = None;
+        if self.matches(lex::TokenKind::Arrow) {
+            let ty = self.ty()?;
+            end = ty.span().end();
+            return_ty = Some(Box::new(ty));
+        }
+        let span = self.span_between(start, end);
+        Ok(ast::Ty::Fn { params, return_ty, extern_abi, is_unsafe, is_move, span })
+    }
+
+    fn path(&mut self) -> Result<Vec<string>, ParseError> {
+        let mut path = one(self.consume_identifier("expected path segment")?);
+        self.path_segments(&mut path, "expected path segment after `::`")?;
+        Ok(path)
+    }
+
+    /// `{ "::" Identifier }`, added to `path`.
+    fn path_segments(&mut self, path: &mut Vec<string>, message: string) -> Result<(), ParseError> {
+        while self.matches(lex::TokenKind::ColonColon) {
+            path.push(self.consume_identifier(message.clone())?);
+        }
+        Ok(())
+    }
+
+    fn block(&mut self) -> Result<ast::Block, ParseError> {
+        self.bracketed(|p: &mut Parser| p.block_statements())
+    }
+
+    fn block_statements(&mut self) -> Result<ast::Block, ParseError> {
+        let left = self.consume(lex::TokenKind::LeftBrace, "expected `{` before block")?;
+        let mut stmts: Vec<ast::Stmt> = Vec::new();
+        let mut tail: Option<Box<ast::Expr>> = None;
+
+        while !self.at_body_end() {
+            if self.matches(lex::TokenKind::Semicolon) {
+                continue;
+            }
+            if self.matches(lex::TokenKind::Let) {
+                stmts.push(ast::Stmt::Let(self.let_stmt()?));
+                continue;
+            }
+
+            let block_like = self.starts_block_like();
+            let mut expr = if block_like { self.primary()? } else { self.expr()? };
+            if block_like {
+                if !self.check(lex::TokenKind::Dot) && !self.check(lex::TokenKind::Question) {
+                    if self.matches(lex::TokenKind::Semicolon) || !self.check(lex::TokenKind::RightBrace) {
+                        stmts.push(ast::Stmt::Expr(expr));
+                    } else {
+                        tail = Some(Box::new(expr));
+                    }
+                    continue;
+                }
+                expr = self.postfix(expr)?;
+            }
+            if self.matches(lex::TokenKind::Semicolon) {
+                stmts.push(ast::Stmt::Expr(expr));
+            } else if self.check(lex::TokenKind::RightBrace) {
+                tail = Some(Box::new(expr));
+            } else {
+                self.expect_semicolon();
+                stmts.push(ast::Stmt::Expr(expr));
+            }
+        }
+
+        let right = self.consume(lex::TokenKind::RightBrace, "expected `}` after block")?;
+        Ok(ast::Block { stmts, tail, span: self.span_between(left.start(), right.end()) })
+    }
+
+    fn let_stmt(&mut self) -> Result<ast::LetStmt, ParseError> {
+        let start = self.previous().span.start();
+        let mutable = self.matches(lex::TokenKind::Mut);
+        let pattern = self.pattern()?;
+        let ty = if self.matches(lex::TokenKind::Colon) { Some(self.ty()?) } else { None };
+        let value = if self.matches(lex::TokenKind::Equal) { Some(self.expr()?) } else { None };
+        self.expect_semicolon();
+        Ok(ast::LetStmt { mutable, pattern, ty, value, span: self.span_from(start) })
+    }
+
+    fn expr(&mut self) -> Result<ast::Expr, ParseError> {
+        // The expressions of a block or a list are side by side: the tallest counts.
+        let outer = self.chain.get().get();
+        self.chain.set(0);
+        let result = self.assignment();
+        self.chain.set(max(outer, self.chain.get().get()));
+        result
+    }
+
+    fn assignment(&mut self) -> Result<ast::Expr, ParseError> {
+        let expr = self.logical_or()?;
+        if self.matches(lex::TokenKind::Equal) {
+            let operator = self.previous().span;
+            let value = self.nested(|p: &mut Parser| p.assignment())?;
+            let span = join_expr_span(&expr, &value, operator);
+            return Ok(ast::Expr::Assign { target: Box::new(expr), value: Box::new(value), op: None, span });
+        }
+        if let Some(op) = compound_operator(self.peek().kind) {
+            self.advance();
+            let operator = self.previous().span;
+            let rhs = self.nested(|p: &mut Parser| p.assignment())?;
+            let span = join_expr_span(&expr, &rhs, operator);
+            let value = binary(op, expr.clone(), rhs, span);
+            return Ok(ast::Expr::Assign { target: Box::new(expr), value: Box::new(value), op: Some(op), span });
+        }
+        Ok(expr)
+    }
+
+    fn logical_or(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.logical_and(), or_operator)
+    }
+
+    fn logical_and(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.comparison(), and_operator)
+    }
+
+    fn comparison(&mut self) -> Result<ast::Expr, ParseError> {
+        let expr = self.bit_or()?;
+        match comparison_operator(self.peek().kind) {
+            Some(op) => {
+                self.advance();
+                let right = self.bit_or()?;
+                let span = join_expr_span(&expr, &right, self.previous().span);
+                Ok(binary(op, expr, right, span))
+            }
+            None => Ok(expr),
+        }
+    }
+
+    fn bit_or(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.bit_xor(), bit_or_operator)
+    }
+
+    fn bit_xor(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.bit_and(), bit_xor_operator)
+    }
+
+    fn bit_and(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.shift(), bit_and_operator)
+    }
+
+    /// `<<` and `>>` are two adjacent `<`/`>` tokens, so that nested generic
+    /// arguments such as `Vec<Vec<i64>>` keep closing with single tokens.
+    fn shift(&mut self) -> Result<ast::Expr, ParseError> {
+        let mut expr = self.range()?;
+        loop {
+            let kind = self.peek().kind;
+            let adjacent = match self.peek_next() {
+                Some(next) => next.kind == kind && next.span.start() == self.peek().span.end(),
+                None => false,
+            };
+            let op = match kind {
+                lex::TokenKind::Less if adjacent => ast::BinaryOp::Shl,
+                lex::TokenKind::Greater if adjacent => ast::BinaryOp::Shr,
+                _ => return Ok(expr),
+            };
+            self.advance();
+            self.advance();
+            self.link()?;
+            let right = self.range()?;
+            let span = join_expr_span(&expr, &right, self.previous().span);
+            expr = binary(op, expr, right, span);
+        }
+    }
+
+    /// `RangeExpr = AdditiveExpr [ ( ".." | "..=" ) AdditiveExpr ] ;`, a
+    /// value of the prelude's `Range` or `RangeInclusive`: `a..b` is
+    /// `Range::new(a, b)` and `a..=b` is `RangeInclusive::new(a, b)`.
+    fn range(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.additive()?;
+        let name = if self.matches(lex::TokenKind::DotDot) {
+            ast::RANGE_TYPE
+        } else if self.matches(lex::TokenKind::DotDotEqual) {
+            ast::RANGE_INCLUSIVE_TYPE
+        } else {
+            return Ok(start);
+        };
+        let end = self.additive()?;
+        let span = join_expr_span(&start, &end, self.previous().span);
+        let ty = ast::Ty::Path(one(name), span);
+        Ok(ast::Expr::AssociatedCall {
+            ty,
+            function: "new",
+            name_span: span,
+            args: two(start, end),
+            names: Vec::new(),
+            called: true,
+            span
+        })
+    }
+
+    fn additive(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.multiplicative(), additive_operator)
+    }
+
+    fn multiplicative(&mut self) -> Result<ast::Expr, ParseError> {
+        self.left_associative(|p: &mut Parser| p.cast(), multiplicative_operator)
+    }
+
+    /// `CastExpr = UnaryExpr { "as" Type } ;` — left-associative, binds
+    /// tighter than arithmetic (`a * b as i64` is `a * (b as i64)`) but
+    /// looser than unary prefix ops (`-x as i64` is `(-x) as i64`).
+    fn cast(&mut self) -> Result<ast::Expr, ParseError> {
+        let mut expr = self.unary()?;
+        while self.matches(lex::TokenKind::As) {
+            self.link()?;
+            let ty = self.ty()?;
+            let span = self.span_between(expr.span().start(), ty.span().end());
+            expr = ast::Expr::Cast { expr: Box::new(expr), ty, span };
+        }
+        Ok(expr)
+    }
+
+    fn left_associative(
+        &mut self,
+        next: fn(&mut Parser) -> Result<ast::Expr, ParseError>,
+        operator: fn(lex::TokenKind) -> Option<ast::BinaryOp>,
+    ) -> Result<ast::Expr, ParseError> {
+        let mut expr = next(&mut self)?;
+        while let Some(op) = operator(self.peek().kind) {
+            self.advance();
+            self.link()?;
+            let right = next(&mut self)?;
+            let span = join_expr_span(&expr, &right, self.previous().span);
+            expr = binary(op, expr, right, span);
+        }
+        Ok(expr)
+    }
+
+    fn unary(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.peek().span.start();
+        if self.matches(lex::TokenKind::Ampersand) {
+            let mutable = self.matches(lex::TokenKind::Mut);
+            let expr = self.nested(|p: &mut Parser| p.unary())?;
+            let span = self.span_between(start, expr.span().end());
+            return Ok(ast::Expr::Borrow { mutable, expr: Box::new(expr), span });
+        }
+        if let Some(op) = unary_operator(self.peek().kind) {
+            self.advance();
+            let expr = self.nested(|p: &mut Parser| p.unary())?;
+            let span = self.span_between(start, expr.span().end());
+            return Ok(ast::Expr::Unary { op, expr: Box::new(expr), span });
+        }
+        if self.matches(lex::TokenKind::Spawn) {
+            let expr = if self.check(lex::TokenKind::LeftBrace) {
+                block_expr(self.block()?)
+            } else {
+                self.nested(|p: &mut Parser| p.unary())?
+            };
+            let span = self.span_between(start, expr.span().end());
+            return Ok(ast::Expr::Spawn { expr: Box::new(expr), span });
+        }
+        self.call()
+    }
+
+    fn call(&mut self) -> Result<ast::Expr, ParseError> {
+        let expr = self.primary()?;
+        self.postfix(expr)
+    }
+
+    fn postfix(&mut self, head: ast::Expr) -> Result<ast::Expr, ParseError> {
+        let mut expr = head;
+        loop {
+            let start = expr.span().start();
+            if self.matches(lex::TokenKind::LeftParen) {
+                let Arguments { args, names } = self.arguments()?;
+                let span = self.span_from(start);
+                expr = ast::Expr::Call { callee: Box::new(expr), type_args: Vec::new(), args, names, span };
+            } else if self.check(lex::TokenKind::Dot) && self.next_is(lex::TokenKind::Hash) {
+                // `base.#(name_expr)` — an identifier-position splice
+                // (`phase-9-comptime` Decision 7), only meaningful inside
+                // a `quote { .. }` template. Desugars at parse time to a
+                // call of the `splice_field` builtin.
+                self.advance();
+                self.advance();
+                let (name_expr, _) = self.splice_after_hash()?;
+                let span = self.span_from(start);
+                let callee = Box::new(ast::Expr::Ident("splice_field", span));
+                let args = two(expr, name_expr);
+                expr = ast::Expr::Call { callee, type_args: Vec::new(), args, names: Vec::new(), span };
+            } else if self.matches(lex::TokenKind::Dot) {
+                let name = self.consume_name("expected field or method name")?;
+                let name_span = self.previous().span;
+                let mut type_args: Vec<ast::Ty> = Vec::new();
+                if self.starts_type_args(follows_method) {
+                    self.advance();
+                    type_args = self.generic_args_after_less()?;
+                }
+                if self.matches(lex::TokenKind::LeftParen) {
+                    let Arguments { args, names } = self.arguments()?;
+                    let span = self.span_from(start);
+                    expr = ast::Expr::MethodCall {
+                        receiver: Box::new(expr),
+                        method: name,
+                        name_span,
+                        type_args,
+                        args,
+                        names,
+                        span
+                    };
+                } else {
+                    expr = ast::Expr::Field { base: Box::new(expr), field: name, span: self.span_from(start) };
+                }
+            } else if self.matches(lex::TokenKind::Question) {
+                expr = ast::Expr::Try { expr: Box::new(expr), span: self.span_from(start) };
+            } else if self.matches(lex::TokenKind::LeftBracket) {
+                let mut index = one(self.bracketed_expr()?);
+                while self.matches(lex::TokenKind::Comma) {
+                    index.push(self.bracketed_expr()?);
+                }
+                self.consume(lex::TokenKind::RightBracket, "expected `]` after index expression")?;
+                expr = ast::Expr::Index { base: Box::new(expr), index, span: self.span_from(start) };
+            } else {
+                break;
+            }
+            self.link()?;
+        }
+        Ok(expr)
+    }
+
+    /// `(args)` when a `(` comes next, and no arguments otherwise.
+    fn optional_arguments(&mut self) -> Result<Arguments, ParseError> {
+        if self.matches(lex::TokenKind::LeftParen) {
+            return self.arguments();
+        }
+        Ok(Arguments { args: Vec::new(), names: Vec::new() })
+    }
+
+    /// The arguments of a call after its `(`, with the `)`.
+    fn arguments(&mut self) -> Result<Arguments, ParseError> {
+        let mut args: Vec<ast::Expr> = Vec::new();
+        let mut names: Vec<ast::ArgName> = Vec::new();
+        while !self.check(lex::TokenKind::RightParen) {
+            if self.check(lex::TokenKind::Identifier) && self.next_is(lex::TokenKind::Colon) {
+                self.advance();
+                let token = self.previous();
+                names.push(ast::ArgName { index: args.len(), name: token.lexeme.clone(), span: token.span });
+                self.advance();
+            }
+            args.push(self.bracketed_expr()?);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::RightParen, "expected `)` after arguments")?;
+        Ok(Arguments { args, names })
+    }
+
+    fn primary(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.peek().span;
+        match self.peek().kind {
+            lex::TokenKind::Pipe | lex::TokenKind::OrOr | lex::TokenKind::Move => return self.closure(),
+            lex::TokenKind::LeftBrace => return Ok(block_expr(self.block()?)),
+            _ => {}
+        }
+        let kind = self.peek().kind;
+        if is_literal(kind) {
+            self.advance();
+            return Ok(ast::Expr::Literal(self.previous_literal(), start));
+        }
+        if !starts_primary(kind) {
+            self.error_here("PACO-E0111", "expected expression");
+            return Err(ParseError {});
+        }
+        self.advance();
+        match kind {
+            lex::TokenKind::Match => self.match_expr(),
+            lex::TokenKind::Select => self.select_expr(),
+            lex::TokenKind::Yield => {
+                let value = self.nested(|p: &mut Parser| p.expr())?;
+                let span = self.span_between(start.start(), value.span().end());
+                Ok(ast::Expr::Yield(Box::new(value), span))
+            }
+            lex::TokenKind::Identifier => self.path_expr(),
+            lex::TokenKind::If => self.if_expr(),
+            lex::TokenKind::While => self.while_expr(),
+            lex::TokenKind::For => self.for_expr(),
+            lex::TokenKind::Loop => {
+                let body = self.block()?;
+                Ok(ast::Expr::Loop { body, span: self.span_from(start.start()) })
+            }
+            lex::TokenKind::Unsafe => {
+                let body = self.block()?;
+                Ok(ast::Expr::Unsafe(Box::new(body), self.span_from(start.start())))
+            }
+            lex::TokenKind::Comptime => {
+                let body = self.block()?;
+                Ok(ast::Expr::Comptime { expr: Box::new(block_expr(body)), span: self.span_from(start.start()) })
+            }
+            lex::TokenKind::Quote => self.quote_expr(),
+            // `#(expr)` in expression position — only meaningful inside a
+            // `quote { .. }` template (`splice_after_hash` rejects it elsewhere).
+            lex::TokenKind::Hash => self.spliced_type_head(),
+            lex::TokenKind::LeftBracket => self.array_expr(),
+            lex::TokenKind::Return => {
+                let (value, span) = self.exit_value(start)?;
+                Ok(ast::Expr::Return(value, span))
+            }
+            lex::TokenKind::Break => {
+                let (value, span) = self.exit_value(start)?;
+                Ok(ast::Expr::Break(value, span))
+            }
+            lex::TokenKind::Continue => Ok(ast::Expr::Continue(start)),
+            _ => self.paren_expr(),
+        }
+    }
+
+    /// `(expr)` after a consumed `#`: the expression, which is ordinary code of
+    /// the function around the `quote`, and the span of the whole splice.
+    fn splice_after_hash(&mut self) -> Result<(ast::Expr, span::Span), ParseError> {
+        let start = self.previous().span.start();
+        self.consume(lex::TokenKind::LeftParen, "expected `(` after `#`")?;
+        let quotes = self.quotes;
+        self.quotes = max(quotes - 1, 0);
+        let result = self.bracketed_expr();
+        self.quotes = quotes;
+        let inner = result?;
+        self.consume(lex::TokenKind::RightParen, "expected `)` after splice expression")?;
+        let span = self.span_from(start);
+        if quotes == 0 {
+            let message = "a splice `#(..)` belongs inside a `quote`";
+            self.reporter.push(diag::Diagnostic::error("PACO-E0365", span, message));
+        }
+        Ok((inner, span))
+    }
+
+    /// A splice after its `#`, as an `Expr::Splice`.
+    fn splice_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let (inner, span) = self.splice_after_hash()?;
+        Ok(ast::Expr::Splice(Box::new(inner), span))
+    }
+
+    /// A type splice heading a struct literal (`#(t) { .. }`) or an
+    /// associated call (`#(t)::name(..)`, `#(t)::#(name)(..)`); any other
+    /// splice is returned as it is.
+    fn spliced_type_head(&mut self) -> Result<ast::Expr, ParseError> {
+        let (inner, span) = self.splice_after_hash()?;
+        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+            return self.struct_literal(ast::Ty::Splice(Box::new(inner), span));
+        }
+        if !self.matches(lex::TokenKind::ColonColon) {
+            return Ok(ast::Expr::Splice(Box::new(inner), span));
+        }
+        let ty = ast::Ty::Splice(Box::new(inner), span);
+        if self.matches(lex::TokenKind::Hash) {
+            return self.spliced_associated_call(ty);
+        }
+        let function = self.consume_identifier("expected associated item name")?;
+        let name_span = self.previous().span;
+        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+            let name = ast::Expr::Literal(ast::Literal::String(function), self.previous().span);
+            return self.spliced_variant_literal(ty, name);
+        }
+        self.associated_call(ty, function, name_span, span.start())
+    }
+
+    /// `ty::function` or `ty::function(args)`, after the name.
+    fn associated_call(
+        &mut self,
+        ty: ast::Ty,
+        function: string,
+        name_span: span::Span,
+        start: i64,
+    ) -> Result<ast::Expr, ParseError> {
+        let called = self.check(lex::TokenKind::LeftParen);
+        let Arguments { args, names } = self.optional_arguments()?;
+        let span = self.span_from(start);
+        Ok(ast::Expr::AssociatedCall { ty, function, name_span, args, names, called, span })
+    }
+
+    /// `ty::#(name)` or `ty::#(name)(args)`, after the `#`: the name's
+    /// splice becomes `args[0]` under the `SPLICED_NAME` function.
+    fn spliced_associated_call(&mut self, ty: ast::Ty) -> Result<ast::Expr, ParseError> {
+        let name = self.splice_expr()?;
+        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+            return self.spliced_variant_literal(ty, name);
+        }
+        let called = self.check(lex::TokenKind::LeftParen);
+        let mut arguments = self.optional_arguments()?;
+        arguments.args.insert(0, name);
+        for written in &mut arguments.names {
+            written.index += 1;
+        }
+        let Arguments { args, names } = arguments;
+        let name_span = ty.span();
+        let span = self.span_from(name_span.start());
+        Ok(ast::Expr::AssociatedCall { ty, function: ast::SPLICED_NAME, name_span, args, names, called, span })
+    }
+
+    /// The literal `ty::name { .. }`, after the `{`, for a spliced `ty`.
+    fn spliced_variant_literal(&mut self, ty: ast::Ty, name: ast::Expr) -> Result<ast::Expr, ParseError> {
+        let mut literal = self.struct_literal(ty)?;
+        if let ast::Expr::StructLiteral { fields, .. } = &mut literal {
+            fields.insert(0, (ast::SPLICED_VARIANT, name));
+        }
+        Ok(literal)
+    }
+
+    /// A name, a call's callee with type arguments, a struct literal or an
+    /// associated call, after its first identifier.
+    fn path_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let token = self.previous().clone();
+        let mut path = one(token.lexeme.clone());
+        // The type arguments that end the path, and its span so far.
+        let mut args: Option<Vec<ast::Ty>> = None;
+        let mut span = token.span;
+        if self.starts_type_args(follows_type) {
+            self.advance();
+            args = Some(self.generic_args_after_less()?);
+            span = self.span_from(token.span.start());
+        }
+        while args.is_none() && self.check(lex::TokenKind::ColonColon) && self.next_is(lex::TokenKind::Identifier) {
+            let after = self.kind_at(self.current + 2);
+            if after != lex::TokenKind::ColonColon && after != lex::TokenKind::Less {
+                break;
+            }
+            let saved = self.current;
+            self.advance();
+            let segment = self.consume_identifier("expected path segment")?;
+            if after == lex::TokenKind::Less {
+                if !self.starts_type_args(follows_type) {
+                    self.current = saved;
+                    break;
+                }
+                self.advance();
+                args = Some(self.generic_args_after_less()?);
+            }
+            span = self.span_from(token.span.start());
+            path.push(segment);
+        }
+
+        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+            return self.struct_literal(type_path(path, args, span));
+        }
+        if self.matches(lex::TokenKind::ColonColon) {
+            if self.matches(lex::TokenKind::Hash) {
+                return self.spliced_associated_call(type_path(path, args, span));
+            }
+            let function = self.consume_identifier("expected associated item name")?;
+            let name_span = self.previous().span;
+            if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+                path.push(function);
+                return self.struct_literal(type_path(path, args, self.span_from(span.start())));
+            }
+            return self.associated_call(type_path(path, args, span), function, name_span, span.start());
+        }
+        if path.len() == 1 {
+            match args {
+                None => return Ok(ast::Expr::Ident(token.lexeme, span)),
+                Some(type_args) => {
+                    if self.matches(lex::TokenKind::LeftParen) {
+                        let Arguments { args: written, names } = self.arguments()?;
+                        let args = if token.lexeme == ast::OFFSET_OF { named_field(written) } else { written };
+                        let callee = Box::new(ast::Expr::Ident(token.lexeme.clone(), token.span));
+                        let span = self.span_from(span.start());
+                        return Ok(ast::Expr::Call { callee, type_args, args, names, span });
+                    }
+                }
+            }
+        }
+        self.error_here("PACO-E0111", "expected expression");
+        Err(ParseError {})
+    }
+
+    // `quote { .. }` (`phase-9-comptime` Decision 7): the template's
+    // body is an item when it starts with an item keyword, an
+    // expression otherwise. Scoped to `methods { .. }` blocks for
+    // now — the only item shape `#[derive]` expansion (this phase's
+    // own deliverable) produces; extending this to other item kinds
+    // is a small, mechanical follow-up once something needs one.
+    fn quote_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span.start();
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` after `quote`")?;
+        self.quotes += 1;
+        let result = self.bracketed(|p: &mut Parser| p.quote_body());
+        self.quotes -= 1;
+        let body = result?;
+        self.consume(lex::TokenKind::RightBrace, "expected `}` after quote template")?;
+        Ok(ast::Expr::Quote(Box::new(body), self.span_from(start)))
+    }
+
+    fn quote_body(&mut self) -> Result<ast::QuoteBody, ParseError> {
+        if self.matches(lex::TokenKind::Methods) {
+            return Ok(ast::QuoteBody::Item(ast::Item::Methods(self.methods_block()?)));
+        }
+        if self.quote_holds_arm() {
+            return Ok(ast::QuoteBody::Arm(self.match_arm()?));
+        }
+        if self.quote_starts_field() {
+            let (name, value) = self.struct_field()?;
+            return Ok(ast::QuoteBody::Field(name, value));
+        }
+        Ok(ast::QuoteBody::Expr(self.expr()?))
+    }
+
+    /// Whether the quote template from here to its closing `}` holds a `=>`
+    /// outside any brackets: an expression never does, a match arm always.
+    fn quote_holds_arm(&self) -> bool {
+        let mut depth = 0;
+        for index in self.current..self.tokens.len() {
+            match self.tokens[index].kind {
+                lex::TokenKind::LeftParen | lex::TokenKind::LeftBracket | lex::TokenKind::LeftBrace => depth += 1,
+                lex::TokenKind::RightParen | lex::TokenKind::RightBracket | lex::TokenKind::RightBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                lex::TokenKind::FatArrow if depth == 0 => return true,
+                lex::TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether the quote template starts with `name:` or `#(..):`, a
+    /// struct-literal field rather than an expression.
+    fn quote_starts_field(&self) -> bool {
+        if self.check(lex::TokenKind::Identifier) {
+            return self.next_is(lex::TokenKind::Colon);
+        }
+        if !self.check(lex::TokenKind::Hash) || !self.next_is(lex::TokenKind::LeftParen) {
+            return false;
+        }
+        let mut depth = 0;
+        for index in self.current + 1..self.tokens.len() {
+            match self.tokens[index].kind {
+                lex::TokenKind::LeftParen => depth += 1,
+                lex::TokenKind::RightParen if depth == 1 => return self.kind_at(index + 1) == lex::TokenKind::Colon,
+                lex::TokenKind::RightParen => depth -= 1,
+                lex::TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The value after the `return` or `break` at `start`, and the span of both.
+    fn exit_value(&mut self, start: span::Span) -> Result<(Option<Box<ast::Expr>>, span::Span), ParseError> {
+        if ends_exit(self.peek().kind) {
+            return Ok((None, start));
+        }
+        let value = self.nested(|p: &mut Parser| p.expr())?;
+        let span = self.span_between(start.start(), value.span().end());
+        Ok((Some(Box::new(value)), span))
+    }
+
+    /// `[T; N]`, after its `[`.
+    fn array_ty(&mut self, start: i64) -> Result<ast::Ty, ParseError> {
+        let elem = self.ty()?;
+        self.consume(lex::TokenKind::Semicolon, "expected `;` and a length after an array's element type")?;
+        let len = self.array_len()?;
+        self.consume(lex::TokenKind::RightBracket, "expected `]` after an array's length")?;
+        Ok(ast::Ty::Array(two(elem, len), self.span_from(start)))
+    }
+
+    /// The length of an array type or literal, as a const generic argument.
+    fn array_len(&mut self) -> Result<ast::Ty, ParseError> {
+        let len = self.additive()?;
+        if let ast::Expr::Ident(name, span) = &len {
+            let span = *span;
+            return Ok(if *name == "Dyn" { ast::Ty::DynDim(span) } else { ast::Ty::Path(one(name.clone()), span) });
+        }
+        let span = len.span();
+        Ok(ast::Ty::Const(Box::new(len), span))
+    }
+
+    /// `[a, b, c]` or `[value; N]`, after its `[`.
+    fn array_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span.start();
+        let mut items: Vec<ast::Expr> = Vec::new();
+        while !self.check(lex::TokenKind::RightBracket) {
+            items.push(self.expr()?);
+            if items.len() == 1 && self.matches(lex::TokenKind::Semicolon) {
+                let len = Box::new(self.array_len()?);
+                self.consume(lex::TokenKind::RightBracket, "expected `]` after an array's length")?;
+                let value = Box::new(items.remove(0));
+                return Ok(ast::Expr::ArrayRepeat { value, len, span: self.span_from(start) });
+            }
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::RightBracket, "expected `]` after the elements of an array")?;
+        Ok(ast::Expr::Array(items, self.span_from(start)))
+    }
+
+    fn paren_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span.start();
+        let mut items: Vec<ast::Expr> = Vec::new();
+        while !self.check(lex::TokenKind::RightParen) {
+            items.push(self.bracketed_expr()?);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::RightParen, "expected `)` after expression")?;
+        if items.len() == 1 {
+            return Ok(items.remove(0));
+        }
+        Ok(ast::Expr::Tuple(items, self.span_from(start)))
+    }
+
+    fn match_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span.start();
+        let scrutinee = self.expr_without_struct_literals()?;
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` before match arms")?;
+        let mut arms: Vec<ast::MatchArm> = Vec::new();
+        while !self.at_body_end() {
+            let arm = self.bracketed(|p: &mut Parser| p.match_arm())?;
+            self.arm_separator(arm.body.is_block_like(), "expected `,` after a match arm");
+            arms.push(arm);
+        }
+        self.consume(lex::TokenKind::RightBrace, "expected `}` after match arms")?;
+        Ok(ast::Expr::Match { scrutinee: Box::new(scrutinee), arms, span: self.span_from(start) })
+    }
+
+    /// The `,` after an arm, which only the last one and one that ends in a
+    /// block may leave out.
+    fn arm_separator(&mut self, block_like: bool, message: string) {
+        if !self.matches(lex::TokenKind::Comma) && !self.check(lex::TokenKind::RightBrace) && !block_like {
+            self.missing_separator("PACO-E0112", ",", message);
+        }
+    }
+
+    fn match_arm(&mut self) -> Result<ast::MatchArm, ParseError> {
+        let start = self.peek().span.start();
+        let pattern = self.pattern()?;
+        // `#(arms)` with no `=>`: a list of arms spliced in (`SPLICED_LIST`).
+        if !self.check(lex::TokenKind::If) && !self.check(lex::TokenKind::FatArrow) && is_splice(&pattern) {
+            let span = pattern.span();
+            let body = ast::Expr::Ident(ast::SPLICED_LIST, span);
+            return Ok(ast::MatchArm { pattern, guard: None, body, span });
+        }
+        let guard = if self.matches(lex::TokenKind::If) { Some(self.expr()?) } else { None };
+        self.consume(lex::TokenKind::FatArrow, "expected `=>` after match arm pattern")?;
+        let body = self.expr()?;
+        let span = self.span_between(start, body.span().end());
+        Ok(ast::MatchArm { pattern, guard, body, span })
+    }
+
+    fn select_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span.start();
+        self.consume(lex::TokenKind::LeftBrace, "expected `{` after `select`")?;
+        let mut arms: Vec<ast::SelectArm> = Vec::new();
+        let mut default: Option<ast::Block> = None;
+        while !self.at_body_end() {
+            let is_default = self.check(lex::TokenKind::Identifier)
+                && self.peek().lexeme == "default"
+                && self.next_is(lex::TokenKind::FatArrow);
+            if is_default {
+                self.advance();
+                self.advance();
+                let body = self.bracketed_expr()?;
+                self.arm_separator(body.is_block_like(), "expected `,` after a select arm");
+                default = Some(expr_to_block(body));
+                continue;
+            }
+            let arm = self.bracketed(|p: &mut Parser| p.select_arm())?;
+            let block_like = match &arm.body.tail {
+                Some(tail) => tail.is_block_like(),
+                None => false,
+            };
+            self.arm_separator(block_like, "expected `,` after a select arm");
+            arms.push(arm);
+        }
+        self.consume(lex::TokenKind::RightBrace, "expected `}` after select arms")?;
+        Ok(ast::Expr::Select { arms, default, span: self.span_from(start) })
+    }
+
+    fn select_arm(&mut self) -> Result<ast::SelectArm, ParseError> {
+        let start = self.peek().span.start();
+        let mut binding: Option<ast::Pat> = None;
+        let names = self.check(lex::TokenKind::Identifier) || self.check(lex::TokenKind::Underscore);
+        if names && self.next_is(lex::TokenKind::Equal) {
+            binding = Some(self.pattern_atom()?);
+            self.advance();
+        }
+        let operation = self.expr()?;
+        self.consume(lex::TokenKind::FatArrow, "expected `=>` in select arm")?;
+        let body = self.expr()?;
+        let span = self.span_between(start, body.span().end());
+        Ok(ast::SelectArm { binding, operation, body: expr_to_block(body), span })
+    }
+
+    fn closure(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.peek().span.start();
+        let is_move = self.matches(lex::TokenKind::Move);
+        let mut params: Vec<ast::ClosureParam> = Vec::new();
+        if !self.matches(lex::TokenKind::OrOr) {
+            self.consume(lex::TokenKind::Pipe, "expected `|` to open closure parameters")?;
+            while !self.check(lex::TokenKind::Pipe) {
+                let pattern = self.pattern_atom()?;
+                let ty = if self.matches(lex::TokenKind::Colon) { Some(self.ty()?) } else { None };
+                let span = self.span_from(pattern.span().start());
+                params.push(ast::ClosureParam { pattern, ty, span });
+                if !self.matches(lex::TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.consume(lex::TokenKind::Pipe, "expected `|` after closure parameters")?;
+        }
+        let body = if self.check(lex::TokenKind::LeftBrace) {
+            block_expr(self.block()?)
+        } else {
+            self.nested(|p: &mut Parser| p.expr())?
+        };
+        let span = self.span_between(start, body.span().end());
+        Ok(ast::Expr::Closure { is_move, params, body: Box::new(body), span })
+    }
+
+    fn pattern(&mut self) -> Result<ast::Pat, ParseError> {
+        let first = self.binding_pattern()?;
+        if !self.check(lex::TokenKind::Pipe) {
+            return Ok(first);
+        }
+        let start = first.span().start();
+        let mut end = first.span().end();
+        let mut patterns = one(first);
+        while self.matches(lex::TokenKind::Pipe) {
+            let pattern = self.binding_pattern()?;
+            end = pattern.span().end();
+            patterns.push(pattern);
+        }
+        Ok(ast::Pat::Or(patterns, self.span_between(start, end)))
+    }
+
+    fn binding_pattern(&mut self) -> Result<ast::Pat, ParseError> {
+        if !self.check(lex::TokenKind::Identifier) || !self.next_is(lex::TokenKind::At) {
+            return self.range_pattern();
+        }
+        self.advance();
+        let start = self.previous().span.start();
+        let name = self.previous().lexeme.clone();
+        self.advance();
+        let pattern = self.nested(|p: &mut Parser| p.binding_pattern())?;
+        let span = self.span_between(start, pattern.span().end());
+        Ok(ast::Pat::Binding { name, pattern: Box::new(pattern), span })
+    }
+
+    fn range_pattern(&mut self) -> Result<ast::Pat, ParseError> {
+        let start = self.pattern_atom()?;
+        if !self.matches(lex::TokenKind::DotDot) && !self.matches(lex::TokenKind::DotDotEqual) {
+            return Ok(start);
+        }
+        let inclusive = self.previous().kind == lex::TokenKind::DotDotEqual;
+        let end = self.pattern_atom()?;
+        let span = self.span_between(start.span().start(), end.span().end());
+        Ok(ast::Pat::Range { start: Box::new(start), end: Box::new(end), inclusive, span })
+    }
+
+    fn pattern_atom(&mut self) -> Result<ast::Pat, ParseError> {
+        let start = self.peek().span;
+        let kind = self.peek().kind;
+        if is_literal(kind) && kind != lex::TokenKind::Float {
+            self.advance();
+            return Ok(ast::Pat::Literal(self.previous_literal(), start));
+        }
+        if kind == lex::TokenKind::Identifier {
+            return self.path_pattern();
+        }
+        if self.matches(lex::TokenKind::Hash) {
+            let splice = self.splice_expr()?;
+            let span = splice.span();
+            return Ok(ast::Pat::Splice(Box::new(splice), span));
+        }
+        if self.matches(lex::TokenKind::Ampersand) {
+            let mutable = self.matches(lex::TokenKind::Mut);
+            let pattern = self.nested(|p: &mut Parser| p.pattern_atom())?;
+            let span = self.span_between(start.start(), pattern.span().end());
+            return Ok(ast::Pat::Reference { mutable, pattern: Box::new(pattern), span });
+        }
+        if self.matches(lex::TokenKind::Underscore) {
+            return Ok(ast::Pat::Wildcard(start));
+        }
+        if self.matches(lex::TokenKind::Minus) {
+            self.consume(lex::TokenKind::Integer, "expected an integer after `-` in a pattern")?;
+            let span = self.span_from(start.start());
+            let literal = ast::Literal::Int { negative: true, magnitude: self.previous_int_value() };
+            return Ok(ast::Pat::Literal(literal, span));
+        }
+        if self.matches(lex::TokenKind::LeftParen) {
+            let fields = self.pattern_list()?;
+            self.consume(lex::TokenKind::RightParen, "expected `)` after tuple pattern")?;
+            return Ok(ast::Pat::Tuple(fields, self.span_from(start.start())));
+        }
+        self.error_here("PACO-E0113", "expected pattern");
+        Err(ParseError {})
+    }
+
+    /// A name, or a variant or a struct with its fields.
+    fn path_pattern(&mut self) -> Result<ast::Pat, ParseError> {
+        let start = self.peek().span.start();
+        let mut path = self.path()?;
+        if self.matches(lex::TokenKind::LeftParen) {
+            let fields = self.pattern_list()?;
+            self.consume(lex::TokenKind::RightParen, "expected `)` after pattern fields")?;
+            return Ok(ast::Pat::Enum { path, fields, span: self.span_from(start) });
+        }
+        if self.matches(lex::TokenKind::LeftBrace) {
+            return self.struct_pattern(path, start);
+        }
+        let span = self.span_from(start);
+        if path.len() == 1 {
+            return Ok(ast::Pat::Ident(path.remove(0), span));
+        }
+        Ok(ast::Pat::Enum { path, fields: Vec::new(), span })
+    }
+
+    /// Patterns separated by commas, up to the `)`, which is left to consume.
+    fn pattern_list(&mut self) -> Result<Vec<ast::Pat>, ParseError> {
+        let mut patterns: Vec<ast::Pat> = Vec::new();
+        if self.check(lex::TokenKind::RightParen) {
+            return Ok(patterns);
+        }
+        loop {
+            patterns.push(self.nested(|p: &mut Parser| p.pattern())?);
+            if !self.matches(lex::TokenKind::Comma) || self.check(lex::TokenKind::RightParen) {
+                break;
+            }
+        }
+        Ok(patterns)
+    }
+
+    fn struct_pattern(&mut self, path: Vec<string>, start: i64) -> Result<ast::Pat, ParseError> {
+        let mut fields: Vec<(string, ast::Pat)> = Vec::new();
+        let mut rest = false;
+        while !self.check(lex::TokenKind::RightBrace) {
+            if self.matches(lex::TokenKind::DotDot) {
+                rest = true;
+                break;
+            }
+            let name = self.consume_identifier("expected field name in struct pattern")?;
+            let pattern = if self.matches(lex::TokenKind::Colon) {
+                self.nested(|p: &mut Parser| p.pattern())?
+            } else {
+                ast::Pat::Ident(name.clone(), self.previous().span)
+            };
+            fields.push((name, pattern));
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::RightBrace, "expected `}` after struct pattern fields")?;
+        Ok(ast::Pat::Struct { path, fields, rest, span: self.span_from(start) })
+    }
+
+    /// Generic arguments after their `<`, with the `>`.
+    fn generic_args_after_less(&mut self) -> Result<Vec<ast::Ty>, ParseError> {
+        let mut args: Vec<ast::Ty> = Vec::new();
+        while !self.check(lex::TokenKind::Greater) {
+            args.push(self.generic_arg()?);
+            if !self.matches(lex::TokenKind::Comma) {
+                break;
+            }
+        }
+        self.consume(lex::TokenKind::Greater, "expected `>` after generic type arguments")?;
+        Ok(args)
+    }
+
+    /// Whether the `<` here opens generic arguments rather than comparing: it
+    /// has a matching `>`, with a token `follows` accepts after it and nothing
+    /// between the two that a list of types and const expressions can't hold.
+    fn starts_type_args(&self, follows: fn(lex::TokenKind) -> bool) -> bool {
+        if !self.check(lex::TokenKind::Less) {
+            return false;
+        }
+        let mut depth = 0;
+        let mut brackets = 0;
+        for index in self.current..self.tokens.len() {
+            match self.tokens[index].kind {
+                lex::TokenKind::Less => depth += 1,
+                lex::TokenKind::Greater => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return follows(self.kind_at(index + 1));
+                    }
+                }
+                lex::TokenKind::LeftParen | lex::TokenKind::LeftBracket => brackets += 1,
+                lex::TokenKind::RightParen | lex::TokenKind::RightBracket => {
+                    if brackets == 0 {
+                        return false;
+                    }
+                    brackets -= 1;
+                }
+                lex::TokenKind::Semicolon if brackets == 0 => return false,
+                lex::TokenKind::LeftBrace | lex::TokenKind::RightBrace => return false,
+                lex::TokenKind::Equal | lex::TokenKind::AndAnd | lex::TokenKind::OrOr => return false,
+                lex::TokenKind::EqualEqual | lex::TokenKind::BangEqual | lex::TokenKind::LessEqual => return false,
+                lex::TokenKind::GreaterEqual | lex::TokenKind::FatArrow | lex::TokenKind::Eof => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn struct_literal(&mut self, ty: ast::Ty) -> Result<ast::Expr, ParseError> {
+        let start = ty.span().start();
+        let mut fields: Vec<(string, ast::Expr)> = Vec::new();
+        if !self.check(lex::TokenKind::RightBrace) {
+            loop {
+                fields.push(self.struct_field()?);
+                if !self.matches(lex::TokenKind::Comma) || self.check(lex::TokenKind::RightBrace) {
+                    break;
+                }
+            }
+        }
+        self.consume(lex::TokenKind::RightBrace, "expected `}` after struct literal")?;
+        Ok(ast::Expr::StructLiteral { ty, fields, span: self.span_from(start) })
+    }
+
+    /// `name: value` or the shorthand `name` (the value is the variable of that
+    /// name), or in a `quote` template `#(name): value` (under `SPLICED_NAME`)
+    /// and a list splice `#(fields)` (under `SPLICED_LIST`).
+    fn struct_field(&mut self) -> Result<(string, ast::Expr), ParseError> {
+        self.nested(|p: &mut Parser| p.field_and_value())
+    }
+
+    fn field_and_value(&mut self) -> Result<(string, ast::Expr), ParseError> {
+        if self.matches(lex::TokenKind::Hash) {
+            let splice = self.splice_expr()?;
+            if !self.matches(lex::TokenKind::Colon) {
+                return Ok((ast::SPLICED_LIST, splice));
+            }
+            let value = self.expr()?;
+            let span = self.span_between(splice.span().start(), value.span().end());
+            return Ok((ast::SPLICED_NAME, ast::Expr::Tuple(two(splice, value), span)));
+        }
+        let name = self.consume_identifier("expected struct field name")?;
+        if self.check(lex::TokenKind::Comma) || self.check(lex::TokenKind::RightBrace) {
+            let value = ast::Expr::Ident(name.clone(), self.previous().span);
+            return Ok((name, value));
+        }
+        self.consume(lex::TokenKind::Colon, "expected `:` after struct field name")?;
+        Ok((name, self.expr()?))
+    }
+
+    fn if_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span;
+        if self.matches(lex::TokenKind::Let) {
+            return self.if_let_expr(start);
+        }
+        let condition = self.expr_without_struct_literals()?;
+        let then_branch = self.block()?;
+        let else_branch = self.else_branch()?;
+        let end = match &else_branch {
+            Some(branch) => branch.span().end(),
+            None => then_branch.span.end(),
+        };
+        let span = self.span_between(start.start(), end);
+        Ok(ast::Expr::If { condition: Box::new(condition), then_branch, else_branch, span })
+    }
+
+    fn if_let_expr(&mut self, start: span::Span) -> Result<ast::Expr, ParseError> {
+        let pattern = self.pattern()?;
+        self.consume(lex::TokenKind::Equal, "expected `=` after if let pattern")?;
+        let scrutinee = self.expr_without_struct_literals()?;
+        let then_branch = self.block()?;
+        let else_body = match self.else_branch()? {
+            Some(branch) => *branch,
+            None => block_expr(ast::Block { stmts: Vec::new(), tail: None, span: start }),
+        };
+        let then_end = then_branch.span.end();
+        let else_span = else_body.span();
+        let then_span = self.span_between(pattern.span().start(), then_end);
+        let then_arm = ast::MatchArm { pattern, guard: None, body: block_expr(then_branch), span: then_span };
+        let else_arm =
+            ast::MatchArm { pattern: ast::Pat::Wildcard(else_span), guard: None, body: else_body, span: else_span };
+        let span = self.span_between(start.start(), max(else_span.end(), then_end));
+        Ok(ast::Expr::Match { scrutinee: Box::new(scrutinee), arms: two(then_arm, else_arm), span })
+    }
+
+    fn while_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span;
+        if self.matches(lex::TokenKind::Let) {
+            return self.while_let_expr(start);
+        }
+        let condition = self.expr_without_struct_literals()?;
+        let body = self.block()?;
+        Ok(ast::Expr::While { condition: Box::new(condition), body, span: self.span_from(start.start()) })
+    }
+
+    fn while_let_expr(&mut self, start: span::Span) -> Result<ast::Expr, ParseError> {
+        let pattern = self.pattern()?;
+        self.consume(lex::TokenKind::Equal, "expected `=` after while let pattern")?;
+        let scrutinee = self.expr_without_struct_literals()?;
+        let body = self.block()?;
+        let body_end = body.span.end();
+        let fallback = self.span_between(body_end, body_end);
+        let body_span = self.span_between(pattern.span().start(), body_end);
+        let body_arm = ast::MatchArm { pattern, guard: None, body: block_expr(body), span: body_span };
+        let fallback_arm = ast::MatchArm {
+            pattern: ast::Pat::Wildcard(fallback),
+            guard: None,
+            body: ast::Expr::Break(None, fallback),
+            span: fallback
+        };
+        let span = self.span_between(start.start(), body_end);
+        let match_expr =
+            ast::Expr::Match { scrutinee: Box::new(scrutinee), arms: two(body_arm, fallback_arm), span };
+        Ok(loop_over(match_expr, span))
+    }
+
+    fn for_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        let start = self.previous().span;
+        let pattern = self.pattern()?;
+        self.consume(lex::TokenKind::In, "expected `in` after loop binding")?;
+        let iterable = self.expr_without_struct_literals()?;
+        self.for_depth += 1;
+        let body = self.block();
+        self.for_depth -= 1;
+        let body = body?;
+        // `a..b` in the loop head counts without calling `Range::next`;
+        // `a..=b`, which must stop at its type's largest value, goes through
+        // `RangeInclusive::next` like any other iterator.
+        if is_range(&iterable) {
+            Ok(for_range_expr(start, self.for_depth, pattern, iterable, body))
+        } else {
+            Ok(for_iter_expr(start, self.for_depth, pattern, iterable, body))
+        }
+    }
+
+    fn else_branch(&mut self) -> Result<Option<Box<ast::Expr>>, ParseError> {
+        if !self.matches(lex::TokenKind::Else) {
+            return Ok(None);
+        }
+        let branch = if self.matches(lex::TokenKind::If) {
+            self.link()?;
+            self.if_expr()?
+        } else {
+            block_expr(self.block()?)
+        };
+        Ok(Some(Box::new(branch)))
+    }
+
+    fn expr_without_struct_literals(&mut self) -> Result<ast::Expr, ParseError> {
+        self.with_struct_literals(false, |p: &mut Parser| p.expr())
+    }
+
+    /// Parses what is between a pair of brackets, where a struct literal's `{`
+    /// can't be taken for the body of the statement the brackets are in.
+    fn bracketed<T>(&mut self, parse: fn(&mut Parser) -> Result<T, ParseError>) -> Result<T, ParseError> {
+        self.with_struct_literals(true, parse)
+    }
+
+    fn bracketed_expr(&mut self) -> Result<ast::Expr, ParseError> {
+        self.bracketed(|p: &mut Parser| p.expr())
+    }
+
+    fn with_struct_literals<T>(
+        &mut self,
+        allowed: bool,
+        parse: fn(&mut Parser) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        let struct_literals = self.allow_struct_literals.clone();
+        let outer = struct_literals.get().get();
+        struct_literals.set(allowed);
+        let result = self.nested(parse);
+        struct_literals.set(outer);
+        result
+    }
+
+    /// Parses something one level deeper than what it is in.
+    fn nested<T>(&mut self, parse: fn(&mut Parser) -> Result<T, ParseError>) -> Result<T, ParseError> {
+        if self.nesting.get().get() == MAX_NESTING {
+            self.too_deep();
+            return Err(ParseError {});
+        }
+        let nesting = self.nesting.clone();
+        let chain = self.chain.clone();
+        let outer = chain.get().get();
+        chain.set(0);
+        nesting.set(nesting.get().get() + 1);
+        let result = parse(&mut self);
+        nesting.set(nesting.get().get() - 1);
+        chain.set(max(outer, chain.get().get() + 1));
+        result
+    }
+
+    /// Counts one more link of a chain.
+    fn link(&mut self) -> Result<(), ParseError> {
+        self.chain.set(self.chain.get().get() + 1);
+        if self.chain.get().get() > MAX_CHAIN {
+            self.too_deep();
+            return Err(ParseError {});
+        }
+        Ok(())
+    }
+
+    fn too_deep(&mut self) {
+        self.error_here("PACO-E0117", "nesting is too deep");
+    }
+
+    /// Takes a token of kind `kind` and returns its span.
+    fn consume(&mut self, kind: lex::TokenKind, message: string) -> Result<span::Span, ParseError> {
+        if self.matches(kind) {
+            return Ok(self.previous().span);
+        }
+        self.error_here("PACO-E0112", message);
+        Err(ParseError {})
+    }
+
+    fn consume_identifier(&mut self, message: string) -> Result<string, ParseError> {
+        self.consume(lex::TokenKind::Identifier, message)?;
+        Ok(self.previous().lexeme.clone())
+    }
+
+    /// A function, method or field name (`grammar.ebnf`'s `Name`): an
+    /// identifier, or `iter` or `spawn`, which mean a generator and a task only
+    /// where an expression or `fn` starts, so after `fn` or `.` they can name a
+    /// method such as `Bencher`'s `b.iter(..)` and `Scope`'s `s.spawn(..)`.
+    fn consume_name(&mut self, message: string) -> Result<string, ParseError> {
+        if self.matches(lex::TokenKind::Iter) || self.matches(lex::TokenKind::Spawn) {
+            return Ok(self.previous().lexeme.clone());
+        }
+        self.consume_identifier(message)
+    }
+
+    fn consume_generic_parameter(&mut self) -> Result<ast::GenericParam, ParseError> {
+        let start = self.peek().span;
+        if self.matches(lex::TokenKind::Const) {
+            let name = self.consume_identifier("expected const parameter name after `const`")?;
+            self.consume(lex::TokenKind::Colon, "expected `:` and a type after a const parameter name")?;
+            let ty = self.ty()?;
+            let pack = self.matches(lex::TokenKind::DotDotDot);
+            let kind = if pack { ast::GenericParamKind::ConstPack(ty) } else { ast::GenericParamKind::Const(ty) };
+            return Ok(ast::GenericParam { name, kind, bounds: Vec::new(), span: self.span_from(start.start()) });
+        }
+        let is_dim = self.check(lex::TokenKind::Identifier)
+            && self.peek().lexeme == "dim"
+            && self.next_is(lex::TokenKind::Identifier);
+        if is_dim {
+            self.advance();
+            let name = self.consume_identifier("expected dimension parameter name after `dim`")?;
+            let kind = ast::GenericParamKind::Dim;
+            return Ok(ast::GenericParam { name, kind, bounds: Vec::new(), span: self.span_from(start.start()) });
+        }
+        if self.matches(lex::TokenKind::Lifetime) {
+            let name = self.previous_lifetime();
+            return Ok(ast::GenericParam { name, kind: ast::GenericParamKind::Lifetime, bounds: Vec::new(), span: start });
+        }
+        if self.matches(lex::TokenKind::Identifier) {
+            let name = self.previous().lexeme.clone();
+            let mut bounds: Vec<ast::Ty> = Vec::new();
+            if self.matches(lex::TokenKind::Colon) {
+                bounds = self.bound_list()?;
+            }
+            let kind = ast::GenericParamKind::Type;
+            return Ok(ast::GenericParam { name, kind, bounds, span: self.span_from(start.start()) });
+        }
+        self.error_here("PACO-E0112", "expected generic parameter name");
+        Err(ParseError {})
+    }
+
+    /// The name of the lifetime just consumed, without its `'`.
+    fn previous_lifetime(&self) -> string {
+        let token = self.previous();
+        token.lexeme.get(1..token.lexeme.len()).unwrap_or(&"").clone()
+    }
+
+    fn matches(&mut self, kind: lex::TokenKind) -> bool {
+        if !self.check(kind) {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    fn check(&self, kind: lex::TokenKind) -> bool {
+        self.peek().kind == kind
+    }
+
+    fn advance(&mut self) {
+        if !self.check(lex::TokenKind::Eof) {
+            self.current += 1;
+        }
+    }
+
+    fn peek(&self) -> &lex::Token {
+        &self.tokens[self.current]
+    }
+
+    fn peek_next(&self) -> Option<&lex::Token> {
+        self.tokens.get(self.current + 1)
+    }
+
+    fn next_is(&self, kind: lex::TokenKind) -> bool {
+        self.kind_at(self.current + 1) == kind
+    }
+
+    /// The kind of the token at `index`; `Eof` past the last one.
+    fn kind_at(&self, index: i64) -> lex::TokenKind {
+        match self.tokens.get(index) {
+            Some(token) => token.kind,
+            None => lex::TokenKind::Eof,
+        }
+    }
+
+    fn previous(&self) -> &lex::Token {
+        &self.tokens[max(self.current - 1, 0)]
+    }
+
+    fn span_between(&self, start: i64, end: i64) -> span::Span {
+        span::Span::new(self.peek().span.file_id(), start, end)
+    }
+
+    /// From `start` to the end of the token just consumed.
+    fn span_from(&self, start: i64) -> span::Span {
+        self.span_between(start, self.previous().span.end())
+    }
+
+    /// Whether the `}` of the body being read, or the end of the file, is next.
+    fn at_body_end(&self) -> bool {
+        self.check(lex::TokenKind::RightBrace) || self.check(lex::TokenKind::Eof)
+    }
+
+    fn starts_block_like(&self) -> bool {
+        match self.peek().kind {
+            lex::TokenKind::If | lex::TokenKind::Match | lex::TokenKind::While | lex::TokenKind::For => true,
+            lex::TokenKind::Loop | lex::TokenKind::Unsafe | lex::TokenKind::Comptime => true,
+            lex::TokenKind::Select | lex::TokenKind::LeftBrace => true,
+            _ => false,
+        }
+    }
+
+    fn expect_semicolon(&mut self) {
+        if !self.matches(lex::TokenKind::Semicolon) {
+            self.missing_separator("PACO-E0115", ";", "expected `;` after this statement");
+        }
+    }
+
+    fn missing_separator(&mut self, code: string, separator: string, message: string) {
+        let end = self.previous().span.end();
+        let at = self.span_between(end, end);
+        let next = if separator == ";" { "the next statement starts here" } else { "the next member starts here" };
+        let help = "insert `" + separator + "` here";
+        let suggestion = diag::Suggestion { span: at, replacement: separator, message: help };
+        let diagnostic = diag::Diagnostic::error(code, at, message)
+            .with_secondary(self.peek().span, next)
+            .with_suggestion(suggestion);
+        self.reporter.push(diagnostic);
+    }
+
+    /// The value of the integer token just consumed. One past `u64`'s maximum
+    /// is reported here, where its digits are still at hand.
+    fn previous_int_value(&mut self) -> u64 {
+        let span = self.previous().span;
+        let lexeme = self.previous().lexeme.clone();
+        match parse_int_literal(&lexeme) {
+            Some(value) => value,
+            None => {
+                let message = "integer literal `" + lexeme + "` does not fit in any integer type";
+                self.reporter.push(diag::Diagnostic::error("PACO-E0329", span, message));
+                0
+            }
+        }
+    }
+
+    fn error_here(&mut self, code: string, message: string) {
+        let span = self.peek().span;
+        self.reporter.push(diag::Diagnostic::error(code, span, message));
+    }
+
+    fn synchronize_item(&mut self) {
+        loop {
+            match self.peek().kind {
+                lex::TokenKind::Fn | lex::TokenKind::Struct | lex::TokenKind::Enum | lex::TokenKind::Eof => break,
+                lex::TokenKind::Methods | lex::TokenKind::Use | lex::TokenKind::Trait => break,
+                _ => self.advance(),
+            }
+        }
+    }
+
+    fn synchronize_trait_member(&mut self) {
+        while !self.at_body_end() {
+            match self.peek().kind {
+                lex::TokenKind::Fn | lex::TokenKind::Type | lex::TokenKind::Const => break,
+                _ => self.advance(),
+            }
+        }
+    }
+}
+
+fn no_modifiers() -> Modifiers {
+    Modifiers { is_comptime: false, is_unsafe: false, is_iter: false, extern_abi: None }
+}
+
+fn no_members() -> Members {
+    Members { fns: Vec::new(), consts: Vec::new(), assoc_types: Vec::new() }
+}
+
+fn one<T>(item: T) -> Vec<T> {
+    let mut items: Vec<T> = Vec::new();
+    items.push(item);
+    items
+}
+
+fn two<T>(first: T, second: T) -> Vec<T> {
+    let mut items = one(first);
+    items.push(second);
+    items
+}
+
+fn max(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+fn min(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+fn is_pack(param: &ast::GenericParam) -> bool {
+    match &param.kind {
+        ast::GenericParamKind::ConstPack(_) => true,
+        _ => false,
+    }
+}
+
+/// The span of the parameter pack in `params`.
+fn first_pack(params: &Vec<ast::GenericParam>) -> Option<span::Span> {
+    for param in params {
+        if is_pack(param) {
+            return Some(param.span);
+        }
+    }
+    None
+}
+
+/// The index of the parameter called `name`, or -1.
+fn position_of(params: &Vec<ast::GenericParam>, name: &string) -> i64 {
+    for index in 0..params.len() {
+        if params[index].name == *name {
+            return index;
+        }
+    }
+    -1
+}
+
+fn type_path(path: Vec<string>, args: Option<Vec<ast::Ty>>, span: span::Span) -> ast::Ty {
+    match args {
+        Some(args) => ast::Ty::Generic { path, args, span },
+        None => ast::Ty::Path(path, span),
+    }
+}
+
+fn is_splice(pattern: &ast::Pat) -> bool {
+    match pattern {
+        ast::Pat::Splice(_, _) => true,
+        _ => false,
+    }
+}
+
+/// `a..b` as `range` builds it.
+fn is_range(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::AssociatedCall { ty: ast::Ty::Path(path, _), function, .. } => {
+            *function == "new" && path.len() == 1 && path[0] == ast::RANGE_TYPE
+        }
+        _ => false,
+    }
+}
+
+/// The arguments of `offset_of<T>(field)`: the name of a field, not of a
+/// variable, becomes a string, which no later pass resolves.
+fn named_field(args: Vec<ast::Expr>) -> Vec<ast::Expr> {
+    if args.len() == 1 {
+        if let ast::Expr::Ident(field, span) = &args[0] {
+            return one(ast::Expr::Literal(ast::Literal::String(field.clone()), *span));
+        }
+    }
+    args
+}
+
+/// Whether a `return` or `break` with `kind` after it has no value.
+fn ends_exit(kind: lex::TokenKind) -> bool {
+    match kind {
+        lex::TokenKind::RightBrace | lex::TokenKind::Semicolon | lex::TokenKind::Comma => true,
+        lex::TokenKind::RightParen | lex::TokenKind::RightBracket => true,
+        _ => false,
+    }
+}
+
+fn follows_type(kind: lex::TokenKind) -> bool {
+    match kind {
+        lex::TokenKind::LeftBrace | lex::TokenKind::ColonColon | lex::TokenKind::LeftParen => true,
+        _ => false,
+    }
+}
+
+fn follows_method(kind: lex::TokenKind) -> bool {
+    kind == lex::TokenKind::LeftParen
+}
+
+fn is_literal(kind: lex::TokenKind) -> bool {
+    match kind {
+        lex::TokenKind::Integer | lex::TokenKind::Float | lex::TokenKind::String => true,
+        lex::TokenKind::Char | lex::TokenKind::True | lex::TokenKind::False => true,
+        _ => false,
+    }
+}
+
+/// Whether `primary` has a case for `kind` after the ones it tries first.
+fn starts_primary(kind: lex::TokenKind) -> bool {
+    match kind {
+        lex::TokenKind::Match | lex::TokenKind::Select | lex::TokenKind::Yield => true,
+        lex::TokenKind::Identifier | lex::TokenKind::If | lex::TokenKind::While => true,
+        lex::TokenKind::For | lex::TokenKind::Loop | lex::TokenKind::Unsafe => true,
+        lex::TokenKind::Comptime | lex::TokenKind::Quote | lex::TokenKind::Hash => true,
+        lex::TokenKind::Return | lex::TokenKind::Break | lex::TokenKind::Continue => true,
+        lex::TokenKind::LeftParen | lex::TokenKind::LeftBracket => true,
+        _ => false,
+    }
+}
+
+fn is_arithmetic(kind: lex::TokenKind) -> bool {
+    additive_operator(kind).is_some() || multiplicative_operator(kind).is_some()
+}
+
+fn or_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    if kind == lex::TokenKind::OrOr { Some(ast::BinaryOp::Or) } else { None }
+}
+
+fn and_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    if kind == lex::TokenKind::AndAnd { Some(ast::BinaryOp::And) } else { None }
+}
+
+fn comparison_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    match kind {
+        lex::TokenKind::EqualEqual => Some(ast::BinaryOp::Eq),
+        lex::TokenKind::BangEqual => Some(ast::BinaryOp::Ne),
+        lex::TokenKind::Less => Some(ast::BinaryOp::Lt),
+        lex::TokenKind::LessEqual => Some(ast::BinaryOp::Le),
+        lex::TokenKind::Greater => Some(ast::BinaryOp::Gt),
+        lex::TokenKind::GreaterEqual => Some(ast::BinaryOp::Ge),
+        _ => None,
+    }
+}
+
+fn bit_or_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    if kind == lex::TokenKind::Pipe { Some(ast::BinaryOp::BitOr) } else { None }
+}
+
+fn bit_xor_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    if kind == lex::TokenKind::Caret { Some(ast::BinaryOp::BitXor) } else { None }
+}
+
+fn bit_and_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    if kind == lex::TokenKind::Ampersand { Some(ast::BinaryOp::BitAnd) } else { None }
+}
+
+fn additive_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    match kind {
+        lex::TokenKind::Plus => Some(ast::BinaryOp::Add),
+        lex::TokenKind::Minus => Some(ast::BinaryOp::Sub),
+        _ => None,
+    }
+}
+
+fn multiplicative_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    match kind {
+        lex::TokenKind::Star => Some(ast::BinaryOp::Mul),
+        lex::TokenKind::Slash => Some(ast::BinaryOp::Div),
+        lex::TokenKind::Percent => Some(ast::BinaryOp::Rem),
+        _ => None,
+    }
+}
+
+fn compound_operator(kind: lex::TokenKind) -> Option<ast::BinaryOp> {
+    match kind {
+        lex::TokenKind::PlusEqual => Some(ast::BinaryOp::Add),
+        lex::TokenKind::MinusEqual => Some(ast::BinaryOp::Sub),
+        lex::TokenKind::StarEqual => Some(ast::BinaryOp::Mul),
+        lex::TokenKind::SlashEqual => Some(ast::BinaryOp::Div),
+        lex::TokenKind::PercentEqual => Some(ast::BinaryOp::Rem),
+        lex::TokenKind::AmpersandEqual => Some(ast::BinaryOp::BitAnd),
+        lex::TokenKind::PipeEqual => Some(ast::BinaryOp::BitOr),
+        lex::TokenKind::CaretEqual => Some(ast::BinaryOp::BitXor),
+        lex::TokenKind::LessLessEqual => Some(ast::BinaryOp::Shl),
+        lex::TokenKind::GreaterGreaterEqual => Some(ast::BinaryOp::Shr),
+        _ => None,
+    }
+}
+
+fn unary_operator(kind: lex::TokenKind) -> Option<ast::UnaryOp> {
+    match kind {
+        lex::TokenKind::Bang => Some(ast::UnaryOp::Not),
+        lex::TokenKind::Tilde => Some(ast::UnaryOp::BitNot),
+        lex::TokenKind::Minus => Some(ast::UnaryOp::Neg),
+        lex::TokenKind::Star => Some(ast::UnaryOp::Deref),
+        _ => None,
+    }
+}
+
+/// A lexed integer literal's value: strips `_` separators, then a
+/// `0x`/`0o`/`0b` prefix selects that base; otherwise the digits are
+/// decimal. `None` past `u64`'s maximum, the largest value of any integer
+/// type. A malformed literal, which the lexer reported, is 0.
+fn parse_int_literal(lexeme: &string) -> Option<u64> {
+    let digits = text::without(lexeme, '_').to_bytes();
+    let mut radix = 10;
+    let mut first = 0;
+    if digits.len() > 1 && digits[0] as char == '0' {
+        radix = match digits[1] as char {
+            'x' | 'X' => 16,
+            'o' | 'O' => 8,
+            'b' | 'B' => 2,
+            _ => 10,
+        };
+        first = if radix == 10 { 0 } else { 2 };
+    }
+    let mut value: u64 = 0;
+    for index in first..digits.len() {
+        let digit = match lex::digit_value(digits[index] as char, radix) {
+            Some(digit) => digit as u64,
+            None => return Some(0),
+        };
+        value = match value.checked_mul(radix as u64) {
+            Some(shifted) => match shifted.checked_add(digit) {
+                Some(next) => next,
+                None => return None,
+            },
+            None => return None,
+        };
+    }
+    Some(value)
+}
+
+fn block_expr(block: ast::Block) -> ast::Expr {
+    ast::Expr::Block(Box::new(block))
+}
+
+fn expr_to_block(expr: ast::Expr) -> ast::Block {
+    let span = expr.span();
+    ast::Block { stmts: Vec::new(), tail: Some(Box::new(expr)), span }
+}
+
+fn binary(op: ast::BinaryOp, left: ast::Expr, right: ast::Expr, span: span::Span) -> ast::Expr {
+    ast::Expr::Binary { op, left: Box::new(left), right: Box::new(right), span }
+}
+
+fn join_expr_span(left: &ast::Expr, right: &ast::Expr, fallback: span::Span) -> span::Span {
+    let start = min(left.span().start(), fallback.start());
+    span::Span::new(fallback.file_id(), start, max(right.span().end(), fallback.end()))
+}
+
+fn loop_over(body: ast::Expr, span: span::Span) -> ast::Expr {
+    ast::Expr::Loop { body: ast::Block { stmts: one(ast::Stmt::Expr(body)), tail: None, span }, span }
+}
+
+fn let_binding(mutable: bool, pattern: ast::Pat, value: ast::Expr, span: span::Span) -> ast::Stmt {
+    ast::Stmt::Let(ast::LetStmt { mutable, pattern, ty: None, value: Some(value), span })
+}
+
+fn method_call(receiver: ast::Expr, method: string, span: span::Span) -> ast::Expr {
+    ast::Expr::MethodCall {
+        name_span: receiver.span(),
+        receiver: Box::new(receiver),
+        method,
+        type_args: Vec::new(),
+        args: Vec::new(),
+        names: Vec::new(),
+        span
+    }
+}
+
+/// `for pat in a..b`: a counting loop over the fields of a `Range::new(a, b)`
+/// cursor, so `b` is evaluated once and a literal `a` takes `b`'s type.
+fn for_range_expr(
+    start: span::Span,
+    depth: i64,
+    pattern: ast::Pat,
+    range: ast::Expr,
+    body: ast::Block,
+) -> ast::Expr {
+    let name_span = pattern.span();
+    let cursor_name = "$paco_for_cursor_" + depth.to_string();
+    let end = body.span.end();
+    let full_span = span::Span::new(start.file_id(), start.start(), end);
+    let condition = binary(
+        ast::BinaryOp::Lt,
+        cursor_field(&cursor_name, "start", name_span),
+        cursor_field(&cursor_name, "end", name_span),
+        span::Span::new(start.file_id(), name_span.start(), end),
+    );
+    let increment = for_increment_expr(cursor_field(&cursor_name, "start", name_span), name_span, full_span);
+    let mut then_branch = body;
+    rewrite_continue_in_block(&mut then_branch, &increment);
+    let first = let_binding(false, pattern, cursor_field(&cursor_name, "start", name_span), full_span);
+    then_branch.stmts.insert(0, first);
+    if let Some(tail) = then_branch.tail.take() {
+        then_branch.stmts.push(ast::Stmt::Expr(*tail));
+    }
+    then_branch.stmts.push(ast::Stmt::Expr(increment));
+    let break_expr = ast::Expr::Break(None, span::Span::new(start.file_id(), end, end));
+    let if_expr = ast::Expr::If {
+        condition: Box::new(condition),
+        then_branch,
+        else_branch: Some(Box::new(break_expr)),
+        span: full_span
+    };
+    let cursor = let_binding(true, ast::Pat::Ident(cursor_name, name_span), range, full_span);
+    let stmts = two(cursor, ast::Stmt::Expr(loop_over(if_expr, full_span)));
+    block_expr(ast::Block { stmts, tail: None, span: full_span })
+}
+
+fn cursor_field(cursor: &string, field: string, span: span::Span) -> ast::Expr {
+    ast::Expr::Field { base: Box::new(ast::Expr::Ident(cursor.clone(), span)), field, span }
+}
+
+fn for_iter_expr(
+    start: span::Span,
+    depth: i64,
+    pattern: ast::Pat,
+    iterable: ast::Expr,
+    body: ast::Block,
+) -> ast::Expr {
+    let name_span = pattern.span();
+    let cursor_name = ast::FOR_CURSOR_PREFIX + depth.to_string();
+    let span = span::Span::new(start.file_id(), start.start(), body.span.end());
+
+    let some = ast::Pat::Enum { path: two("Option", "Some"), fields: one(pattern), span: name_span };
+    let none = ast::Pat::Enum { path: two("Option", "None"), fields: Vec::new(), span };
+    let some_arm = ast::MatchArm { pattern: some, guard: None, body: block_expr(body), span };
+    let none_arm = ast::MatchArm { pattern: none, guard: None, body: ast::Expr::Break(None, span), span };
+    let next_call = method_call(ast::Expr::Ident(cursor_name.clone(), name_span), "next", span);
+    let match_expr = ast::Expr::Match { scrutinee: Box::new(next_call), arms: two(some_arm, none_arm), span };
+
+    let iterator = method_call(iterable, ast::FOR_ITER_METHOD, span);
+    let cursor = let_binding(true, ast::Pat::Ident(cursor_name, name_span), iterator, span);
+    let stmts = two(cursor, ast::Stmt::Expr(loop_over(match_expr, span)));
+    block_expr(ast::Block { stmts, tail: None, span })
+}
+
+fn for_increment_expr(cursor: ast::Expr, name_span: span::Span, span: span::Span) -> ast::Expr {
+    let one = ast::Expr::Literal(ast::Literal::Int { negative: false, magnitude: 1 }, name_span);
+    let value = binary(ast::BinaryOp::Add, cursor.clone(), one, span);
+    ast::Expr::Assign { target: Box::new(cursor), value: Box::new(value), op: None, span }
+}
+
+fn rewrite_continue_in_block(block: &mut ast::Block, increment: &ast::Expr) {
+    for statement in &mut block.stmts {
+        match statement {
+            ast::Stmt::Expr(expr) => rewrite_continue_in_expr(expr, increment),
+            ast::Stmt::Let(statement) => {
+                if let Some(value) = &mut statement.value {
+                    rewrite_continue_in_expr(value, increment);
+                }
+            }
+            ast::Stmt::Item(_) => {}
+        }
+    }
+    if let Some(tail) = &mut block.tail {
+        rewrite_continue_in_expr(tail, increment);
+    }
+}
+
+fn rewrite_continue_in_exprs(exprs: &mut Vec<ast::Expr>, increment: &ast::Expr) {
+    for expr in exprs {
+        rewrite_continue_in_expr(expr, increment);
+    }
+}
+
+/// Runs `increment` before each `continue` of the loop `expr` is in.
+fn rewrite_continue_in_expr(expr: &mut ast::Expr, increment: &ast::Expr) {
+    let mut continue_span: Option<span::Span> = None;
+    match expr {
+        ast::Expr::Continue(span) => continue_span = Some(*span),
+        ast::Expr::Block(block) => rewrite_continue_in_block(block, increment),
+        ast::Expr::Unsafe(block, _) => rewrite_continue_in_block(block, increment),
+        ast::Expr::If { then_branch, else_branch, .. } => {
+            rewrite_continue_in_block(then_branch, increment);
+            if let Some(else_branch) = else_branch {
+                rewrite_continue_in_expr(else_branch, increment);
+            }
+        }
+        ast::Expr::Match { arms, .. } => {
+            for arm in arms {
+                rewrite_continue_in_expr(&mut arm.body, increment);
+            }
+        }
+        ast::Expr::Assign { value, .. } => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Return(Some(value), _) => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Break(Some(value), _) => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Yield(value, _) => rewrite_continue_in_expr(value, increment),
+        ast::Expr::ArrayRepeat { value, .. } => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Borrow { expr: value, .. } => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Call { args, .. } => rewrite_continue_in_exprs(args, increment),
+        ast::Expr::MethodCall { args, .. } => rewrite_continue_in_exprs(args, increment),
+        ast::Expr::AssociatedCall { args, .. } => rewrite_continue_in_exprs(args, increment),
+        ast::Expr::Array(args, _) => rewrite_continue_in_exprs(args, increment),
+        ast::Expr::Tuple(args, _) => rewrite_continue_in_exprs(args, increment),
+        ast::Expr::StructLiteral { fields, .. } => {
+            for (_, value) in fields {
+                rewrite_continue_in_expr(value, increment);
+            }
+        }
+        ast::Expr::Binary { left, right, .. } => {
+            rewrite_continue_in_expr(left, increment);
+            rewrite_continue_in_expr(right, increment);
+        }
+        ast::Expr::Index { base, index, .. } => {
+            rewrite_continue_in_expr(base, increment);
+            rewrite_continue_in_exprs(index, increment);
+        }
+        ast::Expr::Unary { expr: value, .. } => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Field { base, .. } => rewrite_continue_in_expr(base, increment),
+        ast::Expr::Try { expr: value, .. } => rewrite_continue_in_expr(value, increment),
+        ast::Expr::Cast { expr: value, .. } => rewrite_continue_in_expr(value, increment),
+        _ => {}
+    }
+    if let Some(span) = continue_span {
+        let stmts = two(ast::Stmt::Expr(increment.clone()), ast::Stmt::Expr(ast::Expr::Continue(span)));
+        *expr = block_expr(ast::Block { stmts, tail: None, span });
+    }
+}

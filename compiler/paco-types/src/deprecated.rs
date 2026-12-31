@@ -200,11 +200,11 @@ struct Receivers<'a> {
 impl Visit for Receivers<'_> {
     fn visit_expr(&mut self, expr: &Expr) {
         if let Expr::MethodCall { receiver, name_span, .. } = expr {
-            let receiver = std::ptr::from_ref(receiver.as_ref());
-            if let Some(ty) = self.program.types.borrow().get(&receiver) {
+            let receiver = receiver.as_ref();
+            if let Some(ty) = self.program.types.borrow().get(receiver) {
                 let mut ty = strip_borrows(ty);
                 // The `Rc`s and `Arc`s around the value.
-                for _ in 0..self.program.seen_through.borrow().get(&receiver).copied().unwrap_or(0) {
+                for _ in 0..self.program.seen_through.borrow().get(receiver).copied().unwrap_or(0) {
                     if let Type::Struct(_, args) = ty
                         && let [inner] = args.as_slice()
                     {
@@ -241,7 +241,7 @@ impl Finder {
             let written = ast::written_name(name);
             let last = written.rsplit("::").next().unwrap_or(&written);
             if last.len() <= span.end() - span.start() {
-                let at = Span::new(span.file_id(), span.end() - last.len(), span.end());
+                let at = span.with_range(span.end() - last.len(), span.end());
                 lint = lint.with_fix(format!("use `{replacement}`"), vec![Edit::new(at, replacement.clone())]);
             }
         }
@@ -259,7 +259,7 @@ impl Finder {
         {
             let variant = ast::written_name(variant).len() + "::".len();
             let end = span.end().saturating_sub(variant).max(span.start());
-            self.report(&parent, Span::new(span.file_id(), span.start(), end), &advice);
+            self.report(&parent, span.with_range(span.start(), end), &advice);
         }
     }
 
@@ -273,7 +273,7 @@ impl Finder {
 /// Where `path` is written, at the start of `span`.
 fn start_of(path: &[String], span: Span) -> Span {
     let written = ast::written_name(&path.join("::")).len();
-    Span::new(span.file_id(), span.start(), (span.start() + written).min(span.end()))
+    span.with_range(span.start(), (span.start() + written).min(span.end()))
 }
 
 /// A deprecated item may use others, and the tests of one use it.

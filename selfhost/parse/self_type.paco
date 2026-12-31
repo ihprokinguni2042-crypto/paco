@@ -1,0 +1,124 @@
+module parse;
+
+use pacoc/ast;
+use pacoc/span;
+
+/// Replaces `Self` in the bodies and constants of each struct, enum and
+/// `methods` block with the type it stands for. Signatures keep theirs, which
+/// decides how a method takes its receiver, and so do the blocks of a trait's
+/// default methods, where `Self` is a parameter.
+fn expand_self(module_: &mut ast::Module) {
+    for item in &mut module_.items {
+        match item {
+            ast::Item::Struct(decl) => {
+                let ty = declared_type(&decl.name, &decl.generics, decl.span);
+                expand_members(ty, &mut decl.fns, &mut decl.consts);
+            }
+            ast::Item::Enum(decl) => {
+                let ty = declared_type(&decl.name, &decl.generics, decl.span);
+                expand_members(ty, &mut decl.fns, &mut decl.consts);
+            }
+            ast::Item::Methods(block) => expand_members(block.target.clone(), &mut block.fns, &mut block.consts),
+            _ => {}
+        }
+    }
+}
+
+fn expand_members(ty: ast::Ty, fns: &mut Vec<ast::FnDecl>, consts: &mut Vec<ast::ConstDecl>) {
+    let mut expander = match ty {
+        ast::Ty::Path(path, _) if path.len() != 1 || path[0] != "Self" => Expander { path, args: None },
+        ast::Ty::Generic { path, args, .. } => Expander { path, args: Some(args) },
+        _ => { return; }
+    };
+    for method in fns {
+        ast::walk_block_mut(&mut expander, &mut method.body);
+    }
+    for constant in consts {
+        expander.visit_ty_mut(&mut constant.ty);
+        expander.visit_expr_mut(&mut constant.value);
+    }
+}
+
+fn declared_type(name: &string, generics: &Vec<ast::GenericParam>, span: span::Span) -> ast::Ty {
+    let mut args: Vec<ast::Ty> = Vec::new();
+    for param in generics {
+        if takes_argument(param) {
+            let name = param.name.clone();
+            args.push(if is_pack(param) {
+                ast::Ty::Expand(name, param.span)
+            } else {
+                ast::Ty::Path(one(name), param.span)
+            });
+        }
+    }
+    let path = one(name.clone());
+    if args.is_empty() { ast::Ty::Path(path, span) } else { ast::Ty::Generic { path, args, span } }
+}
+
+struct Expander {
+    path: Vec<string>,
+    args: Option<Vec<ast::Ty>>,
+
+    /// The type `Self` or, in a literal, the variant `Self::Name`.
+    fn replace(&self, ty: &mut ast::Ty, variant: bool) {
+        let mut replaced: Option<ast::Ty> = None;
+        if let ast::Ty::Path(path, span) = ty {
+            if starts_with_self(&*path) && (path.len() == 1 || variant) {
+                replaced = Some(type_path(self.expanded(&*path), self.args.clone(), *span));
+            }
+        }
+        if let Some(replaced) = replaced {
+            *ty = replaced;
+        }
+    }
+
+    /// `path`, whose first segment is `Self`, with the type in its place.
+    fn expanded(&self, path: &Vec<string>) -> Vec<string> {
+        let mut expanded = self.path.clone();
+        for index in 1..path.len() {
+            expanded.push(path[index].clone());
+        }
+        expanded
+    }
+}
+
+fn starts_with_self(path: &Vec<string>) -> bool {
+    !path.is_empty() && path[0] == "Self"
+}
+
+methods Expander: ast::MutVisit {
+    /// A type declared in a body has a `Self` of its own.
+    fn visit_item_mut(&mut self, item: &mut ast::Item) {
+        let is_plain = match item {
+            ast::Item::Fn(_) | ast::Item::Const(_) => true,
+            _ => false,
+        };
+        if is_plain {
+            ast::walk_item_mut(&mut self, item);
+        }
+    }
+
+    fn visit_ty_mut(&mut self, ty: &mut ast::Ty) {
+        self.replace(ty, false);
+        ast::walk_ty_mut(&mut self, ty);
+    }
+
+    fn visit_pat_mut(&mut self, pattern: &mut ast::Pat) {
+        match pattern {
+            ast::Pat::Struct { path, .. } | ast::Pat::Enum { path, .. } => {
+                if starts_with_self(&*path) {
+                    *path = self.expanded(&*path);
+                }
+            }
+            _ => {}
+        }
+        ast::walk_pat_mut(&mut self, pattern);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut ast::Expr) {
+        if let ast::Expr::StructLiteral { ty, .. } = expr {
+            self.replace(ty, true);
+        }
+        ast::walk_expr_mut(&mut self, expr);
+    }
+}

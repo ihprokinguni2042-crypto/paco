@@ -4,7 +4,7 @@ use paco_syntax::{
     ast::{BinaryOp, Expr, GenericParamKind, Item, Literal, Stmt, Ty},
     fmt::format_module,
     lex::lex,
-    parse::parse_module,
+    parse::parse_unplaced,
 };
 
 fn parse(source: &str) -> (Option<paco_syntax::ast::Module>, Reporter) {
@@ -12,7 +12,7 @@ fn parse(source: &str) -> (Option<paco_syntax::ast::Module>, Reporter) {
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).ok();
+    let module = parse_unplaced(&tokens, &mut reporter).ok();
     (module, reporter)
 }
 

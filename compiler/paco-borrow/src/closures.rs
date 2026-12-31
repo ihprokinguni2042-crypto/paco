@@ -49,12 +49,12 @@ impl Program {
     }
 
     fn env_owner(&self, closure: &Expr) -> Owner {
-        let id = *self.envs.borrow_mut().entry(std::ptr::from_ref(closure)).or_insert_with(|| self.hidden_local());
+        let id = *self.envs.borrow_mut().get_or_insert_with(closure, || self.hidden_local());
         Owner::local(Some(id), CLOSURE_ENV.to_string())
     }
 
     fn captures_of(&self, closure: &Expr, body: &Expr, state: &OwnershipState) -> Vec<(LocalId, CaptureMode)> {
-        match self.captures.get(&std::ptr::from_ref(closure)) {
+        match self.captures.get(closure) {
             Some(captures) => captures.clone(),
             None => {
                 let mut uses = HashMap::new();
@@ -283,7 +283,7 @@ fn carry_stored(entry: &mut OwnershipState, stored: &[(LocalId, BorrowBinding)],
 /// Binds a closure's parameters. One that may hold a borrow holds one of a
 /// hidden local, which stands for whatever the caller lends.
 fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state: &mut OwnershipState) -> Vec<LocalId> {
-    let types = match program.expr_types.get(&std::ptr::from_ref(closure)) {
+    let types = match program.expr_types.get(closure) {
         Some(Type::Fn(types, ..)) => types.as_slice(),
         _ => &[],
     };
@@ -330,7 +330,7 @@ pub(super) fn check_closure_result(
     state: &OwnershipState,
     reporter: &mut Reporter,
 ) {
-    let holds = program.expr_types.get(&std::ptr::from_ref(value)).is_none_or(|ty| program.type_may_hold(ty));
+    let holds = program.expr_types.get(value).is_none_or(|ty| program.type_may_hold(ty));
     if !holds {
         return;
     }
@@ -450,7 +450,7 @@ pub(super) fn escaped_env(span: Span, closure: Span) -> Diagnostic {
 
 /// The function type of a callee that is a value, not an item's name.
 pub(super) fn callee_type<'p>(callee: &Expr, program: &'p Program) -> Option<&'p Type> {
-    let mut ty = program.expr_types.get(&std::ptr::from_ref(callee))?;
+    let mut ty = program.expr_types.get(callee)?;
     while let Type::Borrow { ty: inner, .. } = ty {
         ty = inner;
     }
@@ -511,7 +511,7 @@ pub(super) fn value_call_origins(
     program: &Program,
     state: &OwnershipState,
 ) -> Vec<BorrowOrigin> {
-    if !program.expr_types.get(&std::ptr::from_ref(call)).is_some_and(|ty| program.type_may_hold(ty)) {
+    if !program.expr_types.get(call).is_some_and(|ty| program.type_may_hold(ty)) {
         return Vec::new();
     }
     let held = place_root(callee).and_then(|root| state.get(root)).map_or(&[][..], |binding| &binding.borrows);

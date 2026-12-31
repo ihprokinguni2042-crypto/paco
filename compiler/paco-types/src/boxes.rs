@@ -112,8 +112,8 @@ impl Program {
             return raw;
         }
         let ty = peel(&raw, boxes);
-        self.see_through.borrow_mut().insert(expr as *const Expr, SeeThrough { raw, boxes });
-        self.types.borrow_mut().insert(expr as *const Expr, ty.clone());
+        self.see_through.borrow_mut().insert(expr, SeeThrough { raw, boxes });
+        self.types.borrow_mut().insert(expr, ty.clone());
         ty
     }
 

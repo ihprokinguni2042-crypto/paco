@@ -50,8 +50,16 @@ weaker codegen ecosystem) and Zig (interesting, but too young to bet the
 foundation on). Rust is the lowest-risk choice.
 
 > Bootstrap decision: the compiler starts written in Rust. **Self-hosting**
-> (rewriting the Paco compiler in Paco) is a *long-term* goal, only viable once
-> the language is mature. It is not a priority.
+> (rewriting the Paco compiler in Paco) comes in four stages, each measured
+> against the Rust compiler before the next one starts ([#293](https://github.com/pacolang/paco/issues/293)):
+>
+> 1. The lexer and the parser, in `selfhost/`, print the same tokens, syntax
+>    tree and diagnostics as the Rust ones for every `.paco` file here.
+> 2. `resolve`, `match`, `types`, `borrow`, `comptime` and `mir`, each checked
+>    the same way.
+> 3. Code generation through LLVM's C API.
+> 4. The compiler builds itself. The Rust one stays as the bootstrap compiler
+>    until a Paco-built compiler rebuilds itself to an identical binary.
 
 ---
 

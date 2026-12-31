@@ -4,4 +4,5 @@ mod fmt;
 mod fmt_comments;
 mod lex;
 mod parse;
+mod place;
 mod recover;

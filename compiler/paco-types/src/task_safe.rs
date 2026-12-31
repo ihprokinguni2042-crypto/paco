@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use paco_span::Span;
-use paco_syntax::ast::{self, Expr, FieldDecl, Item, Module, Ty, VariantFields};
+use paco_span::{NodeId, Span};
+use paco_syntax::ast::{self, FieldDecl, Item, Module, Ty, VariantFields};
 
 use crate::Type;
 
@@ -392,4 +392,4 @@ pub(crate) fn is_marked(attrs: &[ast::Attribute]) -> bool {
 /// The generic calls of a module, by call expression: a function whose body is
 /// inferred twice records its calls again. The flag tells a call from the
 /// coercion of its result to `&dyn Trait`.
-pub(crate) type GenericCalls = HashMap<(*const Expr, bool), GenericCall>;
+pub(crate) type GenericCalls = HashMap<(NodeId, bool), GenericCall>;
