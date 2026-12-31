@@ -56,8 +56,10 @@ unwrap_used = "warn"
 dbg_macro = "warn"
 too_many_lines = "warn"
 
+# The tests start the compiler thousands of times. Assertions and overflow checks stay on.
 [profile.dev]
 debug = "line-tables-only"
+opt-level = 1
 
 [profile.dev.package."*"]
 debug = false
