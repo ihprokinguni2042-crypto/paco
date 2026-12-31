@@ -58,8 +58,8 @@ struct Function {
     wrong: bool,
 }
 
-const KINDS: usize = 11;
-const EDITS: usize = 14;
+const KINDS: usize = 14;
+const EDITS: usize = 16;
 
 #[derive(Clone)]
 struct Program {
@@ -69,11 +69,16 @@ struct Program {
     heading: usize,
     /// Whether `relay` gives its argument to a task, which an `Rc` may not.
     crosses: bool,
+    /// What `LIMIT` is.
+    limit: usize,
+    /// A constant in the module `shared`.
+    shared: usize,
 }
 
 impl Program {
     fn new(random: &mut Random) -> Self {
-        let mut program = Self { data: Vec::new(), functions: Vec::new(), next: 0, heading: 0, crosses: false };
+        let mut program =
+            Self { data: Vec::new(), functions: Vec::new(), next: 0, heading: 0, crosses: false, limit: 40, shared: 5 };
         for index in 0..12 {
             program.data.push(Data { name: format!("Data{index}"), fields: 1 + index % 3, drops: index % 2 == 0 });
         }
@@ -172,6 +177,14 @@ impl Program {
                 self.crosses = !self.crosses;
                 "changes what the body of relay does".to_string()
             }
+            13 => {
+                self.limit += 1;
+                "changes a constant that other code has".to_string()
+            }
+            14 => {
+                self.shared += 1;
+                "changes a body of the other module".to_string()
+            }
             _ => {
                 function.wrong = !function.wrong;
                 format!("makes {name} wrong or right")
@@ -183,6 +196,7 @@ impl Program {
         let mut text = String::new();
         (0..self.heading).for_each(|line| line!(text, "// line {line}"));
         text.push_str(HEAD);
+        line!(text, "const LIMIT: i64 = {} * 2;\n", self.limit);
         let relayed = if self.crosses { "let _ = spawn drop_it(v);" } else { "drop_it(v);" };
         line!(text, "fn relay<T>(v: T) {{\n    {relayed}\n}}\n");
         for data in &self.data {
@@ -203,6 +217,19 @@ impl Program {
         }
         text.push_str("    print(total);\n}\n");
         text
+    }
+
+    /// The module `shared`. The program and it name the same instances of
+    /// `Vec` with other names for `Item`.
+    fn shared(&self) -> String {
+        format!(
+            "module shared;\n\npub struct Item {{\n    pub label: string,\n}}\n\n\
+             pub fn pack(n: i64) -> Vec<Item> {{\n    let mut items = Vec::new();\n    \
+             items.push(Item {{ label: n.display() }});\n    \
+             items.push(Item {{ label: \"{0}\" }});\n    items\n}}\n\n\
+             pub fn weigh(items: &Vec<Item>) -> i64 {{\n    items.len() + {0}\n}}\n",
+            self.shared
+        )
     }
 
     fn function(&self, function: &Function, text: &mut String) {
@@ -258,6 +285,15 @@ impl Program {
             8 => format!("middle(Rc::new({constant}));\n    base + {constant}"),
             // A warning.
             9 => format!("risky(n);\n    base + {constant}"),
+            10 => format!("base * LIMIT + {constant}"),
+            11 => format!(
+                "let mut items = shared::pack({constant});\n    \
+                 items.push(shared::Item {{ label: n.display() }});\n    base + shared::weigh(&items)"
+            ),
+            12 => format!(
+                "let mark = Mark {{ n: n, label: \"{name}\" }};\n    \
+                 if mark == mark.clone() {{ base + {constant} }} else {{ base }}"
+            ),
             _ => format!(
                 "let speaker: Box<dyn Speak> = Box::new(Loud {{ by: {constant} }});\n    base + speaker.speak(n)"
             ),
@@ -267,6 +303,14 @@ impl Program {
 }
 
 const HEAD: &str = r#"use stdlib::string;
+use shared;
+
+#[derive(Clone, Eq)]
+struct Mark {
+    n: i64,
+    label: string,
+}
+
 enum Shape {
     Named(string),
     Sized(i64, i64),
@@ -352,6 +396,7 @@ fn edit_one_program(seed: usize, mut random: Random) {
     for number in 0..=edits() {
         let text = program.source();
         fs::write(&source, &text).expect("the program is written");
+        fs::write(dir.path().join("shared.paco"), program.shared()).expect("the module is written");
         let incremental = build(&source, &kept, false);
         // At the same path, because a macOS binary has the paths of its objects.
         fs::rename(&kept, &aside).expect("the cache is moved");
@@ -377,6 +422,7 @@ fn edit_one_program(seed: usize, mut random: Random) {
     program.functions.iter_mut().for_each(|function| function.wrong = false);
     program.crosses = false;
     fs::write(&source, program.source()).expect("the program is written");
+    fs::write(dir.path().join("shared.paco"), program.shared()).expect("the module is written");
     let (binary, printed) = build(&source, &kept, true);
     assert!(binary.is_some(), "a build that verifies the cache fails: {printed}");
     let run =
@@ -403,6 +449,7 @@ fn an_edit_generates_only_the_group_it_is_in() {
     let generated = |program: &Program| {
         let before = if cache.exists() { groups(&cache).len() } else { 0 };
         fs::write(&source, program.source()).unwrap();
+        fs::write(dir.path().join("shared.paco"), program.shared()).unwrap();
         let (binary, printed) = build(&source, &cache, false);
         assert!(binary.is_some(), "{printed}");
         groups(&cache).len() - before

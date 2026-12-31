@@ -527,6 +527,12 @@ impl<'a> TypedModule<'a> {
         &self.shapes
     }
 
+    /// Whether anything here has a name of a dimension, whose place is text in
+    /// the program ([`Self::label_origins`]).
+    pub fn names_dimensions(&self) -> bool {
+        !self.atoms.is_empty()
+    }
+
     /// Fills each name's `origin_text` (`file:line`), which run-time errors print.
     pub fn label_origins(&mut self, label: impl Fn(Span) -> String) {
         for info in self.atoms.values_mut() {
@@ -710,9 +716,7 @@ fn run_checks_with_imports(module: &Module, imports: &[(String, &Module)], repor
     for item in &module.items {
         match item {
             Item::Fn(function) => {
-                let Some(signature) = program.functions.get(&function.name).filter(|_| !function.is_unread) else {
-                    continue;
-                };
+                let Some(signature) = program.functions.get(&function.name) else { continue };
                 check_function(function, &function.name, signature, &[], &program, reporter);
             }
             Item::Struct(decl) => {
@@ -4435,7 +4439,7 @@ fn check_attached_function(
     program.self_types.borrow_mut().insert(function, self_ty.clone());
     let key = (type_name.to_string(), function.name.clone());
     let signature = program.methods.get(&key).or_else(|| program.associated.get(&key));
-    if let Some(signature) = signature.filter(|_| !function.is_unread) {
+    if let Some(signature) = signature {
         check_method_generics_inferable(function, type_name, signature, reporter);
         check_function(
             function,
@@ -5004,6 +5008,14 @@ fn check_function(
         if !open.is_empty() {
             program.fn_projections.borrow_mut().insert(function, open);
         }
+    }
+    if function.is_unread {
+        // Lowering declares the function from these.
+        let mut types = program.param_types.borrow_mut();
+        for (param, ty) in function.params.iter().zip(&signature.body_params) {
+            types.insert(param, ty.clone());
+        }
+        return;
     }
     let previous_rigid = named::set_rigid(HashSet::new());
     named::set_params(owner_params.iter().chain(&function.generics));
