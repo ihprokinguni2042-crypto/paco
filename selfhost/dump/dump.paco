@@ -1,6 +1,8 @@
 module dump;
 
 use pacoc/lex;
+use pacoc/resolve;
+use pacoc/text;
 
 /// One token per line: `<kind> <start>..<end> <text>`.
 pub fn dump_tokens(tokens: &Vec<lex::Token>) -> string {
@@ -10,7 +12,7 @@ pub fn dump_tokens(tokens: &Vec<lex::Token>) -> string {
         out.push(' ');
         push_range(&mut out, token.span.start(), token.span.end());
         out.push(' ');
-        push_quoted(&mut out, &token.lexeme, '"');
+        text::push_quoted(&mut out, &token.lexeme, '"');
         out.push('\n');
     }
     out.to_string()
@@ -22,36 +24,32 @@ fn push_range(out: &mut StringBuf, start: i64, end: i64) {
     out.push_str(end.to_string());
 }
 
-/// `text` as a Paco literal between two `delimiter`s.
-fn push_quoted(out: &mut StringBuf, text: &string, delimiter: char) {
-    out.push(delimiter);
-    for ch in text.chars() {
-        match ch {
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            '\\' => out.push_str("\\\\"),
-            _ if ch == delimiter => {
-                out.push('\\');
-                out.push(ch);
-            }
-            '\u{1}'..='\u{1f}' | '\u{7f}' => {
-                let code = ch as i64;
-                out.push_str("\\u{");
-                if code >= 16 {
-                    out.push(hexadecimal_digit(code / 16));
-                }
-                out.push(hexadecimal_digit(code % 16));
-                out.push('}');
-            }
-            _ => out.push(ch),
-        }
+/// One occurrence of a local per line, in source order:
+/// `<start>..<end> <name> #<id>`.
+pub fn dump_locals(locals: &resolve::Locals) -> string {
+    let mut lines: Vec<&resolve::Occurrence> = Vec::new();
+    for occurrence in locals.all() {
+        lines.push(occurrence);
     }
-    out.push(delimiter);
+    lines.sort_by(|a, b| compare_occurrences(*a, *b));
+    let mut out = StringBuf::new();
+    for occurrence in lines {
+        push_range(&mut out, occurrence.span.start(), occurrence.span.end());
+        out.push(' ');
+        out.push_str(occurrence.name.clone());
+        out.push_str(" #");
+        out.push_str(occurrence.id.index.to_string());
+        out.push('\n');
+    }
+    out.to_string()
 }
 
-fn hexadecimal_digit(value: i64) -> char {
-    let code = if value < 10 { '0' as i64 + value } else { 'a' as i64 + value - 10 };
-    code as u8 as char
+fn compare_occurrences(a: &resolve::Occurrence, b: &resolve::Occurrence) -> i64 {
+    if a.span.start() != b.span.start() {
+        return a.span.start() - b.span.start();
+    }
+    if a.span.end() != b.span.end() {
+        return a.span.end() - b.span.end();
+    }
+    a.name.cmp(&b.name)
 }

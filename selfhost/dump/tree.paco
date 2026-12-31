@@ -2,6 +2,7 @@ module dump;
 
 use pacoc/ast;
 use pacoc/span;
+use pacoc/text;
 
 /// One node per line, `<field>: (<Kind> <start>..<end> <attributes>`, with its
 /// children below it, two spaces deeper, in declaration order of the fields.
@@ -63,7 +64,7 @@ struct Dump {
 
     fn text(&mut self, name: string, value: &string) {
         self.word(name, "");
-        push_quoted(&mut self.out, value, '"');
+        text::push_quoted(&mut self.out, value, '"');
     }
 
     fn path(&mut self, name: string, path: &Vec<string>) {
@@ -81,7 +82,7 @@ struct Dump {
             ast::Literal::String(value) => self.text("string", value),
             ast::Literal::Char(value) => {
                 self.word("char", "");
-                push_quoted(&mut self.out, &value.to_string(), '\'');
+                text::push_quoted(&mut self.out, &value.to_string(), '\'');
             }
         }
     }

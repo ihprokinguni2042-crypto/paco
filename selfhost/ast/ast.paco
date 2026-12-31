@@ -156,6 +156,20 @@ pub struct GenericParam {
     pub kind: GenericParamKind,
     pub bounds: Vec<Ty>,
     pub span: span::Span,
+
+    pub fn is_const(&self) -> bool {
+        match &self.kind {
+            GenericParamKind::Const(_) | GenericParamKind::ConstPack(_) => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_dim(&self) -> bool {
+        match &self.kind {
+            GenericParamKind::Dim => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -495,6 +509,19 @@ pub struct SelectArm {
     pub operation: Expr,
     pub body: Block,
     pub span: span::Span,
+
+    /// The limit of an arm that waits for `timeout(limit)`, which is part of
+    /// the `select` syntax and not a call.
+    pub fn timeout(&self) -> Option<&Expr> {
+        if let Expr::Call { callee, args, .. } = &self.operation {
+            if let Expr::Ident(name, _) = &**callee {
+                if self.binding.is_none() && *name == "timeout" && args.len() == 1 {
+                    return Some(&args[0]);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone)]
