@@ -110,3 +110,35 @@ fn check_time_does_not_grow_with_the_square_of_the_modules() {
     println!("paco check: 100 modules {hundred:?}, 200 modules {two_hundred:?}");
     assert!(two_hundred <= hundred * 3, "100 modules take {hundred:?} and 200 take {two_hundred:?}");
 }
+
+/// What an agent waits for each question it asks.
+#[test]
+#[ignore = "timing; run with --ignored and PACO_BIN=target/release/paco"]
+fn a_query_answers_from_scratch_in_less_than_a_second() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/core/collections.paco");
+    let file = file.to_str().expect("the path should be text");
+    let queries = [
+        ["query", "type", &format!("{file}:13:9")],
+        ["query", "refs", "stdlib::core::Vec::push"],
+        ["query", "outline", file],
+    ];
+    for query in queries {
+        let time = median((0..RUNS).map(|_| timed(Command::new(paco()).args(query))).collect());
+        println!("paco query {}: {:.1} ms{}", query[1], time.as_secs_f64() * 1000.0, peak_memory(&query));
+        assert!(time < Duration::from_secs(1), "{query:?} takes {time:?}");
+    }
+}
+
+/// The most memory the command has at once, where the system tells.
+fn peak_memory(args: &[&str]) -> String {
+    let mut child =
+        Command::new(paco()).args(args).stdout(std::process::Stdio::null()).spawn().expect("it should start");
+    let mut peak = 0;
+    while child.try_wait().expect("it should end").is_none() {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap_or_default();
+        let line = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        peak = line.and_then(|line| line.split_whitespace().next()?.parse().ok()).unwrap_or(peak);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if peak == 0 { String::new() } else { format!(", {} MiB", peak / 1024) }
+}

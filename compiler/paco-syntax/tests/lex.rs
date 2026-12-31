@@ -405,7 +405,7 @@ fn lexer_reports_a_malformed_code_point() {
 
 #[test]
 fn a_known_body_is_one_token() {
-    let source = "fn a(x: i64) { { } }\nstruct S { n: i64 }\nfn b() { \"}\" }\nfn c() {}";
+    let source = "fn a(x: i64) { { } }\nstruct S { n: i64 }\nfn b() { \"}\" }\nfn c() {}\n";
     let mut reporter = Reporter::new();
     let mut asked = Vec::new();
     let (tokens, _, starts) = lex_around(source, FileId::ROOT, &mut reporter, &mut |index, start| {
@@ -415,7 +415,7 @@ fn a_known_body_is_one_token() {
     let bodies: Vec<_> = tokens.iter().filter(|token| token.kind == TokenKind::Body).collect();
     let [body] = bodies.as_slice() else { panic!("one body is known: {tokens:?}") };
     assert_eq!(&source[body.span.start()..body.span.end()], "{ \"}\" }");
-    assert_eq!(starts.iter().map(|start| &source[*start..][..3]).collect::<Vec<_>>(), ["{ {", "{ \"", "{}"]);
+    assert_eq!(starts.iter().map(|start| &source[*start..][..3]).collect::<Vec<_>>(), ["{ {", "{ \"", "{}\n"]);
     assert_eq!(asked, starts.into_iter().enumerate().collect::<Vec<_>>());
     let module = paco_syntax::parse::parse_module(&tokens, &mut reporter).expect("a known body is a body");
     let unread = module.items.iter().filter_map(|item| match item {

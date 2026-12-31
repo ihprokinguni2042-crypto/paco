@@ -1,0 +1,185 @@
+struct Noisy {
+    name: string,
+    words: (i64, i64, i64, i64),
+
+    pub fn drop(&mut self) {
+        print("drop " + self.name);
+    }
+}
+
+struct Pair {
+    left: string,
+    right: string,
+    words: (i64, i64, i64, i64),
+}
+
+#[derive(Copy, Clone)]
+struct Point {
+    x: i64,
+    y: i64,
+    z: i64,
+}
+
+enum Shape {
+    Empty,
+    One(Pair),
+    Two(Pair, Pair),
+    Nested(Option<Pair>),
+}
+
+fn noisy(name: string) -> Noisy {
+    print("make " + name);
+    Noisy { name: name, words: (1, 2, 3, 4) }
+}
+
+fn pair(left: string, right: string) -> Pair {
+    Pair { left: left + "!", right: right + "!", words: (1, 2, 3, 4) }
+}
+
+fn show(p: &Pair) {
+    print(p.left + " " + p.right);
+}
+
+fn longer(p: Pair) -> Pair {
+    let mut own = p;
+    own.left = own.left + "+";
+    own
+}
+
+fn replaced(old: Pair) -> Pair {
+    let mut p = old;
+    show(&p);
+    p = pair("new " + p.left, p.right);
+    p
+}
+
+fn first_or(first: Pair, second: Pair, swap: bool) -> Pair {
+    let a = longer(second);
+    let b = longer(first);
+    if swap {
+        return a;
+    }
+    b
+}
+
+fn moved(p: Point, by: &Point) -> Point {
+    let mut next = Point { x: p.x, y: p.y, z: p.z };
+    next.x += by.x;
+    next.y += by.x;
+    next.z += by.x;
+    next
+}
+
+fn turned(from: Point) -> Point {
+    let mut p = from;
+    let x = p.x;
+    p.x = p.y;
+    p.y = p.z;
+    p.z = x;
+    p
+}
+
+fn show_point(p: Point) {
+    print(p.x);
+    print(p.y);
+    print(p.z);
+}
+
+fn parsed(n: i64) -> Result<Pair, string> {
+    if n > 2 {
+        return Err("too big".clone() + "!");
+    }
+    Ok(pair("parsed", "ok"))
+}
+
+fn all(count: i64) -> Result<Pair, string> {
+    let mut whole = pair("whole", "0");
+    for n in 0..count {
+        let next = parsed(n)?;
+        whole = Pair { left: whole.right.clone(), right: whole.left + next.left, words: next.words };
+    }
+    Ok(whole)
+}
+
+fn only(shape: Shape) -> Pair {
+    match shape {
+        Shape::Empty => pair("nothing", "here"),
+        Shape::One(p) if p.left == "skip!" => pair("skipped", p.right),
+        Shape::One(p) => p,
+        Shape::Two(_, second) => second,
+        Shape::Nested(Some(p)) => p,
+        Shape::Nested(None) => pair("none", "here"),
+    }
+}
+
+fn fails(p: Pair) -> Pair {
+    let kept = noisy("kept");
+    show(&p);
+    if p.left == "fails!" {
+        panic("stop");
+    }
+    p
+}
+
+fn builds_then_fails(p: Pair) -> i64 {
+    let before = noisy("before");
+    let result = fails(p);
+    show(&result);
+    1
+}
+
+fn main() {
+    // The old value is dropped once the new one is made.
+    let mut slot = noisy("one");
+    slot = noisy("two");
+    for name in ["three", "four"].iter() {
+        let inner = noisy(name.clone());
+        slot = inner;
+    }
+
+    // What reads the target is not overwritten too soon.
+    let mut p = pair("a", "b");
+    p = Pair { left: p.right.clone(), right: p.left.clone(), words: p.words };
+    show(&p);
+    p = longer(p);
+    p = replaced(p);
+    show(&p);
+
+    let mut point = Point { x: 1, y: 2, z: 3 };
+    point = Point { x: point.z, y: point.x, z: point.y };
+    show_point(point);
+    point = moved(point, &point);
+    show_point(point);
+    let other = turned(point);
+    show_point(point);
+    show_point(other);
+
+    show(&first_or(pair("first", "1"), pair("second", "2"), true));
+    show(&first_or(pair("first", "1"), pair("second", "2"), false));
+
+    match all(3) {
+        Ok(whole) => show(&whole),
+        Err(why) => print(why),
+    }
+    match all(4) {
+        Ok(whole) => show(&whole),
+        Err(why) => print(why),
+    }
+
+    show(&only(Shape::Empty));
+    show(&only(Shape::One(pair("skip", "it"))));
+    show(&only(Shape::One(pair("one", "it"))));
+    show(&only(Shape::Two(pair("x", "1"), pair("y", "2"))));
+    show(&only(Shape::Nested(Some(pair("deep", "in")))));
+    show(&only(Shape::Nested(None)));
+
+    match (spawn builds_then_fails(pair("fails", "now"))).join() {
+        Ok(_) => print("finished"),
+        Err(_) => print("panicked"),
+    }
+    match (spawn builds_then_fails(pair("works", "now"))).join() {
+        Ok(_) => print("finished"),
+        Err(_) => print("panicked"),
+    }
+    print("end");
+}

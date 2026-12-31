@@ -34,7 +34,7 @@ fn main() {
         deny_warnings(cli.command.denies_warnings());
         std::process::exit(exec_program(&file, args));
     }
-    if cli.json {
+    if cli.json || cli.command.is_for_tools() {
         let (output, status) = run_json(cli);
         print!("{}", output.stdout);
         eprint!("{}", output.stderr);
@@ -57,6 +57,9 @@ fn main() {
 /// prints it: its stdout is the program's.
 fn asks_for_json() -> bool {
     let args: Vec<_> = std::env::args().skip(1).take_while(|arg| arg != "--").collect();
-    args.iter().any(|arg| arg == "--json")
-        && args.iter().find(|arg| !arg.starts_with('-')).is_none_or(|arg| arg != "run")
+    match args.iter().find(|arg| !arg.starts_with('-')).map(String::as_str) {
+        Some("query" | "rename") => true,
+        Some("run") => false,
+        _ => args.iter().any(|arg| arg == "--json"),
+    }
 }

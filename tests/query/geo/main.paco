@@ -1,0 +1,8 @@
+module geo;
+
+use geo/shape;
+
+fn main() {
+    let a = shape::area(2, 3);
+    print(a);
+}

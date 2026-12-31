@@ -85,6 +85,18 @@ paco test                     the #[test] functions of every _test.paco file
 For `paco explain`, diagnostic codes are case-insensitive and the `PACO-` prefix
 is optional.
 
+To find something out, ask the compiler. A symbol is a path, such as `Vec::push`,
+`stdlib::string::trim` or `geo/shape::area`, or a `<file>:<line>:<column>`:
+
+```
+paco query sig Vec::push         parameters, and whether each is moved or borrowed
+paco query doc <symbol>          declaration and documentation
+paco query refs <symbol>         every use in the project
+paco query type main.paco:6:9    the type of an expression
+paco query outline main.paco     what a file declares
+paco rename <symbol> <name>      the edits of a rename; --write makes them
+```
+
 Then `paco run` to run the program, and `paco build --release` for the binary
 you ship. `paco check` takes a file, and in a project reads its whole module.
 

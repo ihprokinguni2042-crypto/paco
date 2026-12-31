@@ -13,6 +13,11 @@ use paco_syntax::ast::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResolveError;
 
+/// Whether every module sees `name` without a declaration of it anywhere.
+pub fn is_built_in(name: &str) -> bool {
+    PRELUDE_VALUES.contains(&name)
+}
+
 const PRELUDE_VALUES: &[&str] = &[
     "print",
     "panic",
@@ -293,6 +298,13 @@ pub struct Locals {
 impl Locals {
     pub fn get(&self, name: &str, span: Span) -> Option<LocalId> {
         self.occurrences.get(&span)?.iter().find(|(bound, _)| bound == name).map(|(_, id)| *id)
+    }
+
+    /// Every occurrence, in no particular order.
+    pub fn occurrences(&self) -> impl Iterator<Item = (&str, Span, LocalId)> {
+        self.occurrences
+            .iter()
+            .flat_map(|(&span, entries)| entries.iter().map(move |(name, id)| (name.as_str(), span, *id)))
     }
 
     /// The local an `Expr::Ident` refers to, if it names one.

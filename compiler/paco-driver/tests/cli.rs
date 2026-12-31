@@ -10,8 +10,8 @@ fn cli_exposes_core_subcommands() {
     assert_eq!(
         names,
         vec![
-            "new", "build", "check", "run", "test", "fmt", "doc", "clean", "explain", "guide", "shapes", "get", "mod",
-            "fix"
+            "new", "build", "check", "run", "test", "fmt", "doc", "clean", "explain", "guide", "lsp", "query",
+            "rename", "shapes", "get", "mod", "fix"
         ]
     );
 }

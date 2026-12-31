@@ -157,7 +157,10 @@ compiler/
 │       ├── build.rs           # `paco build` / `--release`
 │       ├── check.rs           # `paco check`
 │       ├── test.rs            # `paco test`
-│       └── fmt.rs             # `paco fmt`
+│       ├── fmt.rs             # `paco fmt`
+│       ├── analysis.rs        # a program as an editor asks about it (§18.2)
+│       ├── lsp.rs             # `paco lsp`
+│       └── query.rs           # `paco query` and `paco rename`
 ├── paco-span/                 # SourceMap, Span, FileId; shared by every crate
 ├── paco-diag/                 # Diagnostic, Severity, Reporter; ariadne adapter
 ├── paco-syntax/               # tokens + AST + parser (kept together; §5–§7)
@@ -201,7 +204,7 @@ Three rules govern this layout:
 **Output:** a flat `Vec<Token>` carrying spans.
 
 The lexer is hand-written and decoupled from the parser, so that tooling
-(formatter, future LSP) can tokenize without parsing.
+(formatter, language server) can tokenize without parsing.
 
 Tokens cover the categories listed in `docs/grammar/tokens.md`. Two lexical
 subtleties matter to the architecture:
@@ -243,6 +246,10 @@ The parser implements the grammar in `docs/grammar/grammar.ebnf`. It is
 skipping tokens until it finds the next item keyword at the same brace depth.
 Inside an item, statement boundaries (newlines that follow a complete
 expression, or `}`) are the resync points.
+
+`parse_module` still fails when it found an error. `parse_module_recovering`, for the
+language server, always returns a module: without the statement, member or item that
+had the error, and with everything around it.
 
 **Spans and node numbers.** Every AST node MUST carry a `Span`: a range of bytes
 counted from the first byte of the definition the node is in, or from the start
@@ -598,6 +605,14 @@ Lowering gives every exit its own `Return` and its own `drop`s. Right before
 code generation, `paco_mir::share_exits` merges the exits of a function that has
 many values to drop: they jump to one `Return` through the `drop`s they have in
 common, in the same order.
+
+Two more steps keep a large value from being copied at each function it passes through.
+`paco_mir::forward_moves` drops the temporary between a value and the variable it is moved
+to. `paco_mir::placement` tells both backends what they may do in place: a call or an
+aggregate fills its variable directly when the variable holds nothing to drop and the
+value reads nothing from it, a returned local lives in the caller's slot, and a moved
+payload leaves nothing to zero when it is all its enum owns. An argument that owns
+something stays where the caller has it, since the caller never reads it again.
 
 ### 13.2.1 Generators
 
@@ -1061,10 +1076,26 @@ program's.
 | `fmt` | `format`: `file`, `changed`, and `formatted` without `--write` | |
 | `explain` | `explain`: `code`, `message_template`, `severity`, `explanation`, `cause`, `fix`, `spec_ref`, `status` | |
 | `guide` | `guide`: `topic`, `text`, and for the overview `topics`, each with `name` and `summary` | |
+| `query` | `query`: `query`, the name of the question, and its answer (below) | `errors` |
+| `rename` | `rename`: `edits`, each with `file`, `start`, `end` and `replacement`, and `files`, how many | `errors` |
 | `shapes` | `shape`: `file`, `line`, `name`, `ty`, `names` | |
 | `get`, `mod tidy` | `dependency`: `module`, `version`, `action` | |
 | `fix` | `fixed`: `file` | |
 | `new`, `clean`, `mod init` | none | |
+
+`paco query` and `paco rename` print this without the flag too. A location has the
+`file`, `line`, `column`, `end_line`, `end_column`, `start` and `end` of a diagnostic.
+
+| Question | Fields of the answer |
+|---|---|
+| `type` | `expr` (location), `ty` |
+| `def` | `kind`, `path`, `location` |
+| `refs` | `def`, and `refs`, each with `location`, `in_test` and `kind`: `call`, `read`, `write`, `type` or `pattern` |
+| `sig` | `path`, `generics` (`name`, `bounds`), `params` (`name`, `ty`, `mode`), `returns`, `pub`, `doc` |
+| `doc` | `path`, `signature`, `doc`, `examples` |
+| `outline` | `module`, and `items`, each with `kind`, `name`, `pub`, `location`, `signature` and `children` |
+
+A parameter's `mode` is `copy`, `move`, `borrow` or `borrow_mut`.
 
 A test's `status` is `pass`, `fail` or `bench`. A dependency's `action` is
 `fetched` or `unchanged` for `get`; for `mod tidy`, `added` is one the code uses
@@ -1287,6 +1318,32 @@ directory the objects go next to the binary and are removed after the link.
 Cranelift's verifier checks the code generator, not the program, so only a `paco`
 built with debug assertions, like the one the tests use, runs it.
 
+### 18.2 Analysis for editors
+
+`analysis::analyze` runs the passes of `paco check` for `paco lsp`, `paco query` and
+`paco rename`, on the same loader,
+with three differences: the text of an open document wins over the file on disk, a
+statement or an import with an error is left out instead of ending the analysis, and
+the passes after an error still run, in silence, for what they find out about the rest.
+
+Its result has the diagnostics and an `Index`: every definition, every use of one with
+its byte range, and the type of every expression. A request is a lookup in it, so an
+editor never gets another answer than the compiler's. `Workspace` keeps one analysis for
+each program, which is the entry file's, a test file's, or a module no program imports,
+and forgets them all on a change. Diagnostics are computed 150 ms after the last change.
+
+A rename is checked, not predicted: the project is analysed again with the edits made in
+memory, and the rename is refused when there are more errors than before or when the
+renamed definition isn't used in exactly the edited places.
+
+Completion works on text that isn't a program yet, and the parser of `paco check` never
+sees it. `cursor` reads the tokens around the cursor, decides what may be written there,
+and makes a copy of the text that parses: the name `__cursor__` for the word being
+written, and the brackets and the `;` that its line lacks. `analyze_near` analyses that
+copy with the bodies of the other functions emptied, so an answer costs one function and
+not the program. The checker records what `value.__cursor__` could name from the tables
+it checks a call with, and `complete` finds the rest in the `Index`.
+
 ---
 
 ### 18.3 The bodies a check skips
@@ -1381,8 +1438,9 @@ The compiler ships four test bucket kinds, all run by `cargo test`:
    compares the `comptime` evaluator (§14) with compiled code over the
    comptime subset (`tests/conformance/comptime/`).
 5. **The front end in Paco.** `selfhost/` must print the same tokens, syntax
-   tree and diagnostics as the Rust lexer and parser for every `.paco` file
-   here, so a change to `paco-syntax` is made in both. Run
+   tree, locals, `match` analysis and diagnostics as the Rust crates for every
+   `.paco` file here, so a change to `paco-syntax`, `paco-resolve` or
+   `paco-match` is made in both. Run
    `cargo test -p paco-driver --test main -- selfhost::`.
 
 The compiler is fuzzed with `cargo-fuzz`, under one invariant: for any input it

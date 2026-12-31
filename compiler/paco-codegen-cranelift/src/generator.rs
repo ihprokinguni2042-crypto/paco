@@ -21,7 +21,7 @@ pub(crate) struct Suspended<'a> {
 
 impl Suspended<'_> {
     pub(crate) fn at(self, offset: Option<u64>) -> Option<Memory> {
-        offset.map(|offset| Memory::Heap(self.block, offset as i32))
+        offset.map(|offset| Memory::At(self.block, offset as i32))
     }
 
     fn set_state(self, builder: &mut FunctionBuilder, state: i64) {

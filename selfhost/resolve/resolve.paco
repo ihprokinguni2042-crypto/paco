@@ -1,0 +1,423 @@
+module resolve;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/span;
+use stdlib::string;
+
+pub fn resolve_module(module_: &ast::Module, reporter: &mut diag::Reporter) {
+    resolve_module_with_imports(module_, Set::new(), reporter);
+}
+
+/// Same as [`resolve_module`], but `imported_names` (qualified or bare
+/// function names) are also treated as known.
+pub fn resolve_module_with_imports(
+    module_: &ast::Module,
+    imported_names: Set<string>,
+    reporter: &mut diag::Reporter,
+) {
+    check_reserved_declarations(module_, reporter);
+    let mut functions = imported_names;
+    for item in &module_.items {
+        match item {
+            ast::Item::Fn(function) => functions.insert(function.name.clone()),
+            ast::Item::Const(decl) => functions.insert(decl.name.clone()),
+            ast::Item::Struct(decl) => functions.insert(decl.name.clone()),
+            ast::Item::Enum(decl) => {
+                functions.insert(decl.name.clone());
+                // A bare variant name is a constructor, like `Ok(..)`: the type
+                // checker resolves which enum declares it.
+                for variant in &decl.variants {
+                    functions.insert(variant.name.clone());
+                }
+            }
+            ast::Item::Extern(block) => {
+                for function in &block.functions {
+                    functions.insert(function.name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut resolver = Resolver::new(functions, true, reporter);
+    resolver.module_(module_);
+}
+
+/// The locals of every function body in `module_`.
+pub fn resolve_locals(module_: &ast::Module) -> Locals {
+    let mut reporter = diag::Reporter::new();
+    let mut resolver = Resolver::new(Set::new(), false, &mut reporter);
+    resolver.module_(module_);
+    resolver.locals
+}
+
+struct Resolver {
+    functions: Set<string>,
+    reporter: &mut diag::Reporter,
+    /// Whether unknown and reserved names are errors.
+    reports: bool,
+    locals: Locals,
+    /// The names in reach, innermost scope last. A const parameter has no id.
+    scopes: Vec<Map<string, Option<LocalId>>>,
+
+    fn new(functions: Set<string>, reports: bool, reporter: &mut diag::Reporter) -> Resolver {
+        Resolver { functions, reporter, reports, locals: Locals::new(), scopes: Vec::new() }
+    }
+
+    fn module_(&mut self, module_: &ast::Module) {
+        let no_params: Vec<ast::GenericParam> = Vec::new();
+        for item in &module_.items {
+            match item {
+                ast::Item::Fn(function) => self.function(function, &no_params),
+                ast::Item::Struct(decl) => {
+                    self.constants(&decl.consts);
+                    self.functions_of(&decl.fns, &decl.generics);
+                }
+                ast::Item::Enum(decl) => {
+                    self.constants(&decl.consts);
+                    self.functions_of(&decl.fns, &decl.generics);
+                }
+                ast::Item::Methods(block) => {
+                    self.constants(&block.consts);
+                    self.functions_of(&block.fns, &block.generics);
+                }
+                ast::Item::Const(decl) => self.constant(decl),
+                _ => {}
+            }
+        }
+    }
+
+    fn constants(&mut self, constants: &Vec<ast::ConstDecl>) {
+        for constant in constants {
+            self.constant(constant);
+        }
+    }
+
+    /// An initializer has no parameters; a `comptime` block in it can still
+    /// bind locals.
+    fn constant(&mut self, constant: &ast::ConstDecl) {
+        self.scopes.clear();
+        self.scopes.push(Map::new());
+        self.expr(&constant.value);
+        self.scopes.clear();
+    }
+
+    fn functions_of(&mut self, fns: &Vec<ast::FnDecl>, owner_params: &Vec<ast::GenericParam>) {
+        for function in fns {
+            self.function(function, owner_params);
+        }
+    }
+
+    fn function(&mut self, function: &ast::FnDecl, owner_params: &Vec<ast::GenericParam>) {
+        if self.reports {
+            check_reserved_params(&function.generics, self.reporter);
+        }
+        for param in &function.params {
+            self.reserve_pattern(&param.pattern);
+        }
+        self.scopes.clear();
+        self.scopes.push(Map::new());
+        self.const_params(owner_params);
+        self.const_params(&function.generics);
+        for param in &function.params {
+            self.bind_all(&param.pattern);
+        }
+        self.block(&function.body);
+        self.scopes.clear();
+    }
+
+    fn const_params(&mut self, params: &Vec<ast::GenericParam>) {
+        for param in params {
+            if param.is_const() || param.is_dim() {
+                self.declare(param.name.clone(), None);
+            }
+        }
+    }
+
+    fn block(&mut self, block: &ast::Block) {
+        self.scopes.push(Map::new());
+        for statement in &block.stmts {
+            match statement {
+                ast::Stmt::Let(statement) => self.let_stmt(statement),
+                ast::Stmt::Expr(expr) => self.expr(expr),
+                ast::Stmt::Item(_) => {}
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.expr(tail);
+        }
+        let _ = self.scopes.pop();
+    }
+
+    fn let_stmt(&mut self, statement: &ast::LetStmt) {
+        if let Some(value) = &statement.value {
+            self.expr(value);
+        }
+        self.reserve_pattern(&statement.pattern);
+        self.bind_all(&statement.pattern);
+    }
+
+    /// A `let` binding, parameter or closure parameter cannot take a reserved
+    /// prelude name. Match patterns are not checked: `None` there is the
+    /// prelude variant, not a new binding.
+    fn reserve_pattern(&mut self, pattern: &ast::Pat) {
+        if self.reports {
+            check_reserved_pattern(pattern, self.reporter);
+        }
+    }
+
+    fn ident(&mut self, name: &string, span: span::Span) {
+        for index in 0..self.scopes.len() {
+            let scope = &self.scopes[self.scopes.len() - 1 - index];
+            if let Some(found) = scope.get(name) {
+                let known: Option<LocalId> = *found;
+                if let Some(id) = known {
+                    self.locals.record(name, span, id);
+                }
+                return;
+            }
+        }
+        if self.reports && !self.functions.contains(name) && !is_prelude_value(name) {
+            let message = "name not found `" + name.clone() + "`";
+            self.reporter.push(diag::Diagnostic::error("PACO-E0201", span, message));
+        }
+    }
+
+    fn exprs(&mut self, exprs: &Vec<ast::Expr>) {
+        for expr in exprs {
+            self.expr(expr);
+        }
+    }
+
+    fn expr(&mut self, expr: &ast::Expr) {
+        match expr {
+            ast::Expr::Literal(_, _) | ast::Expr::Continue(_) => {}
+            ast::Expr::Ident(name, span) => self.ident(name, *span),
+            ast::Expr::Block(block) => self.block(block),
+            ast::Expr::Unsafe(block, _) => self.block(block),
+            ast::Expr::If { condition, then_branch, else_branch, .. } => {
+                self.expr(condition);
+                self.block(then_branch);
+                if let Some(else_branch) = else_branch {
+                    self.expr(else_branch);
+                }
+            }
+            ast::Expr::Loop { body, .. } => self.block(body),
+            ast::Expr::While { condition, body, .. } => {
+                self.expr(condition);
+                self.block(body);
+            }
+            ast::Expr::Call { callee, args, .. } => {
+                self.expr(callee);
+                self.exprs(args);
+            }
+            ast::Expr::MethodCall { receiver, args, .. } => {
+                self.expr(receiver);
+                self.exprs(args);
+            }
+            ast::Expr::AssociatedCall { args, .. } => self.exprs(args),
+            ast::Expr::Tuple(items, _) | ast::Expr::Array(items, _) => self.exprs(items),
+            ast::Expr::ArrayRepeat { value, .. } => self.expr(value),
+            ast::Expr::Binary { left, right, .. } => {
+                self.expr(left);
+                self.expr(right);
+            }
+            ast::Expr::Assign { target, value, .. } => {
+                self.expr(target);
+                self.expr(value);
+            }
+            ast::Expr::Field { base, .. } => self.expr(base),
+            ast::Expr::Index { base, index, .. } => {
+                self.expr(base);
+                self.exprs(index);
+            }
+            ast::Expr::Return(Some(value), _) => self.expr(value),
+            ast::Expr::Break(Some(value), _) => self.expr(value),
+            ast::Expr::Return(None, _) | ast::Expr::Break(None, _) => {}
+            ast::Expr::Match { scrutinee, arms, .. } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    self.match_arm(arm);
+                }
+            }
+            ast::Expr::Closure { params, body, .. } => {
+                self.scopes.push(Map::new());
+                for param in params {
+                    self.reserve_pattern(&param.pattern);
+                    self.bind_all(&param.pattern);
+                }
+                self.expr(body);
+                let _ = self.scopes.pop();
+            }
+            ast::Expr::Unary { expr, .. } => self.expr(expr),
+            ast::Expr::Spawn { expr, .. } => self.expr(expr),
+            ast::Expr::Comptime { expr, .. } => self.expr(expr),
+            ast::Expr::Splice(expr, _) => self.expr(expr),
+            ast::Expr::Borrow { expr, .. } => self.expr(expr),
+            ast::Expr::Try { expr, .. } => self.expr(expr),
+            ast::Expr::Cast { expr, .. } => self.expr(expr),
+            ast::Expr::Yield(expr, _) => self.expr(expr),
+            // A `quote { .. }` template belongs to the generated code's own
+            // future scope; only its splice points reference this one.
+            ast::Expr::Quote(body, _) => self.quote_splices(body),
+            ast::Expr::Select { arms, default, .. } => {
+                for arm in arms {
+                    self.select_arm(arm);
+                }
+                if let Some(default) = default {
+                    self.block(default);
+                }
+            }
+            ast::Expr::StructLiteral { fields, .. } => {
+                for (_, value) in fields {
+                    self.expr(value);
+                }
+            }
+        }
+    }
+
+    fn match_arm(&mut self, arm: &ast::MatchArm) {
+        self.scopes.push(Map::new());
+        self.bind_all(&arm.pattern);
+        if let Some(guard) = &arm.guard {
+            self.expr(guard);
+        }
+        self.expr(&arm.body);
+        let _ = self.scopes.pop();
+    }
+
+    fn select_arm(&mut self, arm: &ast::SelectArm) {
+        self.scopes.push(Map::new());
+        match arm.timeout() {
+            Some(limit) => self.expr(limit),
+            None => self.expr(&arm.operation),
+        }
+        if let Some(binding) = &arm.binding {
+            self.reserve_pattern(binding);
+            self.bind_all(binding);
+        }
+        self.block(&arm.body);
+        let _ = self.scopes.pop();
+    }
+
+    fn bind_all(&mut self, pattern: &ast::Pat) {
+        let mut bound: Map<string, LocalId> = Map::new();
+        self.bind_pattern(pattern, &Map::new(), &mut bound);
+    }
+
+    /// Binds every name `pattern` introduces, adding it to `bound`. A name in
+    /// `alias` keeps its id: each alternative of an or-pattern after the first
+    /// reuses the first alternative's ids.
+    fn bind_pattern(
+        &mut self,
+        pattern: &ast::Pat,
+        alias: &Map<string, LocalId>,
+        bound: &mut Map<string, LocalId>,
+    ) {
+        match pattern {
+            ast::Pat::Ident(name, span) => self.bind(name, *span, alias, bound),
+            ast::Pat::Binding { name, pattern, span } => {
+                self.bind(name, *span, alias, bound);
+                self.bind_pattern(pattern, alias, bound);
+            }
+            ast::Pat::Or(alternatives, _) => {
+                let mut first: Map<string, LocalId> = Map::new();
+                self.bind_pattern(&alternatives[0], alias, &mut first);
+                for index in 1..alternatives.len() {
+                    let mut later: Map<string, LocalId> = Map::new();
+                    self.bind_pattern(&alternatives[index], &first, &mut later);
+                }
+                for (name, id) in first {
+                    bound.insert(name, id);
+                }
+            }
+            ast::Pat::Tuple(fields, _) => self.bind_patterns(fields, alias, bound),
+            ast::Pat::Enum { fields, .. } => self.bind_patterns(fields, alias, bound),
+            ast::Pat::Struct { fields, .. } => {
+                for (_, field) in fields {
+                    self.bind_pattern(field, alias, bound);
+                }
+            }
+            ast::Pat::Range { start, end, .. } => {
+                self.bind_pattern(start, alias, bound);
+                self.bind_pattern(end, alias, bound);
+            }
+            ast::Pat::Reference { pattern, .. } => self.bind_pattern(pattern, alias, bound),
+            ast::Pat::Wildcard(_) | ast::Pat::Literal(_, _) | ast::Pat::Splice(_, _) => {}
+        }
+    }
+
+    fn bind_patterns(
+        &mut self,
+        patterns: &Vec<ast::Pat>,
+        alias: &Map<string, LocalId>,
+        bound: &mut Map<string, LocalId>,
+    ) {
+        for pattern in patterns {
+            self.bind_pattern(pattern, alias, bound);
+        }
+    }
+
+    fn bind(
+        &mut self,
+        name: &string,
+        span: span::Span,
+        alias: &Map<string, LocalId>,
+        bound: &mut Map<string, LocalId>,
+    ) {
+        let id = match alias.get(name) {
+            Some(id) => {
+                self.locals.record(name, span, *id);
+                *id
+            }
+            None => self.locals.intern(name, span),
+        };
+        bound.insert(name.clone(), id);
+        self.declare(name.clone(), Some(id));
+    }
+
+    /// Puts `name` in the innermost scope.
+    fn declare(&mut self, name: string, id: Option<LocalId>) {
+        let innermost = self.scopes.len() - 1;
+        if innermost >= 0 {
+            self.scopes[innermost].insert(name, id);
+        }
+    }
+
+    fn quote_splices(&mut self, body: &ast::QuoteBody) {
+        let mut splices = Splices { found: Vec::new() };
+        ast::walk_quote_body(&mut splices, body);
+        for splice in splices.found {
+            self.expr(splice);
+        }
+        for splice in ast::template_ty_splices(body) {
+            self.expr(splice);
+        }
+    }
+}
+
+/// What a `quote` template splices in, outside its types.
+struct Splices {
+    found: Vec<&ast::Expr>,
+}
+
+methods Splices: ast::Visit {
+    fn visit_expr(&mut self, expr: &ast::Expr) {
+        match expr {
+            ast::Expr::Splice(inner, _) => self.found.push(inner),
+            ast::Expr::Quote(_, _) => {}
+            ast::Expr::Call { callee, args, .. } if is_field_splice(callee) && args.len() == 2 => {
+                self.visit_expr(&args[0]);
+                self.found.push(&args[1]);
+            }
+            _ => ast::walk_expr(&mut self, expr),
+        }
+    }
+}
+
+fn is_field_splice(callee: &ast::Expr) -> bool {
+    match callee {
+        ast::Expr::Ident(name, _) => *name == "splice_field",
+        _ => false,
+    }
+}

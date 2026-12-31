@@ -1,0 +1,341 @@
+module matching;
+
+use pacoc/ast;
+use stdlib::string;
+
+// Pattern usefulness and exhaustiveness analysis (Maranget's algorithm).
+//
+// The arms of a `match` form a matrix with one row per unguarded arm. An arm
+// is unreachable when it is not *useful* against the rows above it, and the
+// match is non-exhaustive when a row of wildcards would still be useful
+// against all of them; the witness is the value that row stands for. The
+// analysis recurses into constructor payloads, so a pattern nested at any
+// depth (`Err(E::B(_))`) is split the same way as the outermost one.
+//
+// What a type looks like -- its constructors and the types of their fields --
+// is for the caller to say through `Signature`; this module knows no type
+// checker.
+
+/// What the analysis needs to know about the types a `match` is over.
+pub trait Signature {
+    /// A handle for a type, cheap enough to clone.
+    type Ty;
+
+    /// The shape of `ty`.
+    fn shape(&self, ty: &Self::Ty) -> Shape<Self::Ty>;
+}
+
+/// How the values of a type are told apart.
+pub enum Shape<T> {
+    /// Every value is built by exactly one of these constructors, listed in
+    /// declaration order.
+    Closed(Vec<Constructor<T>>),
+    /// The integers from `min` to `max`, told apart by literals and ranges.
+    Ints { min: Position, max: Position },
+    /// Every character, told apart like integers, by code point.
+    Chars,
+    /// Values are told apart by literals alone (strings, floats), so no finite
+    /// set of arms covers them all.
+    Open,
+    /// Not analysed: a refutable pattern of this type covers nothing and is
+    /// never reported.
+    Unknown,
+
+    /// The positions of its values, for a type whose values have an order.
+    fn positions(&self) -> Vec<Piece> {
+        let mut positions: Vec<Piece> = Vec::new();
+        match self {
+            Shape::Ints { min, max } => positions.push(Piece { first: *min, last: *max }),
+            // The surrogates between the two are not characters.
+            Shape::Chars => {
+                positions.push(Piece { first: Position::new(false, 0), last: Position::new(false, 0xD7FF) });
+                positions.push(Piece { first: Position::new(false, 0xE000), last: Position::new(false, 0x10FFFF) });
+            }
+            _ => {}
+        }
+        positions
+    }
+
+    fn is_chars(&self) -> bool {
+        match self {
+            Shape::Chars => true,
+            _ => false,
+        }
+    }
+}
+
+pub struct Constructor<T> {
+    /// What a diagnostic calls it (`Shape::Circle`, `true`); empty for the one
+    /// constructor of a tuple.
+    pub name: string,
+    /// The types of its fields, in order.
+    pub fields: Vec<T>,
+    /// Their names, in the same order; empty when they have none.
+    pub names: Vec<string>,
+
+    fn applied_to(&self, fields: Vec<Pt>) -> Pt {
+        Pt::Con { name: self.name.clone(), fields, names: self.names.clone() }
+    }
+}
+
+pub struct UsefulnessReport {
+    pub unreachable_arms: Vec<UnreachableArm>,
+    pub missing_witness: Option<string>,
+}
+
+pub struct UnreachableArm {
+    pub index: i64,
+    pub witness: string,
+}
+
+pub fn analyze_match<S: Signature>(
+    arms: &Vec<ast::MatchArm>,
+    scrutinee: &S::Ty,
+    signature: &S,
+) -> UsefulnessReport where S::Ty: Clone {
+    let mut types: Vec<S::Ty> = Vec::new();
+    types.push(scrutinee.clone());
+    let mut rows: Vec<Vec<Pt>> = Vec::new();
+    let mut unreachable_arms: Vec<UnreachableArm> = Vec::new();
+
+    for index in 0..arms.len() {
+        let arm = &arms[index];
+        let lowered = lower(&arm.pattern, scrutinee, signature);
+        let reachable = match &lowered {
+            Some(pattern) => useful(&rows, &row_of(pattern), &types, signature),
+            // A pattern the analysis cannot read is only known to be dead once
+            // the arms above leave nothing to match.
+            None => missing(&rows, &types, signature).is_some(),
+        };
+        if !reachable {
+            let witness = already_covered(&rows, &lowered, &types, signature);
+            unreachable_arms.push(UnreachableArm { index, witness });
+            continue;
+        }
+        if arm.guard.is_none() {
+            if let Some(pattern) = &lowered {
+                rows.push(row_of(pattern));
+            }
+        }
+    }
+
+    let missing_witness = first_rendered(missing(&rows, &types, signature));
+    UsefulnessReport { unreachable_arms, missing_witness }
+}
+
+/// A value of type `ty` that `pattern` does not match, or `None` when it
+/// matches all of them.
+pub fn missed_by<S: Signature>(pattern: &ast::Pat, ty: &S::Ty, signature: &S) -> Option<string> where S::Ty: Clone {
+    let mut types: Vec<S::Ty> = Vec::new();
+    types.push(ty.clone());
+    let mut rows: Vec<Vec<Pt>> = Vec::new();
+    if let Some(lowered) = lower(pattern, ty, signature) {
+        rows.push(row_of(&lowered));
+    }
+    first_rendered(missing(&rows, &types, signature))
+}
+
+fn first_rendered(witness: Option<Vec<Pt>>) -> Option<string> {
+    match witness {
+        Some(patterns) => if patterns.is_empty() { None } else { Some(render(&patterns[0])) },
+        None => None,
+    }
+}
+
+/// Whether some value matches `pattern` (one pattern per column of `types`)
+/// that no row matches.
+fn useful<S: Signature>(rows: &Vec<Vec<Pt>>, pattern: &Vec<Pt>, types: &Vec<S::Ty>, signature: &S) -> bool where S::Ty: Clone {
+    if pattern.is_empty() || types.is_empty() {
+        return rows.is_empty();
+    }
+    let rows = expand_or(rows);
+    let head = &pattern[0];
+    match head {
+        Pt::Or(alternatives) => {
+            for alternative in alternatives {
+                if useful(&rows, &joined(&row_of(alternative), pattern), types, signature) {
+                    return true;
+                }
+            }
+            false
+        }
+        Pt::Con { name, fields, .. } => {
+            if let Shape::Closed(constructors) = signature.shape(&types[0]) {
+                for constructor in &constructors {
+                    if constructor.name == *name {
+                        let specialized = specialize(&rows, name, constructor.fields.len());
+                        let columns = joined_types(&constructor.fields, types);
+                        return useful(&specialized, &joined(fields, pattern), &columns, signature);
+                    }
+                }
+            }
+            true
+        }
+        Pt::Value(_) => {
+            let mut covering: Vec<Vec<Pt>> = Vec::new();
+            for row in &rows {
+                if covers(&row[0], head) {
+                    covering.push(rest_of(row));
+                }
+            }
+            useful(&covering, &rest_of(pattern), &rest_types(types), signature)
+        }
+        Pt::Range(range) => {
+            let mut within: Vec<Piece> = Vec::new();
+            for part in signature.shape(&types[0]).positions() {
+                if let Some(clipped) = range.clip(&part) {
+                    within.push(clipped);
+                }
+            }
+            // A range that holds no value of the type has its own error.
+            within.is_empty() || useful_in_a_piece(&rows, &within, pattern, types, signature)
+        }
+        Pt::Wild => {
+            let shape = signature.shape(&types[0]);
+            let positions = shape.positions();
+            if !positions.is_empty() {
+                return useful_in_a_piece(&rows, &positions, pattern, types, signature);
+            }
+            if let Shape::Closed(constructors) = shape {
+                if all_present(&rows, &constructors) {
+                    for constructor in &constructors {
+                        let arity = constructor.fields.len();
+                        let specialized = specialize(&rows, &constructor.name, arity);
+                        let columns = joined_types(&constructor.fields, types);
+                        if useful(&specialized, &joined(&wilds(arity), pattern), &columns, signature) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+            useful(&default_rows(&rows), &rest_of(pattern), &rest_types(types), signature)
+        }
+    }
+}
+
+/// `useful`, for the values of the first column that are in `parts`.
+fn useful_in_a_piece<S: Signature>(
+    rows: &Vec<Vec<Pt>>,
+    parts: &Vec<Piece>,
+    pattern: &Vec<Pt>,
+    types: &Vec<S::Ty>,
+    signature: &S,
+) -> bool where S::Ty: Clone {
+    for piece in split(rows, parts) {
+        if useful(&rows_over(rows, &piece), &rest_of(pattern), &rest_types(types), signature) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A value, one pattern per column of `types`, that no row matches.
+fn missing<S: Signature>(rows: &Vec<Vec<Pt>>, types: &Vec<S::Ty>, signature: &S) -> Option<Vec<Pt>> where S::Ty: Clone {
+    if types.is_empty() {
+        return if rows.is_empty() { Some(Vec::new()) } else { None };
+    }
+    let rows = expand_or(rows);
+    let shape = signature.shape(&types[0]);
+    let positions = shape.positions();
+    if !positions.is_empty() {
+        for piece in split(&rows, &positions) {
+            if let Some(rest) = missing(&rows_over(&rows, &piece), &rest_types(types), signature) {
+                return Some(with_head(piece.pattern(&positions, shape.is_chars()), rest));
+            }
+        }
+        return None;
+    }
+    if let Shape::Closed(constructors) = shape {
+        for constructor in &constructors {
+            let witness = missing_constructor(&rows, constructor, types, signature);
+            if witness.is_some() {
+                return witness;
+            }
+        }
+        return None;
+    }
+    match missing(&default_rows(&rows), &rest_types(types), signature) {
+        Some(rest) => Some(with_head(Pt::Wild, rest)),
+        None => None,
+    }
+}
+
+/// `missing`, for the values `constructor` builds.
+fn missing_constructor<S: Signature>(
+    rows: &Vec<Vec<Pt>>,
+    constructor: &Constructor<S::Ty>,
+    types: &Vec<S::Ty>,
+    signature: &S,
+) -> Option<Vec<Pt>> where S::Ty: Clone {
+    let arity = constructor.fields.len();
+    if !is_present(rows, &constructor.name) {
+        // No row names it, so only the wildcard rows can match it; its fields
+        // are not looked at, which is what keeps a recursive type finite.
+        return match missing(&default_rows(rows), &rest_types(types), signature) {
+            Some(rest) => Some(with_head(constructor.applied_to(wilds(arity)), rest)),
+            None => None,
+        };
+    }
+    let specialized = specialize(rows, &constructor.name, arity);
+    match missing(&specialized, &joined_types(&constructor.fields, types), signature) {
+        Some(witness) => {
+            let mut fields: Vec<Pt> = Vec::new();
+            let mut rest: Vec<Pt> = Vec::new();
+            for pattern in witness {
+                if fields.len() < arity {
+                    fields.push(pattern);
+                } else {
+                    rest.push(pattern);
+                }
+            }
+            Some(with_head(constructor.applied_to(fields), rest))
+        }
+        None => None,
+    }
+}
+
+/// What a diagnostic says covers an unreachable arm.
+fn already_covered<S: Signature>(
+    rows: &Vec<Vec<Pt>>,
+    pattern: &Option<Pt>,
+    types: &Vec<S::Ty>,
+    signature: &S,
+) -> string where S::Ty: Clone {
+    for row in rows {
+        if is_wild(&row[0]) {
+            return "_";
+        }
+    }
+    if signature.shape(&types[0]).positions().is_empty() && missing(rows, types, signature).is_none() {
+        return "all constructors";
+    }
+    match pattern {
+        Some(pattern) => render(pattern),
+        None => "_",
+    }
+}
+
+fn all_present<T>(rows: &Vec<Vec<Pt>>, constructors: &Vec<Constructor<T>>) -> bool {
+    for constructor in constructors {
+        if !is_present(rows, &constructor.name) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `fields` before the types of every column but the first.
+fn joined_types<T: Clone>(fields: &Vec<T>, types: &Vec<T>) -> Vec<T> {
+    let mut columns = fields.clone();
+    columns.extend(rest_types(types));
+    columns
+}
+
+fn rest_types<T: Clone>(types: &Vec<T>) -> Vec<T> {
+    let mut rest: Vec<T> = Vec::new();
+    for index in 1..types.len() {
+        rest.push(types[index].clone());
+    }
+    rest
+}

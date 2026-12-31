@@ -1,0 +1,49 @@
+struct Token { kind: i64, start: i64 }
+struct Reporter { count: i64 }
+struct Parser {
+    source: &string,
+    reporter: &mut Reporter,
+    depth: i64,
+
+    fn count(&mut self, into: &mut i64) {
+        self.depth += 1;
+        *into += 1;
+    }
+
+    fn fill(&mut self, into: &mut Vec<Token>) {
+        into.push(Token { kind: self.depth, start: self.depth });
+        self.reporter.count += 1;
+    }
+
+    fn known(&self, names: &Vec<Token>) -> i64 {
+        names.len()
+    }
+
+    fn skip(&mut self, seen: &Vec<Token>) {
+        self.depth += self.known(seen);
+    }
+
+    fn nested<T>(&mut self, parse: fn(&mut Parser) -> T) -> T {
+        self.depth += 1;
+        let result = parse(&mut self);
+        self.depth -= 1;
+        result
+    }
+
+    fn run(&mut self) -> i64 {
+        let mut n = 0;
+        self.count(&mut n);
+        let mut tokens: Vec<Token> = Vec::new();
+        self.fill(&mut tokens);
+        self.skip(&Vec::new());
+        let twice = 2;
+        n += self.nested(|p: &mut Parser| p.depth * twice);
+        n + tokens.len()
+    }
+}
+fn main() {
+    let text = "abc";
+    let mut reporter = Reporter { count: 0 };
+    let mut p = Parser { source: &text, reporter: &mut reporter, depth: 0 };
+    print(p.run());
+}

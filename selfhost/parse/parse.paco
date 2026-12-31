@@ -20,20 +20,18 @@ pub struct ParseError {}
 
 pub fn parse_module(tokens: Vec<lex::Token>, reporter: &mut diag::Reporter) -> Result<ast::Module, ParseError> {
     let mut parser = Parser {
-        tokens,
-        reporter: diag::Reporter::new(),
+        tokens: &tokens,
+        reporter,
         current: 0,
-        allow_struct_literals: Rc::new(Cell::new(true)),
+        allow_struct_literals: true,
         allow_existentials: false,
         allow_assoc_bindings: false,
-        nesting: Rc::new(Cell::new(0)),
-        chain: Rc::new(Cell::new(0)),
+        nesting: 0,
+        chain: 0,
         quotes: 0,
         for_depth: 0
     };
-    let parsed = parser.parse_module();
-    reporter.append(parser.reporter);
-    let mut module_ = parsed?;
+    let mut module_ = parser.parse_module()?;
     add_default_blocks(&mut module_);
     expand_self(&mut module_);
     Ok(module_)
@@ -62,16 +60,12 @@ struct Arguments {
 }
 
 struct Parser {
-    // shortcut: #643, what `with_struct_literals` and `nested` put back after
-    // their callback is in cells.
-    // shortcut: #531, a struct that holds borrows can't lend its methods a
-    // local, so the parser owns the tokens and its own reporter.
-    tokens: Vec<lex::Token>,
-    reporter: diag::Reporter,
+    tokens: &Vec<lex::Token>,
+    reporter: &mut diag::Reporter,
     current: i64,
     /// Off in the header of an `if`, `while`, `for` or `match`, where a
     /// literal's `{` would open the body; on again inside brackets.
-    allow_struct_literals: Rc<Cell<bool>>,
+    allow_struct_literals: bool,
     /// Inside a return or field type, where `?b` may name a dimension.
     allow_existentials: bool,
     /// Inside a bound, whose arguments may be `Item = Type`.
@@ -79,10 +73,10 @@ struct Parser {
     /// How many `for` bodies this is in, which tells their cursors apart.
     for_depth: i64,
     /// How many levels are open here; see `MAX_NESTING`.
-    nesting: Rc<Cell<i64>>,
+    nesting: i64,
     /// A bound on the height of the expressions parsed so far at this level;
     /// see `MAX_CHAIN`.
-    chain: Rc<Cell<i64>>,
+    chain: i64,
     /// How many `quote` templates enclose this point, less the splices that
     /// step back out of one.
     quotes: i64,
@@ -1088,10 +1082,10 @@ struct Parser {
 
     fn expr(&mut self) -> Result<ast::Expr, ParseError> {
         // The expressions of a block or a list are side by side: the tallest counts.
-        let outer = self.chain.get().get();
-        self.chain.set(0);
+        let outer = self.chain;
+        self.chain = 0;
         let result = self.assignment();
-        self.chain.set(max(outer, self.chain.get().get()));
+        self.chain = max(outer, self.chain);
         result
     }
 
@@ -1443,7 +1437,7 @@ struct Parser {
     /// splice is returned as it is.
     fn spliced_type_head(&mut self) -> Result<ast::Expr, ParseError> {
         let (inner, span) = self.splice_after_hash()?;
-        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+        if self.allow_struct_literals && self.matches(lex::TokenKind::LeftBrace) {
             return self.struct_literal(ast::Ty::Splice(Box::new(inner), span));
         }
         if !self.matches(lex::TokenKind::ColonColon) {
@@ -1455,7 +1449,7 @@ struct Parser {
         }
         let function = self.consume_identifier("expected associated item name")?;
         let name_span = self.previous().span;
-        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+        if self.allow_struct_literals && self.matches(lex::TokenKind::LeftBrace) {
             let name = ast::Expr::Literal(ast::Literal::String(function), self.previous().span);
             return self.spliced_variant_literal(ty, name);
         }
@@ -1480,7 +1474,7 @@ struct Parser {
     /// splice becomes `args[0]` under the `SPLICED_NAME` function.
     fn spliced_associated_call(&mut self, ty: ast::Ty) -> Result<ast::Expr, ParseError> {
         let name = self.splice_expr()?;
-        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+        if self.allow_struct_literals && self.matches(lex::TokenKind::LeftBrace) {
             return self.spliced_variant_literal(ty, name);
         }
         let called = self.check(lex::TokenKind::LeftParen);
@@ -1537,7 +1531,7 @@ struct Parser {
             path.push(segment);
         }
 
-        if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+        if self.allow_struct_literals && self.matches(lex::TokenKind::LeftBrace) {
             return self.struct_literal(type_path(path, args, span));
         }
         if self.matches(lex::TokenKind::ColonColon) {
@@ -1546,7 +1540,7 @@ struct Parser {
             }
             let function = self.consume_identifier("expected associated item name")?;
             let name_span = self.previous().span;
-            if self.allow_struct_literals.get().get() && self.matches(lex::TokenKind::LeftBrace) {
+            if self.allow_struct_literals && self.matches(lex::TokenKind::LeftBrace) {
                 path.push(function);
                 return self.struct_literal(type_path(path, args, self.span_from(span.start())));
             }
@@ -2161,35 +2155,32 @@ struct Parser {
         allowed: bool,
         parse: fn(&mut Parser) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        let struct_literals = self.allow_struct_literals.clone();
-        let outer = struct_literals.get().get();
-        struct_literals.set(allowed);
+        let outer = self.allow_struct_literals;
+        self.allow_struct_literals = allowed;
         let result = self.nested(parse);
-        struct_literals.set(outer);
+        self.allow_struct_literals = outer;
         result
     }
 
     /// Parses something one level deeper than what it is in.
     fn nested<T>(&mut self, parse: fn(&mut Parser) -> Result<T, ParseError>) -> Result<T, ParseError> {
-        if self.nesting.get().get() == MAX_NESTING {
+        if self.nesting == MAX_NESTING {
             self.too_deep();
             return Err(ParseError {});
         }
-        let nesting = self.nesting.clone();
-        let chain = self.chain.clone();
-        let outer = chain.get().get();
-        chain.set(0);
-        nesting.set(nesting.get().get() + 1);
+        let outer = self.chain;
+        self.chain = 0;
+        self.nesting += 1;
         let result = parse(&mut self);
-        nesting.set(nesting.get().get() - 1);
-        chain.set(max(outer, chain.get().get() + 1));
+        self.nesting -= 1;
+        self.chain = max(outer, self.chain + 1);
         result
     }
 
     /// Counts one more link of a chain.
     fn link(&mut self) -> Result<(), ParseError> {
-        self.chain.set(self.chain.get().get() + 1);
-        if self.chain.get().get() > MAX_CHAIN {
+        self.chain += 1;
+        if self.chain > MAX_CHAIN {
             self.too_deep();
             return Err(ParseError {});
         }

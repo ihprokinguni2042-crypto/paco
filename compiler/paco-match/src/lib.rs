@@ -466,6 +466,10 @@ fn lower<S: Signature>(pattern: &Pat, ty: &S::Ty, signature: &S) -> Option<Pt> {
             let Some(constructor) = variant else {
                 return is_irrefutable_pattern(pattern).then_some(Pt::Wild);
             };
+            // The fields of `Line(i64)` have no names for `Line { x }` to give.
+            if constructor.names.len() != constructor.fields.len() {
+                return None;
+            }
             // A field the pattern leaves out (`..`) matches anything.
             let fields = constructor.names.iter().zip(&constructor.fields).map(|(name, ty)| {
                 match fields.iter().find(|(field, _)| field == name) {

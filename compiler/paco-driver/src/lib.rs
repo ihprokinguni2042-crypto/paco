@@ -6,6 +6,7 @@ use std::{
     path::{Component, PathBuf},
 };
 
+mod analysis;
 mod bodies;
 pub mod cache;
 mod deep_stack;
@@ -13,9 +14,11 @@ pub mod git;
 mod guide;
 mod json;
 mod lowering;
+mod lsp;
 pub mod manifest;
 mod module_names;
 pub mod pkg_cache;
+mod query;
 mod resolve;
 pub mod safetensors;
 #[cfg(test)]
@@ -25,6 +28,7 @@ mod unstable;
 
 pub use deep_stack::with_deep_stack;
 pub use json::{RUN_HAS_NO_JSON, run_json, usage_error};
+pub use query::QueryCommands;
 
 use clap::{Parser, Subcommand};
 use paco_diag::{Diagnostic, Reporter, Severity};
@@ -32,7 +36,7 @@ use paco_span::{SourceMap, Span};
 use paco_syntax::{
     ast::{AttributeArg, Expr, FnDecl, GenericParam, GenericParamKind, Item, Literal, Module, Ty, UsePathKind},
     lex::{Token, TokenKind, lex, lex_with_comments},
-    parse::{expr_span, parse_unplaced, parse_written_module},
+    parse::{expr_span, parse_module_recovering, parse_unplaced, parse_written_module},
     place::{number_generated, place_module},
 };
 use serde_json::json;
@@ -146,6 +150,28 @@ pub enum Commands {
         /// A topic the overview lists, such as `ownership`.
         topic: Option<String>,
     },
+    /// Answers an editor over stdin and stdout, with the Language Server
+    /// Protocol. An editor's extension starts it.
+    Lsp {
+        /// What some editors add to every server they start; it changes nothing.
+        #[arg(long, hide = true)]
+        stdio: bool,
+    },
+    /// Answers one question about a program, always in the JSON of `--json`.
+    Query {
+        #[command(subcommand)]
+        command: QueryCommands,
+    },
+    /// Prints the edits that rename a definition in the whole project, in the
+    /// JSON of `--json`. It refuses when the program would mean something else.
+    Rename {
+        /// `<file>:<line>:<column>`, or a path such as `geo/shape::area`.
+        symbol: String,
+        new_name: String,
+        /// Makes the edits.
+        #[arg(long)]
+        write: bool,
+    },
     /// Prints the type of every `let` that has dimensions, and where each
     /// dimension name was bound.
     Shapes {
@@ -196,6 +222,11 @@ fn emit(reporter: &Reporter, sources: &SourceMap) -> String {
 }
 
 impl Commands {
+    /// Whether it prints what `--json` does also without the flag.
+    pub fn is_for_tools(&self) -> bool {
+        matches!(self, Commands::Query { .. } | Commands::Rename { .. })
+    }
+
     pub fn denies_warnings(&self) -> bool {
         match self {
             Commands::Build { deny_warnings, .. }
@@ -467,7 +498,7 @@ pub struct DriverOutput {
 }
 
 pub fn run(cli: Cli) -> Result<DriverOutput, String> {
-    if !cli.json {
+    if !cli.json && !cli.command.is_for_tools() {
         return deep_stack::with_deep_stack(|| run_command(cli));
     }
     if matches!(cli.command, Commands::Run { .. }) {
@@ -529,7 +560,16 @@ fn run_command(cli: Cli) -> Result<DriverOutput, String> {
         Commands::Guide { topic } => {
             guide::guide(topic.as_deref()).map(|stdout| DriverOutput { stdout, stderr: String::new() })
         }
+        Commands::Query { command } => query::query(&command),
+        Commands::Rename { symbol, new_name, write } => query::rename(&symbol, &new_name, write),
         Commands::Shapes { file } => shapes_file(file),
+        Commands::Lsp { .. } if json::active() => {
+            Err("`paco lsp` always speaks JSON-RPC and takes no --json".to_string())
+        }
+        Commands::Lsp { .. } => match lsp::serve(std::io::stdin(), std::io::stdout().lock()) {
+            0 => Ok(DriverOutput { stdout: String::new(), stderr: String::new() }),
+            _ => Err("the editor closed `paco lsp` without a `shutdown` request".to_string()),
+        },
         Commands::Test { path, filter, backend, bench, .. } => {
             test_command(path, filter, backend.unwrap_or(BackendChoice::Cranelift), bench)
         }
@@ -1146,7 +1186,8 @@ struct ParsedFile {
 }
 
 fn parse_file(path: &std::path::Path, sources: &mut SourceMap, reporter: &mut Reporter) -> Result<ParsedFile, String> {
-    let source = fs::read_to_string(path).map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
+    let source =
+        analysis::read_source(path).map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
     parse_source(path, source, sources, reporter)
 }
 
@@ -1184,7 +1225,7 @@ fn parse_module_dir(
         merged.items.extend(module.items);
         heads.extend(file_heads);
     }
-    if reporter.has_errors() {
+    if reporter.has_errors() && !analysis::is_running() {
         return Err(emit(reporter, sources));
     }
     Ok((merged, heads))
@@ -1283,11 +1324,20 @@ fn parse_source(
 ) -> Result<ParsedFile, String> {
     let file_id = sources.add_file(path.display().to_string(), source);
     let source_ref = sources.source(file_id).unwrap_or("");
+    let errors_before = reporter.diagnostics().len();
     let (tokens, comments, bodies) = bodies::lex(path, source_ref, file_id, reporter);
-    if reporter.has_errors() {
+    let is_unreadable = reporter.diagnostics().len() > errors_before;
+    let recovers = analysis::is_running();
+    if reporter.has_errors() && !recovers {
         return Err(reporter.emit_to_string(sources));
     }
-    let mut module = parse_unplaced(&tokens, reporter).map_err(|_| reporter.emit_to_string(sources))?;
+    let mut module = if recovers {
+        // What a character that isn't Paco does to the parser says nothing new.
+        let mut unread = Reporter::new();
+        parse_module_recovering(&tokens, if is_unreadable { &mut unread } else { reporter })
+    } else {
+        parse_unplaced(&tokens, reporter).map_err(|_| reporter.emit_to_string(sources))?
+    };
     for span in paco_syntax::doc_comments::misplaced_doc_comments(&module, source_ref, &comments) {
         reporter.push(Diagnostic::error(
             "PACO-E0116",
@@ -1295,7 +1345,7 @@ fn parse_source(
             "a `///` comment must document an item, field, variant or method",
         ));
     }
-    if reporter.has_errors() {
+    if reporter.has_errors() && !recovers {
         return Err(reporter.emit_to_string(sources));
     }
     let heads = qualified_heads(&tokens, &module);
@@ -1430,7 +1480,19 @@ fn discover_uses(
     let mut bound: HashMap<&str, PathBuf> = HashMap::new();
     for item in &module.items {
         let Item::Use(decl) = item else { continue };
-        let path = discover_one(decl, ctx, discovered, resolved, on_stack, sources, reporter)?;
+        let (depth, errors) = (on_stack.len(), reporter.diagnostics().len());
+        let path = match discover_one(decl, ctx, discovered, resolved, on_stack, sources, reporter) {
+            Ok(path) => path,
+            Err(message) if analysis::is_running() => {
+                on_stack.truncate(depth);
+                if reporter.diagnostics().len() == errors {
+                    reporter.push(Diagnostic::error("", decl.span, message));
+                }
+                uses.push(PathBuf::new());
+                continue;
+            }
+            Err(message) => return Err(message),
+        };
         let name = module_names::bound_name(decl);
         if bound.insert(name, path.clone()).is_some_and(|other| other != path) {
             reporter.push(
@@ -2009,7 +2071,7 @@ fn load_prelude_from(std_root: &std::path::Path, sources: &mut SourceMap) -> Res
     let mut merged_items = Vec::new();
     let mut reporter = Reporter::new();
     for path in entries {
-        let source = match fs::read_to_string(&path) {
+        let source = match analysis::read_source(&path) {
             Ok(source) => source,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("failed to read `{}`: {error}", path.display())),
@@ -2270,6 +2332,11 @@ fn add_source_inputs(inputs: &mut Vec<cache::Input>, sources: &SourceMap) {
     }
 }
 
+fn shape_for_codegen(bodies: &mut [(String, paco_mir::Body)], layouts: &paco_mir::TypeLayouts<'_>) {
+    paco_mir::share_exits(bodies, layouts);
+    paco_mir::forward_moves(bodies);
+}
+
 /// Runs the resolve → prelude → lower → codegen → link pipeline `compile`
 /// runs, against an already-built `module` instead of one read fresh from
 /// a single file on disk — `compile`'s own analogue of how
@@ -2403,7 +2470,7 @@ fn prepare_bodies(
     layouts: &paco_mir::TypeLayouts<'_>,
 ) {
     paco_mir::lower_c_abi(bodies, externs, layouts);
-    paco_mir::share_exits(bodies, layouts);
+    shape_for_codegen(bodies, layouts);
     paco_mir::name_outlined(bodies);
 }
 
@@ -2731,53 +2798,79 @@ fn can_check_without_bodies(
     bodies::is_same(modules.into_iter(), project_files)
 }
 
-/// The part of `paco check` after the type and borrow checks: evaluates the
-/// program's compile-time code when it has any. With `build` it lowers every
-/// program, for that profile.
-fn finish_check(program: CheckedProgram, build: Option<paco_mir::Profile>) -> Result<DriverOutput, String> {
-    let CheckedProgram { sources, module, mut reporter, discovered, prelude, mut output } = program;
-    let mut modules: Vec<&Module> = vec![&module];
+/// The part of `paco check` after the type and borrow checks.
+fn finish_check(mut program: CheckedProgram, build: Option<paco_mir::Profile>) -> Result<DriverOutput, String> {
+    evaluate_comptime(&mut program, build).map_err(|()| emit(&program.reporter, &program.sources))?;
+    let CheckedProgram { sources, reporter, output, .. } = program;
+    reject_warnings(&reporter, &sources)?;
+    let stderr = if reporter.diagnostics().is_empty() { output.stderr } else { emit(&reporter, &sources) };
+    Ok(DriverOutput { stdout: output.stdout, stderr })
+}
+
+/// Evaluates the program's compile-time code when it has any, and reports what
+/// is wrong with it. With `build` it lowers every program, for that profile.
+fn evaluate_comptime(program: &mut CheckedProgram, build: Option<paco_mir::Profile>) -> Result<(), ()> {
+    let CheckedProgram { sources, module, reporter, discovered, prelude, output } = program;
+    let (sources, module, discovered) = (&*sources, &*module, &*discovered);
+    let mut modules: Vec<&Module> = vec![module];
     modules.extend(discovered.iter().map(|file| &file.module));
     modules.extend(prelude.as_ref());
     if !reporter.has_errors() && (build.is_some() || lowers_in_check(&modules)) {
         if bodies::needs_every_body() {
-            return Err(String::new());
+            return Err(());
         }
-        let mut imports = visible_imports(&module, &discovered);
+        let mut imports = visible_imports(module, discovered);
         imports.extend(prelude.as_ref().map(|prelude| (String::new(), prelude)));
         let mut layout_imports = imports.clone();
         layout_imports.extend(discovered.iter().map(|file| (file.qualifier.clone(), &file.module)));
-        let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(&module, &layout_imports);
-        let mut externs = program_extern_signatures(&module, &discovered, &layouts);
-        let checked = run_check_pipeline(&module, &imports, &mut reporter).map_err(|_| emit(&reporter, &sources))?;
-        let mut contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
-            .map_err(|_| emit(&reporter, &sources))?;
-        label_origins(&mut contexts, &sources);
+        let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(module, &layout_imports);
+        let mut externs = program_extern_signatures(module, discovered, &layouts);
+        let checked = run_check_pipeline(module, &imports, reporter).map_err(|_| ())?;
+        let mut contexts =
+            module_contexts(module, checked, &imports, discovered, prelude.as_ref(), reporter).map_err(|_| ())?;
+        label_origins(&mut contexts, sources);
         layouts.set_impls(contexts[0].registry.shared_impls());
         let lowered = lowering::lower_evaluating_comptime(
             &contexts,
             &layouts,
             &externs,
             &modules,
-            &sources,
+            sources,
             build.unwrap_or(paco_mir::Profile::Debug),
-            &mut reporter,
-            &mut output,
+            reporter,
+            output,
         )
-        .map_err(|_| emit(&reporter, &sources))?;
+        .map_err(|_| ())?;
         if build.is_some() {
             let mut bodies = lowered.bodies;
             paco_mir::lower_c_abi(&mut bodies, &mut externs, &layouts);
-            paco_mir::share_exits(&mut bodies, &layouts);
+            shape_for_codegen(&mut bodies, &layouts);
         }
     }
-    reject_warnings(&reporter, &sources)?;
-    let stderr = if reporter.diagnostics().is_empty() { output.stderr } else { emit(&reporter, &sources) };
-    Ok(DriverOutput { stdout: output.stdout, stderr })
+    Ok(())
 }
 
 fn format_file(file: PathBuf, write: bool) -> Result<DriverOutput, String> {
     let source = fs::read_to_string(&file).map_err(|error| format!("failed to read `{}`: {error}", file.display()))?;
+    let formatted = format_source(&file, &source)?;
+
+    let mut report = json!({
+        "type": "format", "file": file.display().to_string(), "changed": formatted != source,
+    });
+    if !write {
+        report["formatted"] = json!(formatted);
+    }
+    json::push(&report);
+    if write {
+        fs::write(&file, &formatted).map_err(|error| format!("failed to write `{}`: {error}", file.display()))?;
+        Ok(DriverOutput { stdout: String::new(), stderr: String::new() })
+    } else {
+        Ok(DriverOutput { stdout: formatted, stderr: String::new() })
+    }
+}
+
+/// `source`, the text of `file`, in the canonical format.
+fn format_source(file: &std::path::Path, source: &str) -> Result<String, String> {
     let mut sources = SourceMap::new();
     let file_id = sources.add_file(file.display().to_string(), source);
     let source_ref = sources.source(file_id).unwrap_or("");
@@ -2818,19 +2911,7 @@ fn format_file(file: PathBuf, write: bool) -> Result<DriverOutput, String> {
         return Err(format!("internal error: formatter would change comments in {}", file.display()));
     }
 
-    let mut report = json!({
-        "type": "format", "file": file.display().to_string(), "changed": formatted != source_ref,
-    });
-    if !write {
-        report["formatted"] = json!(formatted);
-    }
-    json::push(&report);
-    if write {
-        fs::write(&file, &formatted).map_err(|error| format!("failed to write `{}`: {error}", file.display()))?;
-        Ok(DriverOutput { stdout: String::new(), stderr: String::new() })
-    } else {
-        Ok(DriverOutput { stdout: formatted, stderr: String::new() })
-    }
+    Ok(formatted)
 }
 
 fn find_grad_call(module: &Module) -> Option<paco_span::Span> {
