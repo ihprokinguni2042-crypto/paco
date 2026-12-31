@@ -1,5 +1,7 @@
 /target
 /build
+# What `paco build` leaves next to a conformance case.
+/tests/conformance/**/input
 **/*.rs.bk
 *.o
 *.a
