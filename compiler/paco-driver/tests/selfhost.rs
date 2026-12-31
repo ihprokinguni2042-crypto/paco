@@ -1,5 +1,5 @@
-//! `selfhost/`, the front end written in Paco (#293), prints what the Rust one
-//! does for every Paco file of the repository.
+//! `selfhost/`, the compiler written in Paco (#293), prints what the Rust one
+//! does for every Paco file of the repository, as far as it goes.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,6 +8,21 @@ use crate::scratch::{Scratch, dir};
 
 #[path = "../../paco-syntax/examples/dump.rs"]
 mod dump;
+#[path = "../../paco-match/examples/dump_matches.rs"]
+mod dump_matches;
+#[path = "../../paco-resolve/examples/dump_names.rs"]
+mod dump_names;
+
+const COMMANDS: [&str; 5] = ["tokens", "ast", "resolve", "locals", "matches"];
+
+/// What the Rust compiler prints for `pacoc <command> <path>`.
+fn expected(command: &str, path: &str, source: &str) -> Result<String, String> {
+    match command {
+        "tokens" | "ast" => dump::run(command, path, source),
+        "matches" => dump_matches::run(command, path, source),
+        _ => dump_names::run(command, path, source),
+    }
+}
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -58,7 +73,7 @@ fn build(flags: &[&str]) -> Scratch {
 fn difference(pacoc: &Path, command: &str, file: &Path) -> Option<String> {
     let path = file.to_str().expect("path should be UTF-8");
     let source = std::fs::read_to_string(file).expect("source should be readable");
-    let (stdout, stderr, status) = match dump::run(command, path, &source) {
+    let (stdout, stderr, status) = match expected(command, path, &source) {
         Ok(text) => (text, String::new(), 0),
         Err(diagnostics) => (String::new(), diagnostics, 1),
     };
@@ -100,7 +115,7 @@ fn the_front_end_in_paco_prints_what_the_rust_one_does() {
                 .map(|files| {
                     scope.spawn(|| {
                         paco_driver::with_deep_stack(|| {
-                            let runs = files.iter().flat_map(|file| ["tokens", "ast"].map(|command| (command, file)));
+                            let runs = files.iter().flat_map(|file| COMMANDS.map(|command| (command, file)));
                             runs.filter_map(|(command, file)| difference(&pacoc, command, file)).collect::<Vec<_>>()
                         })
                     })

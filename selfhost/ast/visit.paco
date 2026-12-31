@@ -1,0 +1,344 @@
+module ast;
+
+/// Reads a syntax tree: each method walks into its node unless a type
+/// defines it otherwise.
+pub trait Visit {
+    fn visit_module(&mut self, module_: &Module) {
+        walk_module(&mut self, module_);
+    }
+
+    fn visit_item(&mut self, item: &Item) {
+        walk_item(&mut self, item);
+    }
+
+    fn visit_fn_decl(&mut self, function: &FnDecl) {
+        walk_fn_decl(&mut self, function);
+    }
+
+    fn visit_block(&mut self, block: &Block) {
+        walk_block(&mut self, block);
+    }
+
+    fn visit_stmt(&mut self, statement: &Stmt) {
+        walk_stmt(&mut self, statement);
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        walk_expr(&mut self, expr);
+    }
+
+    fn visitliteral(&mut self, literal: &Literal) {}
+}
+
+/// A `quote` template's body: its item, its expression, its field's value,
+/// or its arm.
+pub fn walk_quote_body<V: Visit>(visitor: &mut V, body: &QuoteBody) {
+    match body {
+        QuoteBody::Item(item) => visitor.visit_item(item),
+        QuoteBody::Expr(expr) => visitor.visit_expr(expr),
+        QuoteBody::Field(_, expr) => visitor.visit_expr(expr),
+        QuoteBody::Arm(arm) => walk_arm(visitor, arm),
+    }
+}
+
+/// A match arm's splices, then its guard and its body.
+pub fn walk_arm<V: Visit>(visitor: &mut V, arm: &MatchArm) {
+    for splice in pat_splices(&arm.pattern) {
+        visitor.visit_expr(splice);
+    }
+    if let Some(guard) = &arm.guard {
+        visitor.visit_expr(guard);
+    }
+    visitor.visit_expr(&arm.body);
+}
+
+pub fn walk_module<V: Visit>(visitor: &mut V, module_: &Module) {
+    for item in &module_.items {
+        visitor.visit_item(item);
+    }
+}
+
+pub fn walk_item<V: Visit>(visitor: &mut V, item: &Item) {
+    match item {
+        Item::Fn(function) => visitor.visit_fn_decl(function),
+        Item::Struct(decl) => {
+            for method in &decl.fns {
+                visitor.visit_fn_decl(method);
+            }
+            for constant in &decl.consts {
+                visitor.visit_expr(&constant.value);
+            }
+        }
+        Item::Enum(decl) => {
+            for method in &decl.fns {
+                visitor.visit_fn_decl(method);
+            }
+            for constant in &decl.consts {
+                visitor.visit_expr(&constant.value);
+            }
+        }
+        Item::Methods(decl) => {
+            for method in &decl.fns {
+                visitor.visit_fn_decl(method);
+            }
+            for constant in &decl.consts {
+                visitor.visit_expr(&constant.value);
+            }
+        }
+        Item::Const(constant) => visitor.visit_expr(&constant.value),
+        Item::Trait(_) | Item::Use(_) | Item::Extern(_) => {}
+    }
+}
+
+pub fn walk_fn_decl<V: Visit>(visitor: &mut V, function: &FnDecl) {
+    visitor.visit_block(&function.body);
+}
+
+pub fn walk_block<V: Visit>(visitor: &mut V, block: &Block) {
+    for statement in &block.stmts {
+        visitor.visit_stmt(statement);
+    }
+    if let Some(tail) = &block.tail {
+        visitor.visit_expr(tail);
+    }
+}
+
+pub fn walk_stmt<V: Visit>(visitor: &mut V, statement: &Stmt) {
+    match statement {
+        Stmt::Let(statement) => {
+            if let Some(value) = &statement.value {
+                visitor.visit_expr(value);
+            }
+        }
+        Stmt::Expr(expr) => visitor.visit_expr(expr),
+        Stmt::Item(item) => visitor.visit_item(item),
+    }
+}
+
+pub fn walk_expr<V: Visit>(visitor: &mut V, expr: &Expr) {
+    match expr {
+        Expr::Literal(literal, _) => visitor.visitliteral(literal),
+        Expr::Ident(_, _) | Expr::Continue(_) => {}
+        Expr::Block(block) => visitor.visit_block(block),
+        Expr::Unsafe(block, _) => visitor.visit_block(block),
+        Expr::If { condition, then_branch, else_branch, .. } => {
+            visitor.visit_expr(condition);
+            visitor.visit_block(then_branch);
+            if let Some(else_branch) = else_branch {
+                visitor.visit_expr(else_branch);
+            }
+        }
+        Expr::Loop { body, .. } => visitor.visit_block(body),
+        Expr::While { condition, body, .. } => {
+            visitor.visit_expr(condition);
+            visitor.visit_block(body);
+        }
+        Expr::Match { scrutinee, arms, .. } => {
+            visitor.visit_expr(scrutinee);
+            for arm in arms {
+                walk_arm(visitor, arm);
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            visitor.visit_expr(callee);
+            for arg in args {
+                visitor.visit_expr(arg);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            visitor.visit_expr(receiver);
+            for arg in args {
+                visitor.visit_expr(arg);
+            }
+        }
+        Expr::AssociatedCall { args, .. } => {
+            for arg in args {
+                visitor.visit_expr(arg);
+            }
+        }
+        Expr::Binary { left, right, .. } => {
+            visitor.visit_expr(left);
+            visitor.visit_expr(right);
+        }
+        Expr::Unary { expr, .. } => visitor.visit_expr(expr),
+        Expr::Assign { target, value, .. } => {
+            visitor.visit_expr(target);
+            visitor.visit_expr(value);
+        }
+        Expr::Field { base, .. } => visitor.visit_expr(base),
+        Expr::Index { base, index, .. } => {
+            visitor.visit_expr(base);
+            for index_expr in index {
+                visitor.visit_expr(index_expr);
+            }
+        }
+        Expr::Return(value, _) | Expr::Break(value, _) => {
+            if let Some(value) = value {
+                visitor.visit_expr(value);
+            }
+        }
+        Expr::Spawn { expr, .. } => visitor.visit_expr(expr),
+        Expr::Comptime { expr, .. } => visitor.visit_expr(expr),
+        Expr::Splice(expr, _) => visitor.visit_expr(expr),
+        Expr::Closure { body, .. } => visitor.visit_expr(body),
+        Expr::Quote(body, _) => walk_quote_body(visitor, body),
+        Expr::Select { arms, default, .. } => {
+            for arm in arms {
+                visitor.visit_expr(&arm.operation);
+                visitor.visit_block(&arm.body);
+            }
+            if let Some(default) = default {
+                visitor.visit_block(default);
+            }
+        }
+        Expr::Yield(expr, _) => visitor.visit_expr(expr),
+        Expr::StructLiteral { fields, .. } => {
+            for (_, value) in fields {
+                visitor.visit_expr(value);
+            }
+        }
+        Expr::Borrow { expr, .. } => visitor.visit_expr(expr),
+        Expr::Tuple(items, _) => {
+            for item in items {
+                visitor.visit_expr(item);
+            }
+        }
+        Expr::Array(items, _) => {
+            for item in items {
+                visitor.visit_expr(item);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => visitor.visit_expr(value),
+        Expr::Try { expr, .. } => visitor.visit_expr(expr),
+        Expr::Cast { expr, .. } => visitor.visit_expr(expr),
+    }
+}
+
+/// The `Expr::Splice` nodes in `pattern`, outermost first.
+pub fn pat_splices(pattern: &Pat) -> Vec<&Expr> {
+    let mut found: Vec<&Expr> = Vec::new();
+    collect_splices(pattern, &mut found);
+    found
+}
+
+fn collect_splices(pattern: &Pat, found: &mut Vec<&Expr>) {
+    match pattern {
+        Pat::Splice(splice, _) => found.push(splice),
+        Pat::Tuple(items, _) => collect_all(items, found),
+        Pat::Enum { fields, .. } => collect_all(fields, found),
+        Pat::Or(items, _) => collect_all(items, found),
+        Pat::Struct { fields, .. } => {
+            for (_, field) in fields {
+                collect_splices(field, found);
+            }
+        }
+        Pat::Range { start, end, .. } => {
+            collect_splices(start, found);
+            collect_splices(end, found);
+        }
+        Pat::Binding { pattern, .. } => collect_splices(pattern, found),
+        Pat::Reference { pattern, .. } => collect_splices(pattern, found),
+        Pat::Ident(_, _) | Pat::Wildcard(_) | Pat::Literal(_, _) => {}
+    }
+}
+
+fn collect_all(patterns: &Vec<Pat>, found: &mut Vec<&Expr>) {
+    for pattern in patterns {
+        collect_splices(pattern, found);
+    }
+}
+
+/// The splices in the types of a `quote` template, in source order.
+pub fn template_ty_splices(body: &QuoteBody) -> Vec<&Expr> {
+    let mut finder = TySplices { found: Vec::new() };
+    walk_quote_body(&mut finder, body);
+    finder.found
+}
+
+struct TySplices {
+    found: Vec<&Expr>,
+
+    fn ty(&mut self, ty: &Ty) {
+        match ty {
+            Ty::Splice(inner, _) => self.found.push(inner),
+            Ty::Generic { args, .. } => self.tys(args),
+            Ty::Tuple(items, _) | Ty::Array(items, _) => self.tys(items),
+            Ty::AssocBinding(_, inner, _) => self.ty(inner),
+            Ty::Slice(inner, _) => self.ty(inner),
+            Ty::Borrow { ty: inner, .. } => self.ty(inner),
+            Ty::RawPointer { ty: inner, .. } => self.ty(inner),
+            Ty::Fn { params, return_ty, .. } => {
+                self.tys(params);
+                if let Some(return_ty) = return_ty {
+                    self.ty(return_ty);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tys(&mut self, tys: &Vec<Ty>) {
+        for ty in tys {
+            self.ty(ty);
+        }
+    }
+}
+
+methods TySplices: Visit {
+    fn visit_item(&mut self, item: &Item) {
+        if let Item::Methods(block) = item {
+            self.ty(&block.target);
+            if let Some(trait_ref) = &block.trait_ref {
+                self.ty(trait_ref);
+            }
+            for assoc in &block.assoc_types {
+                if let Some(ty) = &assoc.default {
+                    self.ty(ty);
+                }
+            }
+        }
+        walk_item(&mut self, item);
+    }
+
+    fn visit_fn_decl(&mut self, function: &FnDecl) {
+        if let Some(splice) = &function.name_splice {
+            self.found.push(splice);
+        }
+        for param in &function.params {
+            self.ty(&param.ty);
+        }
+        if let Some(return_ty) = &function.return_ty {
+            self.ty(return_ty);
+        }
+        walk_fn_decl(&mut self, function);
+    }
+
+    fn visit_stmt(&mut self, statement: &Stmt) {
+        if let Stmt::Let(binding) = statement {
+            if let Some(ty) = &binding.ty {
+                self.ty(ty);
+            }
+        }
+        walk_stmt(&mut self, statement);
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Quote(_, _) | Expr::Splice(_, _) => { return; }
+            Expr::AssociatedCall { ty, .. } => self.ty(ty),
+            Expr::StructLiteral { ty, .. } => self.ty(ty),
+            Expr::Cast { ty, .. } => self.ty(ty),
+            Expr::Call { type_args, .. } => self.tys(type_args),
+            Expr::MethodCall { type_args, .. } => self.tys(type_args),
+            Expr::Closure { params, .. } => {
+                for param in params {
+                    if let Some(ty) = &param.ty {
+                        self.ty(ty);
+                    }
+                }
+            }
+            _ => {}
+        }
+        walk_expr(&mut self, expr);
+    }
+}

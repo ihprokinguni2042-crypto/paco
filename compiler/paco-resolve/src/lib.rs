@@ -295,6 +295,13 @@ impl Locals {
         self.occurrences.get(&span)?.iter().find(|(bound, _)| bound == name).map(|(_, id)| *id)
     }
 
+    /// Every occurrence, in no particular order.
+    pub fn occurrences(&self) -> impl Iterator<Item = (&str, Span, LocalId)> {
+        self.occurrences
+            .iter()
+            .flat_map(|(&span, entries)| entries.iter().map(move |(name, id)| (name.as_str(), span, *id)))
+    }
+
     /// The local an `Expr::Ident` refers to, if it names one.
     pub fn expr(&self, expr: &Expr) -> Option<LocalId> {
         match expr {

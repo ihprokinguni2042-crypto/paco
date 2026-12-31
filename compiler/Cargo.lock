@@ -868,6 +868,7 @@ dependencies = [
 name = "paco-match"
 version = "0.1.0-rc.1"
 dependencies = [
+ "paco-diag",
  "paco-span",
  "paco-syntax",
 ]

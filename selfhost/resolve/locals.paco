@@ -1,0 +1,99 @@
+module resolve;
+
+use pacoc/ast;
+use pacoc/span;
+use stdlib::string;
+
+/// A binding introduced by a `let`, parameter, pattern, closure parameter or
+/// `select` arm. Every occurrence of the binding's name that refers to it
+/// maps to the same id; shadowing bindings get distinct ids.
+#[derive(Copy)]
+pub struct LocalId {
+    pub index: i64,
+}
+
+/// One place where a local's name is written.
+pub struct Occurrence {
+    pub name: string,
+    pub span: span::Span,
+    pub id: LocalId,
+}
+
+/// Maps each identifier occurrence (binding site or use, keyed by name and
+/// span so it survives AST clones) to the local binding it denotes.
+pub struct Locals {
+    occurrences: Vec<Occurrence>,
+    by_place: Map<(i64, i64, i64), Vec<i64>>,
+    count: i64,
+
+    pub fn new() -> Locals {
+        Locals { occurrences: Vec::new(), by_place: Map::new(), count: 0 }
+    }
+
+    pub fn get(&self, name: &string, span: span::Span) -> Option<LocalId> {
+        let index = self.position(name, span);
+        if index < 0 {
+            return None;
+        }
+        Some(self.occurrences[index].id)
+    }
+
+    /// The local an `Expr::Ident` refers to, if it names one.
+    pub fn expr(&self, expr: &ast::Expr) -> Option<LocalId> {
+        match expr {
+            ast::Expr::Ident(name, span) => self.get(name, *span),
+            _ => None,
+        }
+    }
+
+    /// The local a `Pat::Ident` or `Pat::Binding` introduces.
+    pub fn pat(&self, pattern: &ast::Pat) -> Option<LocalId> {
+        match pattern {
+            ast::Pat::Ident(name, span) => self.get(name, *span),
+            ast::Pat::Binding { name, span, .. } => self.get(name, *span),
+            _ => None,
+        }
+    }
+
+    /// Every occurrence, in the order they were found.
+    pub fn all(&self) -> &Vec<Occurrence> {
+        &self.occurrences
+    }
+
+    fn intern(&mut self, name: &string, span: span::Span) -> LocalId {
+        if let Some(id) = self.get(name, span) {
+            return id;
+        }
+        let id = LocalId { index: self.count };
+        self.count += 1;
+        self.record(name, span, id);
+        id
+    }
+
+    fn record(&mut self, name: &string, span: span::Span, id: LocalId) {
+        let index = self.position(name, span);
+        if index >= 0 {
+            self.occurrences[index].id = id;
+            return;
+        }
+        let next = self.occurrences.len();
+        self.by_place.get_or_insert(place(span), Vec::new()).push(next);
+        self.occurrences.push(Occurrence { name: name.clone(), span, id });
+    }
+
+    /// The index of the occurrence of `name` at `span`, or -1.
+    fn position(&self, name: &string, span: span::Span) -> i64 {
+        if let Some(indices) = self.by_place.get(&place(span)) {
+            for index in indices {
+                if self.occurrences[*index].name == *name {
+                    return *index;
+                }
+            }
+        }
+        -1
+    }
+}
+
+fn place(span: span::Span) -> (i64, i64, i64) {
+    (span.file_id().index(), span.start(), span.end())
+}

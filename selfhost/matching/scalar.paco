@@ -1,0 +1,157 @@
+module matching;
+
+use pacoc/ast;
+use pacoc/text;
+use stdlib::string;
+
+/// An integer from `-u64::MAX` to `u64::MAX`, the ones a literal can write.
+#[derive(Copy, Clone, Eq)]
+pub struct Position {
+    pub negative: bool,
+    pub magnitude: u64,
+
+    /// Zero has no sign.
+    pub fn new(negative: bool, magnitude: u64) -> Position {
+        Position { negative: negative && magnitude > 0, magnitude }
+    }
+
+    fn at_most(&self, other: &Position) -> bool {
+        if self.negative != other.negative {
+            return self.negative;
+        }
+        if self.negative { self.magnitude >= other.magnitude } else { self.magnitude <= other.magnitude }
+    }
+
+    fn below(&self, other: &Position) -> bool {
+        !other.at_most(&self)
+    }
+
+    /// The next integer; there is one unless this is `u64::MAX`.
+    fn next(&self) -> Position {
+        if self.negative {
+            Position::new(true, self.magnitude - 1)
+        } else {
+            Position { negative: false, magnitude: self.magnitude + 1 }
+        }
+    }
+
+    /// The integer before; there is one unless this is `-u64::MAX`.
+    fn previous(&self) -> Position {
+        if self.negative || self.magnitude == 0 {
+            Position { negative: true, magnitude: self.magnitude + 1 }
+        } else {
+            Position { negative: false, magnitude: self.magnitude - 1 }
+        }
+    }
+
+    fn text(&self) -> string {
+        let sign = if self.negative { "-" } else { "" };
+        sign + self.magnitude.to_string()
+    }
+}
+
+/// A literal that has a place in an order: an integer, or a character by its
+/// code point.
+#[derive(Copy, Clone)]
+enum Scalar {
+    Int(Position),
+    Char(char),
+
+    fn position(&self) -> Position {
+        match self {
+            Scalar::Int(value) => *value,
+            Scalar::Char(value) => Position::new(false, *value as u64),
+        }
+    }
+
+    fn is_char(&self) -> bool {
+        match self {
+            Scalar::Int(_) => false,
+            Scalar::Char(_) => true,
+        }
+    }
+
+    fn text(&self) -> string {
+        match self {
+            Scalar::Int(value) => value.text(),
+            Scalar::Char(value) => text::quoted(&value.to_string(), '\''),
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+struct ScalarRange {
+    start: Scalar,
+    end: Scalar,
+    inclusive: bool,
+
+    /// Whether no value is in it.
+    fn is_empty(&self) -> bool {
+        let start = self.start.position();
+        let end = self.end.position();
+        if self.inclusive { end.below(&start) } else { end.at_most(&start) }
+    }
+
+    /// Its first and last values, if it has any.
+    fn ends(&self) -> Option<Piece> {
+        if self.is_empty() {
+            return None;
+        }
+        let end = self.end.position();
+        let last = if self.inclusive { end } else { end.previous() };
+        Some(Piece { first: self.start.position(), last })
+    }
+
+    /// The part of `span` the range holds, if any.
+    fn clip(&self, span: &Piece) -> Option<Piece> {
+        let ends = self.ends()?;
+        let first = if ends.first.at_most(&span.first) { span.first } else { ends.first };
+        let last = if ends.last.at_most(&span.last) { ends.last } else { span.last };
+        if first.at_most(&last) { Some(Piece { first, last }) } else { None }
+    }
+
+    fn text(&self) -> string {
+        let start = self.start.text();
+        let end = self.end.text();
+        if !self.inclusive {
+            return start + ".." + end;
+        }
+        if self.start.is_char() == self.end.is_char() && start == end { start } else { start + "..=" + end }
+    }
+}
+
+fn scalar_of(literal: &ast::Literal) -> Option<Scalar> {
+    match literal {
+        ast::Literal::Int { negative, magnitude } => Some(Scalar::Int(Position::new(*negative, *magnitude))),
+        ast::Literal::Char(value) => Some(Scalar::Char(*value)),
+        _ => None,
+    }
+}
+
+fn scalar(pattern: &ast::Pat) -> Option<Scalar> {
+    match pattern {
+        ast::Pat::Literal(literal, _) => scalar_of(literal),
+        _ => None,
+    }
+}
+
+fn scalar_range(start: &ast::Pat, end: &ast::Pat, inclusive: bool) -> Option<ScalarRange> {
+    if let Some(start) = scalar(start) {
+        if let Some(end) = scalar(end) {
+            return Some(ScalarRange { start, end, inclusive });
+        }
+    }
+    None
+}
+
+/// How a range pattern reads when no value matches it (`'z'..='a'`, `5..5`).
+pub fn empty_range(pattern: &ast::Pat) -> Option<string> {
+    if let ast::Pat::Range { start, end, inclusive, .. } = pattern {
+        if let Some(range) = scalar_range(start, end, *inclusive) {
+            if range.start.is_char() == range.end.is_char() && range.is_empty() {
+                return Some(range.text());
+            }
+        }
+    }
+    None
+}
