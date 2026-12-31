@@ -37,7 +37,7 @@ fn formats_a_trait_with_abstract_method_default_method_and_assoc_type() {
                 },
             ],
             consts: Vec::new(),
-            assoc_types: vec![AssocTypeDecl { name: "Output".to_string(), default: None, span }],
+            assoc_types: vec![AssocTypeDecl { name: "Output".to_string(), bounds: Vec::new(), default: None, span }],
             is_pub: false,
             attrs: Vec::new(),
             span,
@@ -255,6 +255,12 @@ fn qualified_methods_blocks_round_trip_through_parse_and_fmt() {
                   methods Grid: Index<(i64, i64)> {\n    type Output = f64;\n\n    fn index(&self, i: (i64, i64)) -> &f64 {\n        &self.cells[0]\n    }\n}\n\n\
                   methods Guard: Drop {\n    fn drop(&mut self) {}\n}\n\n\
                   methods Token: Secret {}\n";
+    assert_eq!(format_module(&parse_source(source), Some(source)), source);
+}
+
+#[test]
+fn associated_type_bounds_round_trip_through_parse_and_fmt() {
+    let source = "trait Graph {\n    type Node: Eq + Into<i64>;\n    type Edge;\n}\n";
     assert_eq!(format_module(&parse_source(source), Some(source)), source);
 }
 

@@ -962,6 +962,7 @@ impl<'a> Builder<'a> {
     }
 
     fn assoc_defaults(&mut self, types: &'a [paco_syntax::ast::AssocTypeDecl], typed: &TypedModule<'_>) {
+        types.iter().flat_map(|assoc| &assoc.bounds).for_each(|bound| self.plain_ty(bound));
         types.iter().filter_map(|assoc| assoc.default.as_ref()).for_each(|ty| self.ty(ty, typed));
     }
 

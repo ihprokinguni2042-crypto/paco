@@ -307,6 +307,34 @@ fn pruning_removes_the_least_recently_used_entries_first() {
 }
 
 #[test]
+fn a_cache_that_grows_fast_is_pruned_before_the_interval_ends() {
+    let project = Project::new(&[("main.paco", "fn main() {\n    print(1);\n}\n")]);
+    let main = project.path("main.paco");
+    let build = |cache: &Cache| build_cached(&main, cache, "test").unwrap().binary;
+    let size = {
+        let (_dir, cache) = fresh_cache(Policy::default());
+        fs::metadata(build(&cache)).unwrap().len()
+    };
+    // Room for two binaries, so half of one is reason enough to prune.
+    let (_dir, cache) = fresh_cache(Policy { max_size: size * 2, ..Policy::default() });
+    let mut built = Vec::new();
+    for edit in 0..4 {
+        fs::write(&main, format!("fn main() {{\n    print({edit});\n}}\n")).unwrap();
+        built.iter().filter(|binary: &&PathBuf| binary.exists()).for_each(|binary| set_age(binary, 1));
+        built.push(build(&cache));
+    }
+    let left: Vec<bool> = built.iter().map(|binary| binary.exists()).collect();
+    assert_eq!(left, [false, false, false, true], "each edit leaves the binary before it to no manifest");
+}
+
+#[test]
+fn a_binary_published_a_moment_ago_is_not_pruned() {
+    let project = Project::new(&[("main.paco", "fn main() {\n    print(1);\n}\n")]);
+    let (_dir, cache) = fresh_cache(Policy { max_size: 1, prune_interval: Duration::ZERO, ..Policy::default() });
+    assert!(build_cached(&project.path("main.paco"), &cache, "test").unwrap().binary.exists());
+}
+
+#[test]
 fn pruning_removes_entries_unused_for_longer_than_the_age_limit() {
     let project = Project::new(&[
         ("old.paco", "fn main() {\n    print(1);\n}\n"),

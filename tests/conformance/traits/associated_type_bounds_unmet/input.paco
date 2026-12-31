@@ -1,0 +1,53 @@
+module main;
+
+trait Shape {
+    type Unit: Eq + Hash;
+
+    fn unit(&self) -> Self::Unit;
+}
+
+struct Loose {
+    n: f64,
+}
+
+// By a block.
+methods Loose: Shape {
+    type Unit = f64;
+
+    fn unit(&self) -> f64 {
+        self.n
+    }
+}
+
+// By its own methods.
+struct Own {
+    n: f64,
+    type Unit = f64;
+
+    fn unit(&self) -> f64 {
+        self.n
+    }
+}
+
+fn count<S: Shape>(shape: &S) -> i64 {
+    let mut seen = Set::new();
+    seen.insert(shape.unit());
+    seen.len()
+}
+
+// `Ord` is not among the bounds.
+fn biggest<S: Shape>(a: &S, b: &S) -> bool {
+    a.unit() < b.unit()
+}
+
+trait Unknown {
+    type Item: Missing;
+}
+
+trait Fixed {
+    type Item: Iter<Thing = i64>;
+}
+
+fn main() {
+    print(count(&Own { n: 1.0 }));
+}

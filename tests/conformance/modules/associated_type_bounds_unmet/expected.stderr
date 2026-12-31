@@ -1,0 +1,3 @@
+error[PACO-E0340] input.paco:20:11: `Bad` does not satisfy `Shape`, required by `S` in `total`
+  note: its `type Unit` is `i64`, which is not `Into<shapes::Total>`
+

@@ -1,0 +1,21 @@
+module main;
+
+use shapes;
+
+struct Bad {
+    side: i64,
+    type Unit = i64;
+
+    fn unit(&self) -> i64 {
+        self.side
+    }
+}
+
+fn total<S: shapes::Shape>(shape: &S) -> i64 {
+    let total: shapes::Total = shape.unit().into();
+    total.n
+}
+
+fn main() {
+    print(total(&Bad { side: 2 }));
+}
