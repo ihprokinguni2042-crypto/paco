@@ -172,10 +172,12 @@ jobs:
           leak_check:: backend_parity::aarch64_conformance
 
       # Fills a build cache, then generates everything again and compares: the
-      # cache must hold what a clean build makes.
+      # cache must hold what a clean build makes. All of the programs take 20
+      # minutes each time; these have generics, `dyn`, `drop` and iterators.
       - name: Check the build cache (conformance)
         if: ${{ !cancelled() && matrix.leaks }}
         env:
+          PACO_CONFORMANCE_FILTER: conformance/traits/
           PACO_CACHE: ${{ runner.temp }}/conformance-cache
         run: |
           for verify in 0 1; do
