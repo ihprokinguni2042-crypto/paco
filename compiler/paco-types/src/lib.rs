@@ -1192,6 +1192,8 @@ struct Program {
     /// While an imported module's signatures are resolved, its own bare
     /// type names mean its qualified types.
     import_qualifier: RefCell<Option<String>>,
+    /// The bounds of associated types being checked, outermost first.
+    proving: RefCell<Vec<(Type, Bound)>>,
     differentiable: HashSet<String>,
     builtin_grad: HashSet<String>,
     /// Functions marked `#[builtin(assert)]`/`#[builtin(assert_eq)]`/etc.

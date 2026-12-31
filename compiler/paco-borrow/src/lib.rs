@@ -2250,10 +2250,14 @@ fn check_assign(
     state: &mut OwnershipState,
     reporter: &mut Reporter,
 ) {
+    // `self = value` writes what a `&mut self` points to, as `*reference = value` does.
+    let through_self = state
+        .get(target)
+        .is_some_and(|binding| binding.name == "self" && matches!(binding.ty, Some(Ty::Borrow { .. })));
     let assigned_borrows = target_identifier(target)
         .map(|target| borrow_bindings_for_name(value, current_last_use(target, state), program, state));
     let stored = match target {
-        Expr::Ident(..) => Vec::new(),
+        Expr::Ident(..) if !through_self => Vec::new(),
         _ => borrow_origins_from_expr(value, program, state),
     };
     let attach_to_root = !matches!(target, Expr::Field { .. });
@@ -2296,7 +2300,7 @@ fn check_assign(
     // Only now does the place keep what `value` borrows.
     store_borrows(target, &stored, attach_to_root, span, program, state, reporter);
     match target {
-        Expr::Ident(_, span) => {
+        Expr::Ident(_, span) if !through_self => {
             check_assignment_while_borrowed(target, *span, state, reporter);
             if assigned_borrows.iter().flatten().any(|borrow| borrow.owner.is_temporary()) {
                 reporter.push(escaped_borrow(TEMPORARY_BORROW_OWNER, *span, None));

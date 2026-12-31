@@ -1,0 +1,21 @@
+module main;
+
+// `self = value` in a `&mut self` method stores `value` in what the caller has.
+
+struct View {
+    text: &string,
+}
+
+methods View {
+    fn replace(&mut self) {
+        let s = "a" + "b";
+        self = View { text: &s };
+    }
+}
+
+fn main() {
+    let initial = "initial" + " value";
+    let mut view = View { text: &initial };
+    view.replace();
+    print(view.text);
+}

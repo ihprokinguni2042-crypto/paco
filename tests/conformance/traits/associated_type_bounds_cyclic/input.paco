@@ -1,0 +1,64 @@
+module main;
+
+// A bound on an associated type may come back to the type that asks: a state
+// whose next state is itself, or two that alternate.
+
+trait State {
+    type Next: State;
+
+    fn next(&self) -> Self::Next;
+
+    fn name(&self) -> string;
+}
+
+struct Idle {
+    type Next = Idle;
+
+    fn next(&self) -> Idle {
+        Idle {}
+    }
+
+    fn name(&self) -> string {
+        "idle"
+    }
+}
+
+struct Ping {
+}
+
+struct Pong {
+}
+
+methods Ping: State {
+    type Next = Pong;
+
+    fn next(&self) -> Pong {
+        Pong {}
+    }
+
+    fn name(&self) -> string {
+        "ping"
+    }
+}
+
+methods Pong: State {
+    type Next = Ping;
+
+    fn next(&self) -> Ping {
+        Ping {}
+    }
+
+    fn name(&self) -> string {
+        "pong"
+    }
+}
+
+fn step<T: State>(state: T) -> string {
+    state.name() + " " + state.next().name()
+}
+
+fn main() {
+    print(step(Idle {}));
+    print(step(Ping {}));
+    print(step(Pong {}));
+}

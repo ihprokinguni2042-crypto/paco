@@ -99,6 +99,9 @@ pub fn trait_name(id: &str) -> &str {
     id.rsplit("::").next().unwrap_or(id)
 }
 
+/// How many associated types deep a bound is followed.
+const MAX_NESTED_BOUNDS: usize = 32;
+
 /// What is known of a trait before any type is resolved.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TraitHead {
@@ -577,6 +580,26 @@ impl Program {
         scope: &HashMap<String, Vec<Bound>>,
     ) -> Option<(String, Type, Bound)> {
         let head = self.trait_heads.get(&bound.id).filter(|head| !head.assoc_bounds.is_empty())?;
+        // `type Next: Node` on a type that is its own `Next`: whether it holds is
+        // the question already being answered, so nothing here says it doesn't.
+        let question = (ty.clone(), bound.clone());
+        if self.proving.borrow().contains(&question) {
+            return None;
+        }
+        self.proving.borrow_mut().push(question);
+        let lacking = self.first_lacking(head, ty, bound, assoc_type, scope);
+        self.proving.borrow_mut().pop();
+        lacking
+    }
+
+    fn first_lacking(
+        &self,
+        head: &TraitHead,
+        ty: &Type,
+        bound: &Bound,
+        assoc_type: &dyn Fn(&str) -> Option<Type>,
+        scope: &HashMap<String, Vec<Bound>>,
+    ) -> Option<(String, Type, Bound)> {
         let own = Type::Generic("Self".to_string());
         let known = head.assoc.iter().filter_map(|assoc| Some((format!("Self::{assoc}"), assoc_type(assoc)?)));
         let mut substitutions: HashMap<String, Type> = known.collect();
@@ -585,7 +608,9 @@ impl Program {
             let name = projection.name();
             let found = substitutions.get(&name)?;
             let bounds = bounds.iter().map(|bound| bound.substituted(&substitutions));
-            let lacking = bounds.into_iter().find(|bound| self.holds(found, bound, scope, true).is_err())?;
+            // Each `Next` may be a larger type than the last, without an end.
+            let endless = self.proving.borrow().len() > MAX_NESTED_BOUNDS;
+            let lacking = bounds.into_iter().find(|bound| endless || self.holds(found, bound, scope, true).is_err())?;
             Some((name.trim_start_matches("Self::").to_string(), found.clone(), lacking))
         })
     }

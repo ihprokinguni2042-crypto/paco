@@ -371,9 +371,10 @@ impl<'a> TypeRegistry<'a> {
                     if let Ty::Path(path, _) | Ty::Generic { path, .. } = &block.target
                         && let [name] = path.as_slice()
                     {
+                        let name = primitive_owner(name);
                         for method in &block.methods {
                             self.extensions.entry((key(name), method.name.clone())).or_insert(method);
-                            self.extensions.entry((name.clone(), method.name.clone())).or_insert(method);
+                            self.extensions.entry((name.to_string(), method.name.clone())).or_insert(method);
                         }
                     }
                 }

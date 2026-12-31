@@ -1,0 +1,3 @@
+error[PACO-E0340] input.paco:26:11: `Grows<i64>` does not satisfy `State`, required by `T` in `name`
+  note: its `type Next` is `Grows<Option<i64>>`, which is not `State`
+
