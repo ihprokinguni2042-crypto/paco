@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use paco_syntax::ast::{Ty, UNIQUE_NAME_MARKER};
 
-use super::{Program, names_generator, substitute_ty};
+use super::{GENERATOR_STATE, Owner, OwnershipState, Program, names_generator, substitute_ty};
 
 /// More types than a signature names, short of the endless ones of a generic
 /// type that holds itself with other arguments.
@@ -38,6 +38,18 @@ impl Program {
         let Some(given) = given else { return true };
         let (holder, given) = (self.reach(holder), self.reach(given));
         holder.unknown || holder.closures || given.unknown || !holder.borrowed.is_disjoint(&given.types)
+    }
+
+    /// Whether a value of type `holder` can hold a borrow of `owner`. The items
+    /// that `xs.iter().filter(|x| **x > least)` leaves in a `Vec<&string>` borrow
+    /// neither the closure nor the `i64` it captured.
+    pub(super) fn has_room_for_borrow_of(&self, holder: &Ty, owner: &Owner, state: &OwnershipState) -> bool {
+        if owner.is_env() {
+            let holder = self.reach(holder);
+            return holder.unknown || holder.closures;
+        }
+        let Some(binding) = state.binding_by_id(owner.id).filter(|_| !owner.is_referent()) else { return true };
+        self.has_room_for(holder, binding.ty.as_ref())
     }
 
     fn reach(&self, ty: &Ty) -> Rc<Reach> {
@@ -84,7 +96,8 @@ impl Program {
     }
 
     fn add_named(&self, name: &str, args: &[Ty], reach: &mut Reach) {
-        if names_generator(name, self) {
+        // The hidden field is the one that every generator is registered with.
+        if names_generator(name, self) || self.fields.contains_key(&(name.to_string(), GENERATOR_STATE.to_string())) {
             reach.unknown = true;
             return;
         }

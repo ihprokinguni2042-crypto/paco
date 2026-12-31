@@ -1,0 +1,13 @@
+error[PACO-E0602] input.paco:9:5: a closure written without `move` cannot outlive the block it is written in
+  note at input.paco:9:24: this closure
+  note: it borrows what it captures; write `move` on it, so that it owns its captures
+error[PACO-E0602] input.paco:9:28: a closure written without `move` cannot outlive the block it is written in
+  note: it borrows what it captures; write `move` on it, so that it owns its captures
+error[PACO-E0601] input.paco:14:5: borrow of local `other` cannot outlive its owner
+  note at input.paco:15:1: `other` is dropped here
+error[PACO-E0602] input.paco:18:5: a closure written without `move` cannot outlive the block it is written in
+  note at input.paco:18:24: this closure
+  note: it borrows what it captures; write `move` on it, so that it owns its captures
+error[PACO-E0601] input.paco:23:5: borrow of local `own` cannot outlive its owner
+  note at input.paco:24:1: `own` is dropped here
+
