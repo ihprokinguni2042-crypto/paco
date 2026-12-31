@@ -1,7 +1,7 @@
 //! Where a body can build its aggregates, so that code generation copies
 //! fewer of them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use paco_types::Type;
 
@@ -32,7 +32,7 @@ impl Placement {
         }
         let owners: Vec<bool> = body.locals.iter().map(|local| needs_drop(&local.ty)).collect();
         let borrowed = borrowed(body, layouts);
-        let held_in = held(body, &owners);
+        let held_in = held(body, &owners, |_| {});
         let mut candidates = returned(body, &aggregate);
         let mut placement = Self { patched: patched(body), ..Self::default() };
         for (block, held) in held_in.into_iter().enumerate() {
@@ -219,16 +219,18 @@ impl Held {
 }
 
 /// The locals that may hold a value where each block starts; `None` for a
-/// block nothing reaches.
-fn held(body: &Body, owners: &[bool]) -> Vec<Option<Held>> {
+/// block nothing reaches. `visit` gets each block it looks at.
+fn held(body: &Body, owners: &[bool], mut visit: impl FnMut(usize)) -> Vec<Option<Held>> {
     let mut entry = Held(vec![0; body.locals.len().div_ceil(64)]);
     // A generator's own parameters are the locals after those of its resume function.
     let params = body.param_count + body.generator_params.unwrap_or(0);
     (0..params).for_each(|param| entry.set(Local(param as u32), true));
     let mut held_in: Vec<Option<Held>> = vec![None; body.blocks.len()];
     held_in[0] = Some(entry);
-    let mut pending = vec![0];
-    while let Some(block) = pending.pop() {
+    // The first block goes first: a join waits for its branches, and what follows it is read once.
+    let mut pending = BTreeSet::from([0]);
+    while let Some(block) = pending.pop_first() {
+        visit(block);
         let mut held = held_in[block].clone().expect("only reached blocks are pending");
         for (_, _, step) in steps(body, block) {
             step.apply(owners, &mut held);
@@ -242,10 +244,64 @@ fn held(body: &Body, owners: &[bool]) -> Vec<Option<Held>> {
                     true
                 }
             };
-            if changed && !pending.contains(&next) {
-                pending.push(next);
+            if changed {
+                pending.insert(next);
             }
         }
     }
     held_in
+}
+
+#[cfg(test)]
+mod tests {
+    use paco_span::{FileId, Span};
+    use paco_types::IntWidth;
+
+    use super::*;
+    use crate::{BasicBlock, BasicBlockId, Constant, LocalDecl, Profile};
+
+    #[test]
+    fn a_long_row_of_branches_is_read_once() {
+        const BRANCHES: usize = 2_000;
+        let int = |value| Operand::Constant(Constant::Int(value, IntWidth::I64));
+        let block = |statements, terminator| BasicBlock { statements, terminator };
+        let goto = |index: usize| BasicBlockId(index as u32);
+        // Each `if` fills one local in one branch and another in the other one.
+        let mut blocks = Vec::new();
+        for branch in 0..BRANCHES {
+            let (first, join) = (3 * branch, 3 * branch + 3);
+            blocks.push(block(
+                vec![],
+                Terminator::SwitchInt {
+                    discriminant: int(1),
+                    targets: vec![(1, goto(first + 1))],
+                    otherwise: goto(first + 2),
+                },
+            ));
+            for side in 0..2 {
+                let local = Place::Local(Local((2 * branch + side) as u32));
+                blocks.push(block(vec![Statement::Assign(local, Rvalue::Use(int(0)))], Terminator::Goto(goto(join))));
+            }
+        }
+        blocks.push(block(vec![], Terminator::Return(int(0))));
+        let i64 = Type::Int(IntWidth::I64);
+        let body = Body {
+            locals: vec![LocalDecl { name: None, ty: i64.clone(), mutable: true }; 2 * BRANCHES],
+            blocks,
+            profile: Profile::Debug,
+            param_count: 0,
+            return_ty: i64,
+            extern_c: false,
+            span: Span::new(FileId::ROOT, 0, 0),
+            generator_params: None,
+            spans: Vec::new(),
+        };
+
+        let mut visits = 0;
+        let held_in = held(&body, &vec![false; body.locals.len()], |_| visits += 1);
+
+        assert_eq!(visits, body.blocks.len());
+        let last = held_in.last().and_then(Option::as_ref).expect("the last block is reached");
+        assert!((0..body.locals.len()).all(|local| last.has(Local(local as u32))));
+    }
 }
