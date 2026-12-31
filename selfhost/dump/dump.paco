@@ -3,6 +3,7 @@ module dump;
 use pacoc/lex;
 use pacoc/resolve;
 use pacoc/text;
+use pacoc/types;
 
 /// One token per line: `<kind> <start>..<end> <text>`.
 pub fn dump_tokens(tokens: &Vec<lex::Token>) -> string {
@@ -52,4 +53,39 @@ fn compare_occurrences(a: &resolve::Occurrence, b: &resolve::Occurrence) -> i64 
         return a.span.end() - b.span.end();
     }
     a.name.cmp(&b.name)
+}
+
+/// One type per line, in source order: `<start>..<end> <type>`. Below it, two
+/// spaces deeper, the canonical form of each dimension expression in it.
+pub fn dump_types(written: &Vec<types::WrittenType>) -> string {
+    let mut out = StringBuf::new();
+    for found in written {
+        push_range(&mut out, found.span.start(), found.span.end());
+        out.push(' ');
+        out.push_str(found.ty.name());
+        out.push('\n');
+        dump_dims(&mut out, &found.ty);
+    }
+    out.to_string()
+}
+
+fn dump_dims(out: &mut StringBuf, ty: &types::Type) {
+    match ty {
+        types::Type::Dim(types::Dim::Const(expr)) => out.push_str("  " + expr.normal_form() + "\n"),
+        types::Type::Struct(_, args) | types::Type::Enum(_, args) => dump_all_dims(out, args),
+        types::Type::Tuple(args) | types::Type::Array(args) | types::Type::Pack(args) => dump_all_dims(out, args),
+        types::Type::Borrow { ty, .. } | types::Type::RawPointer { ty, .. } => dump_dims(out, ty),
+        types::Type::Slice(ty) => dump_dims(out, ty),
+        types::Type::Fn { params, return_ty, .. } => {
+            dump_all_dims(out, params);
+            dump_dims(out, return_ty);
+        }
+        _ => {}
+    }
+}
+
+fn dump_all_dims(out: &mut StringBuf, types: &Vec<types::Type>) {
+    for ty in types {
+        dump_dims(out, ty);
+    }
 }

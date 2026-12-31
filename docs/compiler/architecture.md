@@ -1472,9 +1472,10 @@ The compiler ships four test bucket kinds, all run by `cargo test`:
    compares the `comptime` evaluator (§14) with compiled code over the
    comptime subset (`tests/conformance/comptime/`).
 5. **The front end in Paco.** `selfhost/` must print the same tokens, syntax
-   tree, locals, `match` analysis and diagnostics as the Rust crates for every
-   `.paco` file here, so a change to `paco-syntax`, `paco-resolve` or
-   `paco-match` is made in both. Run
+   tree, locals, `match` analysis, declared types and diagnostics as the Rust
+   crates for every `.paco` file here, so a change to `paco-syntax`,
+   `paco-resolve`, `paco-match` or `ty_from_ast` in `paco-types` is made in
+   both. Run
    `cargo test -p paco-driver --test main -- selfhost::`.
 
 The compiler is fuzzed with `cargo-fuzz`, under one invariant: for any input it

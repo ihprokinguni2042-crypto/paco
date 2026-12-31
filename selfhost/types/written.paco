@@ -1,0 +1,154 @@
+module types;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/span;
+
+/// A type as it is written, and what it stands for.
+pub struct WrittenType {
+    pub span: span::Span,
+    pub ty: Type,
+}
+
+/// Every type that the declarations of `module_` write, outside function
+/// bodies. Bounds are neither listed nor used: `T::Item` stays as it is even
+/// where a bound of `T` fixes it.
+pub fn written_types(
+    module_: &ast::Module,
+    prelude: &ast::Module,
+    reporter: &mut diag::Reporter,
+) -> Vec<WrittenType> {
+    let program = Program::new(module_, prelude);
+    let mut written = Written { program: &program, reporter, types: Vec::new() };
+    for item in &module_.items {
+        written.item(item);
+    }
+    written.types
+}
+
+struct Written {
+    program: &Program,
+    reporter: &mut diag::Reporter,
+    types: Vec<WrittenType>,
+
+    fn ty(&mut self, ty: &ast::Ty, scope: &Scope) -> Type {
+        let resolved = self.program.ty_from_ast(ty, scope, self.reporter);
+        self.types.push(WrittenType { span: ty.span(), ty: resolved.clone() });
+        resolved
+    }
+
+    fn item(&mut self, item: &ast::Item) {
+        match item {
+            ast::Item::Fn(function) => self.function(function, &Scope::new()),
+            ast::Item::Struct(decl) => {
+                self.fields(&decl.fields, &scope_of(&decl.generics));
+                let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
+                self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.fns);
+            }
+            ast::Item::Enum(decl) => {
+                self.variants(&decl.variants, &scope_of(&decl.generics));
+                let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
+                self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.fns);
+            }
+            ast::Item::Methods(block) => {
+                let target = self.ty(&block.target, &scope_of(&block.generics));
+                self.members(target, &block.generics, &block.assoc_types, &block.consts, &block.fns);
+            }
+            ast::Item::Trait(decl) => {
+                let mut scope = scope_of(&decl.generics);
+                scope.bind("Self", Type::Generic("Self"));
+                for assoc in &decl.assoc_types {
+                    if let Some(default) = &assoc.default {
+                        let _ = self.ty(default, &scope);
+                    }
+                }
+                scope.declare_dims(&decl.generics);
+                for method in &decl.fns {
+                    self.signature(&method.params, &method.return_ty, &method.generics, &scope);
+                }
+            }
+            ast::Item::Const(decl) => { let _ = self.ty(&decl.ty, &Scope::new()); }
+            ast::Item::Extern(block) => {
+                for function in &block.functions {
+                    self.signature(&function.params, &function.return_ty, &function.generics, &Scope::new());
+                }
+            }
+            ast::Item::Use(_) => {}
+        }
+    }
+
+    fn variants(&mut self, variants: &Vec<ast::EnumVariant>, scope: &Scope) {
+        for variant in variants {
+            match &variant.fields {
+                ast::VariantFields::Unit => {}
+                ast::VariantFields::Tuple(types) => {
+                    for ty in types {
+                        let _ = self.ty(ty, scope);
+                    }
+                }
+                ast::VariantFields::Struct(fields) => self.fields(fields, scope),
+            }
+        }
+    }
+
+    fn fields(&mut self, fields: &Vec<ast::FieldDecl>, scope: &Scope) {
+        for field in fields {
+            let _ = self.ty(&field.ty, scope);
+        }
+    }
+
+    /// What a struct, an enum or a `methods` block has inside, with `Self`
+    /// and the associated types it declares in scope.
+    fn members(
+        &mut self,
+        self_ty: Type,
+        generics: &Vec<ast::GenericParam>,
+        assoc_types: &Vec<ast::AssocTypeDecl>,
+        consts: &Vec<ast::ConstDecl>,
+        fns: &Vec<ast::FnDecl>,
+    ) {
+        let mut outer = scope_of(generics);
+        outer.bind("Self", self_ty);
+        let mut scope = outer.clone();
+        for assoc in assoc_types {
+            if let Some(ty) = &assoc.default {
+                scope.bind("Self::" + assoc.name, self.ty(ty, &outer));
+            }
+        }
+        for decl in consts {
+            let _ = self.ty(&decl.ty, &Scope::new());
+        }
+        scope.declare_dims(generics);
+        for method in fns {
+            self.function(method, &scope);
+        }
+    }
+
+    fn function(&mut self, function: &ast::FnDecl, scope: &Scope) {
+        self.signature(&function.params, &function.return_ty, &function.generics, scope);
+    }
+
+    fn signature(
+        &mut self,
+        params: &Vec<ast::Param>,
+        return_ty: &Option<ast::Ty>,
+        generics: &Vec<ast::GenericParam>,
+        outer: &Scope,
+    ) {
+        let mut scope = outer.clone();
+        scope.declare(generics);
+        scope.declare_dims(generics);
+        for param in params {
+            let _ = self.ty(&param.ty, &scope);
+        }
+        if let Some(ty) = return_ty {
+            let _ = self.ty(ty, &scope);
+        }
+    }
+}
+
+fn scope_of(generics: &Vec<ast::GenericParam>) -> Scope {
+    let mut scope = Scope::new();
+    scope.declare(generics);
+    scope
+}

@@ -1,0 +1,42 @@
+// What `pacoc types` must read as the Rust compiler does, and few programs
+// write: dimensions in their canonical form, and types with errors in them.
+
+struct Grid<const N: i64, const M: i64> { cells: [i64; N], }
+struct Pack<T, const R: i64...> { x: T, }
+struct View<dim D> { x: i64, }
+struct Uses<const N: i64, const M: i64> {
+    a: Grid<N, M>,
+    b: Grid<N + N, 2 * N>,
+    c: Grid<N * (M - 2) + 3 * (N + 1), N - (M - 1)>,
+    d: Grid<2 * N / 2, N % 4 * M>,
+    e: Grid<10 / 0, 1 * -N>,
+    f: Grid<9223372036854775807 * 2 + N, N * 9223372036854775807 * 3>,
+    g: Grid<18446744073709551615, 9223372036854775808>,
+    h: Grid<1 * -9223372036854775808, 1 - 5>,
+    i: Pack<i64, N, 3 * 4, Dyn>,
+    j: Pack<N, 2>,
+    k: Pack<2, 2>,
+    l: Pack,
+    m: Grid<i64, 1>,
+    n: Grid<1>,
+    o: [i64; 3 - 5],
+    p: [i64; Dyn],
+    q: [[u8; N * 2]; M],
+    r: [int; Q],
+    s: Pack<>,
+    t: Grid<Z, N + Z>,
+    u: core::Option<Vec<uint>>,
+    v: &dyn Missing,
+    w: Box<dyn Shape>,
+    x: Rc<dyn Bad>,
+    y: move fn(&mut i64, f16) -> (),
+    z: unsafe extern "C" fn(*const u8, *mut i64),
+    a1: Grid<N - N + 7, 1 * (N - M) * (N + M)>,
+    b1: View<Dyn>,
+    c1: Grid<Dyn, N>,
+    e1: Grid<2 * (N * M + 3) - M * N * 2 - 6, 0 - N * N * M + M / 2 * (M / 2) - 5>,
+    d1: Grid<0 + -9223372036854775808 / -1, N * M * (M * N) - N>,
+}
+trait Shape { fn area(&self) -> f64; }
+trait Bad { fn new() -> Self; }
+fn f<dim D, const N: i64, const R: i64...>(a: View<D>, b: Grid<D, N>, c: Grid<D * 2, N>, d: Pack<i64, N, R...>, e: Pack<i64, R...>, g: [i64; D], h: Pack<i64, D...>, i: Pack<i64, R..., N>) -> View<?b> { a }

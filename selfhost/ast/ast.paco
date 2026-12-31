@@ -170,6 +170,25 @@ pub struct GenericParam {
             _ => false,
         }
     }
+
+    /// Whether a use of the declaration gives this one a type argument.
+    pub fn takes_argument(&self) -> bool {
+        match &self.kind {
+            GenericParamKind::Lifetime | GenericParamKind::Projection => false,
+            _ => true,
+        }
+    }
+}
+
+/// The names of the parameters that take a type argument.
+pub fn generic_names(params: &Vec<GenericParam>) -> Vec<string> {
+    let mut names: Vec<string> = Vec::new();
+    for param in params {
+        if param.takes_argument() {
+            names.push(param.name.clone());
+        }
+    }
+    names
 }
 
 #[derive(Clone)]
