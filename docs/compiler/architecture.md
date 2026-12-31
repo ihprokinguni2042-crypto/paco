@@ -1225,7 +1225,8 @@ still hashes the same, the manifest's output key names the cached binary,
 which is executed without lexing, compiling or linking. Otherwise the program
 is built, and binary and manifest are published by write-to-temp and rename,
 so concurrent runs never see partial files. Entries unused for 30 days, then
-the least recently used beyond 1 GiB, are pruned; `paco clean --cache` empties
+the least recently used beyond 1 GiB, are pruned: once a day, and sooner when 256 MiB
+of binaries were published since the last time. `paco clean --cache` empties
 the cache. Hashes are XXH3-128.
 
 `paco test` keeps its binaries in the same cache, one per test file and one
