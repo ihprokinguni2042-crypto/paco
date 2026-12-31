@@ -27,6 +27,31 @@ pub fn clone_at_tag(url: &str, tag: &str, dest: &Path) -> Result<String, String>
     resolve_ref(dest, "HEAD")
 }
 
+/// The commit that the branch or tag `name` of the repository at `url` points
+/// to. A branch wins over a tag of the same name, as in `git clone --branch`.
+pub fn remote_commit(url: &str, name: &str) -> Result<String, String> {
+    ensure_available()?;
+    // `^{}` is the commit of an annotated tag.
+    let refs = [format!("refs/heads/{name}"), format!("refs/tags/{name}^{{}}"), format!("refs/tags/{name}")];
+    let output = Command::new("git")
+        .args(["ls-remote", "--quiet", url])
+        .args(&refs)
+        .output()
+        .map_err(|error| format!("failed to invoke `git ls-remote`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("`git ls-remote` failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let listed = String::from_utf8_lossy(&output.stdout);
+    let commit_of = |wanted: &String| {
+        listed
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| name == wanted)
+            .map(|(commit, _)| commit)
+    };
+    refs.iter().find_map(commit_of).map(str::to_string).ok_or_else(|| format!("it has no branch or tag `{name}`"))
+}
+
 /// Clones `url` fully (not the shallow `--branch` clone `clone_at_tag`
 /// uses) into `dest` and checks it out at exactly `commit` — used for a
 /// `rev` dependency (`git-module-fetch` task 8.3): a shallow `--branch`

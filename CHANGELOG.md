@@ -174,6 +174,10 @@ prints it.
 - The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
   standard library, not a line of the program that has nothing to do with it
   ([#647](https://github.com/pacolang/paco/issues/647)).
+- Two projects can use two commits of the same tag or branch. The package cache has a
+  directory for each commit, so `paco get` no longer succeeds with a commit that the build
+  then rejects. Without a `paco.lock`, `paco get` asks the repository for the commit even if
+  it has the module ([#719](https://github.com/pacolang/paco/issues/719)).
 - An empty `Vec`, a `None` or an enum value kept in a variable first can be assigned to a
   field and passed to a generic function, as the same value written there can
   ([#686](https://github.com/pacolang/paco/issues/686)).
