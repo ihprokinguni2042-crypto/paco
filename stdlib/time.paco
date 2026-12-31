@@ -87,6 +87,8 @@ pub struct Instant {
 pub struct SystemTime {
     nanos: u64,
 
+    /// The time of the clock of the machine. A clock set to a date before 1970
+    /// gives the start of 1970.
     pub fn now() -> SystemTime {
         SystemTime { nanos: rt_wall_ns() }
     }
