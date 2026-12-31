@@ -1685,13 +1685,7 @@ fn store_borrows(
         }
         let holding = state.binding_by_id(holder.id);
         // What a `&mut` in the root points to takes only what it has room for.
-        if holder.id != Some(root_id)
-            && holding.and_then(|holding| holding.ty.as_ref()).is_some_and(|ty| match ty {
-                Ty::Borrow { ty, .. } if !holder.is_reference => has_no_room(ty, program),
-                // The reference itself may be pointed at something else.
-                ty => has_no_room(ty, program),
-            })
-        {
+        if holder.id != Some(root_id) && holding.is_some_and(|holding| is_full(&holder, holding, program)) {
             continue;
         }
         let external = holding.is_none_or(binding_is_reference);
@@ -1758,6 +1752,16 @@ fn store_borrows(
             }));
         }
     }
+}
+
+/// Whether what a `&mut` to `owner` changes, the local `binding`, can't hold a
+/// borrow.
+fn is_full(owner: &Owner, binding: &BindingState, program: &Program) -> bool {
+    binding.ty.as_ref().is_some_and(|ty| match ty {
+        Ty::Borrow { ty, .. } if !owner.is_reference => has_no_room(ty, program),
+        // The reference itself may be pointed at something else.
+        ty => has_no_room(ty, program),
+    })
 }
 
 /// Whether a `ty` can't hold a borrow. A type that leaves out an argument, as
