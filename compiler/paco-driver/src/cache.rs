@@ -148,6 +148,7 @@ fn decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// The inputs a cached build depends on besides the files it read.
+#[derive(Clone)]
 pub struct Key {
     pub compiler: String,
     pub settings: Vec<String>,
