@@ -10,6 +10,7 @@ mod analysis;
 mod bodies;
 pub mod cache;
 mod deep_stack;
+mod fixes;
 pub mod git;
 mod guide;
 mod json;
@@ -31,7 +32,7 @@ pub use json::{RUN_HAS_NO_JSON, run_json, usage_error};
 pub use query::QueryCommands;
 
 use clap::{Parser, Subcommand};
-use paco_diag::{Diagnostic, Reporter, Severity};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter, Severity};
 use paco_span::{SourceMap, Span};
 use paco_syntax::{
     ast::{AttributeArg, Expr, FnDecl, GenericParam, GenericParamKind, Item, Literal, Module, Ty, UsePathKind},
@@ -189,6 +190,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: ModCommands,
     },
+    /// Makes the fixes that `paco check` calls mechanical, until none is left.
+    Fix {
+        /// The file or directory to fix.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Print the same lines and change no file.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -214,11 +224,31 @@ pub enum ModCommands {
 
 /// The diagnostics as text, or nothing after reporting them with `--json`.
 fn emit(reporter: &Reporter, sources: &SourceMap) -> String {
+    let settled = fixes::settled(reporter, sources);
+    let reporter = settled.as_ref().unwrap_or(reporter);
     if json::active() {
         json::diagnostics(reporter, sources);
         return String::new();
     }
     reporter.emit_to_string(sources)
+}
+
+thread_local! {
+    static EXPECTS_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a panic on this thread now is one the compiler recovers from.
+pub fn expects_panics() -> bool {
+    EXPECTS_PANICS.get()
+}
+
+/// Runs `work` on a program with errors, where a pass may meet what it never
+/// does in a correct one. It must not let a panic through.
+fn expecting_panics<T>(work: impl FnOnce() -> T) -> T {
+    let before = EXPECTS_PANICS.replace(true);
+    let done = work();
+    EXPECTS_PANICS.set(before);
+    done
 }
 
 impl Commands {
@@ -591,6 +621,7 @@ fn run_command(cli: Cli) -> Result<DriverOutput, String> {
         Commands::Mod { command: ModCommands::Init { module_path } } => run_mod_init(&module_path),
         Commands::Mod { command: ModCommands::Tidy { path } } => run_mod_tidy(path),
         Commands::Mod { command: ModCommands::Migrate { path } } => run_migrate(path),
+        Commands::Fix { path, dry_run } => fixes::run(&path, dry_run),
     }
 }
 
@@ -1295,12 +1326,20 @@ fn qualified_heads(tokens: &[Token], module: &Module) -> Vec<(String, Span)> {
         .collect()
 }
 
+/// Whether `use stdlib::name;` would import a module that isn't also the name
+/// of a type every file sees.
+fn is_std_module(name: &str) -> bool {
+    let is_type = matches!(name, "string" | "core");
+    !is_type && stdlib_root().join(name).with_extension("paco").is_file()
+}
+
 /// A module reached only through another module's imports lends its types to
 /// the signatures that mention them, but its name is not bound here.
 fn report_unimported_modules(
     heads: &[(String, Span)],
     module: &Module,
     discovered: &[DiscoveredFile],
+    sources: &SourceMap,
     reporter: &mut Reporter,
 ) {
     let bound: HashSet<&str> = module
@@ -1316,13 +1355,23 @@ fn report_unimported_modules(
         .chain(module.name.as_ref().map(|decl| decl.name.as_str()))
         .collect();
     for (head, span) in heads {
-        if !bound.contains(head.as_str()) && discovered.iter().any(|file| &file.qualifier == head) {
-            reporter.push(Diagnostic::error(
-                "PACO-E1001",
-                *span,
-                format!("module `{head}` is not imported in this file; add a `use` declaration for it"),
-            ));
+        if bound.contains(head.as_str()) {
+            continue;
         }
+        let known = discovered.iter().find(|file| &file.qualifier == head);
+        let is_std = known.map_or_else(|| is_std_module(head), |file| file.is_std);
+        if known.is_none() && !is_std {
+            continue;
+        }
+        let message = format!("module `{head}` is not imported in this file; add a `use` declaration for it");
+        let mut error = Diagnostic::error("PACO-E1001", *span, message);
+        if let Some(source) = sources.source(span.file_id()).filter(|_| is_std) {
+            let import = format!("stdlib::{head}");
+            let (at, text) = analysis::complete::import_edit(source, &import);
+            let edit = Edit::new(Span::new(span.file_id(), at, at), text);
+            error = error.with_fix(Applicability::Mechanical, format!("import `{import}`"), vec![edit]);
+        }
+        reporter.push(error);
     }
 }
 
@@ -1339,14 +1388,14 @@ fn parse_source(
     let is_unreadable = reporter.diagnostics().len() > errors_before;
     let recovers = analysis::is_running();
     if reporter.has_errors() && !recovers {
-        return Err(reporter.emit_to_string(sources));
+        return Err(emit(reporter, sources));
     }
     let mut module = if recovers {
         // What a character that isn't Paco does to the parser says nothing new.
         let mut unread = Reporter::new();
         parse_module_recovering(&tokens, if is_unreadable { &mut unread } else { reporter })
     } else {
-        parse_unplaced(&tokens, reporter).map_err(|_| reporter.emit_to_string(sources))?
+        parse_unplaced(&tokens, reporter).map_err(|_| emit(reporter, sources))?
     };
     for span in paco_syntax::doc_comments::misplaced_doc_comments(&module, source_ref, &comments) {
         reporter.push(Diagnostic::error(
@@ -1356,7 +1405,7 @@ fn parse_source(
         ));
     }
     if reporter.has_errors() && !recovers {
-        return Err(reporter.emit_to_string(sources));
+        return Err(emit(reporter, sources));
     }
     let heads = qualified_heads(&tokens, &module);
     bodies::note(path, source_ref, &tokens, &bodies, &module);
@@ -1449,10 +1498,10 @@ fn discover_program(
     reporter: &mut Reporter,
 ) -> Result<(Vec<DiscoveredFile>, Vec<PathBuf>), String> {
     let (discovered, uses) = discover_used_files(entry_dir, module, project, sources, reporter)?;
-    report_unimported_modules(qualified_heads, module, &discovered, reporter);
+    report_unimported_modules(qualified_heads, module, &discovered, sources, reporter);
     validate_test_attribute_placement(module, sources, reporter);
     for file in &discovered {
-        report_unimported_modules(&file.qualified_heads, &file.module, &discovered, reporter);
+        report_unimported_modules(&file.qualified_heads, &file.module, &discovered, sources, reporter);
         validate_test_attribute_placement(&file.module, sources, reporter);
     }
     if reporter.has_errors() { Err(emit(reporter, sources)) } else { Ok((discovered, uses)) }

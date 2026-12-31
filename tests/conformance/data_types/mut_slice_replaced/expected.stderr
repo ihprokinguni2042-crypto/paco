@@ -3,4 +3,4 @@ error[PACO-E0307] input.paco:17:5: cannot replace a `[]T` through a `&mut` borro
 error[PACO-E0307] input.paco:25:5: cannot replace a `[]T` through a `&mut` borrow: a `&mut []T` only changes elements; use a method that takes the new element, such as `Vec::set`
 error[PACO-E0307] input.paco:27:9: cannot replace a `[]T` through a `&mut` borrow: a `&mut []T` only changes elements; assign to the owner instead
 error[PACO-E0307] input.paco:30:16: cannot take a mutable borrow of immutable `place`
-
+  fix (review): declare `fixed` as `mut`

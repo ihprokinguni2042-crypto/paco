@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use paco_diag::{Diagnostic, Edit, Reporter};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter};
 use paco_span::Span;
 use paco_syntax::ast::{
     self, Attribute, AttributeArg, ConstDecl, Expr, FnDecl, Item, Literal, Module, MutVisit, Pat, Ty, Visit,
@@ -242,7 +242,11 @@ impl Finder {
             let last = written.rsplit("::").next().unwrap_or(&written);
             if last.len() <= span.end() - span.start() {
                 let at = span.with_range(span.end() - last.len(), span.end());
-                lint = lint.with_fix(format!("use `{replacement}`"), vec![Edit::new(at, replacement.clone())]);
+                lint = lint.with_fix(
+                    Applicability::Mechanical,
+                    format!("use `{replacement}`"),
+                    vec![Edit::new(at, replacement.clone())],
+                );
             }
         }
         self.found.push(lint);

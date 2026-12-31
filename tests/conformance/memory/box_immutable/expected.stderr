@@ -1,5 +1,7 @@
 error[PACO-E0307] input.paco:15:5: mutable method receiver requires a mutable binding
+  fix (review): declare `b` as `mut`
 error[PACO-E0307] input.paco:16:5: cannot assign through immutable binding or shared borrow
+  fix (review): declare `b` as `mut`
 error[PACO-E0307] input.paco:17:5: cannot assign through immutable binding or shared borrow
 error[PACO-E0307] input.paco:18:12: cannot take a mutable borrow of immutable `b`
-
+  fix (review): declare `b` as `mut`

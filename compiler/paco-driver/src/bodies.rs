@@ -217,6 +217,37 @@ fn can_skip(function: &FnDecl) -> bool {
         && function.extern_abi.is_none()
 }
 
+/// Whether functions of the program run when `item` is checked, or it is one
+/// that others may run then.
+pub fn runs_functions(item: &Item) -> bool {
+    is_derived(item) || matches!(item, Item::Fn(function) if function.attrs.iter().any(|attr| attr.name == "derivable"))
+}
+
+/// Marks as unread the bodies that `is_other` picks and [`can_skip`] accepts.
+pub fn skip(module: &mut Module, is_other: &impl Fn(&FnDecl) -> bool) {
+    for item in &mut module.items {
+        let is_allowed = functions(item).1;
+        let functions = match item {
+            Item::Fn(function) => std::slice::from_mut(function),
+            Item::Struct(decl) => &mut decl.methods[..],
+            Item::Enum(decl) => &mut decl.methods[..],
+            Item::Methods(block) => &mut block.methods[..],
+            _ => continue,
+        };
+        for function in functions.iter_mut().filter(|function| is_allowed && can_skip(function) && is_other(function)) {
+            function.is_unread = true;
+        }
+    }
+}
+
+/// Does `work`, which reads files that are no part of the check on this thread.
+pub fn aside<T>(work: impl FnOnce() -> T) -> T {
+    let run = RUN.take();
+    let done = work();
+    RUN.set(run);
+    done
+}
+
 /// Whether an `#[allow]` hides warnings, which then can't be counted.
 fn allows(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| attr.name == "allow")

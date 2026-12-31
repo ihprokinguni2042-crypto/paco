@@ -1,15 +1,21 @@
 error[PACO-E0504] input.paco:11:38: cannot move out of `self`: it is behind a borrow; borrow it or `clone()` it
   note: `&self` borrows it and `self.clone()` copies it
+  fix (review): use `self.clone()`
 error[PACO-E0504] input.paco:16:47: cannot move out of `*value`: it is behind a borrow; borrow it or `clone()` it
   note: `into_name` takes `self` by value; `value.clone()` copies it
+  fix (review): use `value.clone()`
 error[PACO-E0504] input.paco:18:48: cannot move out of `*value`: it is behind a borrow; borrow it or `clone()` it
   note: `unwrap` takes `self` by value; `value.clone()` copies it
+  fix (review): use `value.clone()`
 error[PACO-E0504] input.paco:23:13: cannot move out of `*shared`: it is behind a borrow; borrow it or `clone()` it
   note: `into_name` takes `self` by value; `shared.clone()` copies it
+  fix (review): use `shared.clone()`
 error[PACO-E0504] input.paco:24:13: cannot move out of `*lend(&u)`: it is behind a borrow; borrow it or `clone()` it
   note: `into_name` takes `self` by value; `lend(&u).clone()` copies it
+  fix (review): use `lend(&u).clone()`
 error[PACO-E0504] input.paco:25:14: cannot move out of `u`: it is behind a borrow; borrow it or `clone()` it
   note: `into_name` takes `self` by value; `u.clone()` copies it
+  fix (review): use `u.clone()`
 error[PACO-E0504] input.paco:27:13: cannot move out of `*unique`: it is behind a borrow; borrow it or `clone()` it
   note: `into_name` takes `self` by value; `unique.clone()` copies it
-
+  fix (review): use `unique.clone()`

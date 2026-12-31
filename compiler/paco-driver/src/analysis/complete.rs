@@ -11,7 +11,7 @@ use paco_types::offered::Offered;
 
 use super::cursor::{self, Cursor, Wanted};
 use super::index::{last_segment, owner_name};
-use super::{Analysis, Def, DefId, Kind, OpenFiles, analyze_near, canonical, read_open, same_module_files};
+use super::{Analysis, Def, DefId, Extent, Kind, OpenFiles, analyze_in, canonical, read_open, same_module_files};
 use crate::{declared_module, is_test_file, load_project_manifest, parent_dir, project_root, stdlib_root};
 
 /// Something the editor offers.
@@ -107,7 +107,7 @@ pub(crate) fn complete(open: &OpenFiles, path: &Path, offset: usize) -> Option<C
     let mut repaired = open.clone();
     Rc::make_mut(&mut repaired).insert(path.to_path_buf(), cursor.text.clone());
     let entry = entry_of(path, &source);
-    let analysis = analyze_near(&entry, &repaired, Some((path, cursor.word.0))).ok()?;
+    let analysis = analyze_in(&entry, &repaired, Extent::Near(path, cursor.word.0)).ok()?;
     let file = (0..)
         .map(FileId::new)
         .take_while(|file| analysis.sources.file_name(*file).is_some())
@@ -464,6 +464,13 @@ fn imports(source: &str) -> Vec<Import> {
 
 fn module_name(path: &str) -> &str {
     path.rsplit([':', '/']).next().unwrap_or(path)
+}
+
+/// Where a file with this text gets the `use` of the module `path`, and what
+/// is written there.
+pub(crate) fn import_edit(source: &str, path: &str) -> (usize, String) {
+    let (at, before, after) = import_place(source);
+    (at, format!("{before}use {path};{after}"))
 }
 
 /// Where another `use` goes, and what is written before and after it.

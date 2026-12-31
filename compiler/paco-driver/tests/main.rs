@@ -29,6 +29,7 @@ mod differential_corpus;
 mod dist_stdlib_root;
 mod ffi_dependencies;
 mod ffi_extern_unsafe;
+mod fix_command;
 mod fixed_width_numeric_types;
 mod fmt_command;
 mod for_allocations;

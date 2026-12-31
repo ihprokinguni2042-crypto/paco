@@ -1,5 +1,7 @@
 error[PACO-E0401] input.paco:4:5: non-exhaustive match: missing `(Option::None, false)`
+  fix (placeholder): add the missing arm
 error[PACO-E0401] input.paco:11:5: non-exhaustive match: missing `Point { x: Option::None, y: false }`
+  fix (placeholder): add the missing arm
 error[PACO-E0401] input.paco:18:5: non-exhaustive match: missing `(_, _)`
+  fix (placeholder): add the missing arm
 error[PACO-E0402] input.paco:28:9: unreachable match arm: `all constructors` is already covered
-

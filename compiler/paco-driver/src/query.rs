@@ -239,7 +239,7 @@ fn is_local(def: &Def) -> bool {
 
 /// A file as the person would name it: from the current directory when it is
 /// below it.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let here = canonical(Path::new("."));
     let text = path.strip_prefix(here).unwrap_or(path).display().to_string();
     // How Windows writes a canonical path.

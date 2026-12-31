@@ -1,3 +1,3 @@
 error[PACO-E0504] input.paco:8:27: cannot move out of `text`: it is bound by an arm this guard may reject; borrow it or `clone()` it
   note: `&text` borrows it and `text.clone()` copies it
-
+  fix (review): clone it

@@ -1,12 +1,12 @@
 warning[PACO-L0008] input.paco:8:13: `area` takes `self` and only reads it
   note: take `&self`, so that the caller keeps the value
-  fix 1: borrow it
+  fix (review): borrow it
 warning[PACO-L0008] input.paco:9:16: `is_flat` takes `self` and only reads it
   note: take `&self`, so that the caller keeps the value
-  fix 1: borrow it
+  fix (review): borrow it
 warning[PACO-L0008] input.paco:10:15: `length` takes `self` and only reads it
   note: take `&self`, so that the caller keeps the value
-  fix 1: borrow it
+  fix (review): borrow it
 warning[PACO-L0008] input.paco:11:15: `unused` takes `self` and only reads it
   note: take `&self`, so that the caller keeps the value
-  fix 1: borrow it
+  fix (review): borrow it

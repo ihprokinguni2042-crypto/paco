@@ -1,2 +1,3 @@
 error[PACO-E0307] input.paco:4:5: mutable method receiver requires a mutable binding
 error[PACO-E0307] input.paco:9:14: mutable method receiver requires a mutable binding
+  fix (review): declare `b` as `mut`

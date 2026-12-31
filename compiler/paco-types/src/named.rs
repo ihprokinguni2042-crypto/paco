@@ -3,7 +3,7 @@
 //! `Shaped` type gets, and the diagnostics and fixes about them.
 
 use super::*;
-use paco_diag::Edit;
+use paco_diag::{Applicability, Edit};
 
 /// Where the run-time value of a dimension name comes from.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1065,6 +1065,7 @@ pub(crate) fn escape_fixes(
         && let Some(span) = dyn_arg_span(return_ty, axis, program)
     {
         diagnostic = diagnostic.with_fix(
+            Applicability::Review,
             format!("name the extent in the signature: `?{display}`"),
             vec![Edit::new(span, format!("?{display}"))],
         );
@@ -1073,6 +1074,7 @@ pub(crate) fn escape_fixes(
         let end = expr_span(value).end();
         let span = expr_span(value);
         diagnostic = diagnostic.with_fix(
+            Applicability::Review,
             "forget the name explicitly with `.erase_dims()`",
             vec![Edit::new(span.with_range(end, end), ".erase_dims()")],
         );
@@ -1135,6 +1137,7 @@ pub(crate) fn check_const_params(
             )
             .with_secondary(param.span, format!("`{}` is declared `const` here", param.name))
             .with_fix(
+                Applicability::Review,
                 format!("declare it `dim {}`", param.name),
                 vec![Edit::new(param.span, format!("dim {}", param.name))],
             ),
@@ -1198,6 +1201,7 @@ pub(crate) fn check_broadcast(
         let edit = Edit::new(span.with_range(receiver_end, span.end()), format!(".checked_{method}()"));
         reporter.push(
             Diagnostic::error("PACO-E0346", span, format!("cannot prove this broadcast: {problem}")).with_fix(
+                Applicability::Review,
                 format!("compare at run time with `.checked_{method}()`, which returns `Result`"),
                 vec![edit],
             ),
@@ -1317,6 +1321,7 @@ pub(crate) fn operator_fixes(
     );
     let at = statement.with_range(statement.start(), statement.start());
     diagnostic = diagnostic.with_fix(
+        Applicability::Review,
         format!("refine both operands once with `with_dims`: `{}`", text.trim_end()),
         vec![Edit::new(at, text)],
     );
@@ -1335,8 +1340,11 @@ fn checked_fix(
     match target_type_name(strip(left_ty)) {
         Some(type_name) if program.methods.contains_key(&(type_name.clone(), format!("checked_{method}"))) => {
             let replacement = format!("{left}.checked_{method}(&{right})");
-            diagnostic
-                .with_fix(format!("use `{replacement}`, which returns `Result`"), vec![Edit::new(span, replacement)])
+            diagnostic.with_fix(
+                Applicability::Review,
+                format!("use `{replacement}`, which returns `Result`"),
+                vec![Edit::new(span, replacement)],
+            )
         }
         _ => diagnostic,
     }
@@ -1386,8 +1394,11 @@ pub(crate) fn argument_fix(
     let target = type_text(actual, &names, program);
     let text = format!("{prelude}let {name}: {target} = {name}.with_dims(){suffix}; ");
     let at = statement.with_range(statement.start(), statement.start());
-    diagnostic = diagnostic
-        .with_fix(format!("refine `{name}` once with `with_dims`: `{}`", text.trim_end()), vec![Edit::new(at, text)]);
+    diagnostic = diagnostic.with_fix(
+        Applicability::Review,
+        format!("refine `{name}` once with `with_dims`: `{}`", text.trim_end()),
+        vec![Edit::new(at, text)],
+    );
     diagnostic
 }
 

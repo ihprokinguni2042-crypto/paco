@@ -1,3 +1,3 @@
 error[PACO-E0504] input.paco:7:32: cannot move out of `*a`: it is behind a borrow; borrow it or `clone()` it
   note: `a` borrows it and `a.clone()` copies it
-
+  fix (review): use `a.clone()`
