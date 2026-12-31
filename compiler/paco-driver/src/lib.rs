@@ -2986,7 +2986,7 @@ fn check_file(file: PathBuf) -> Result<DriverOutput, String> {
     let name = file.clone();
     reported(&name, key, || {
         CHECKED_INPUTS.take();
-        let check = || check_program(file.clone()).and_then(|program| finish_check(program, None));
+        let check = || check_program(file.clone()).and_then(|program| finish_check(program, Through::Check));
         let result = match build_cache() {
             Some(cache) => bodies::skipping(&cache, &file, &bodies_key(), check),
             None => check(),
@@ -3002,13 +3002,31 @@ const SOURCE_NAME: &str = "/paco-source/source.paco";
 /// `paco check` on text in memory, for the fuzz targets (`compiler/fuzz`): what
 /// it printed, or the errors as text.
 pub fn check_source(source: &str) -> Result<DriverOutput, String> {
-    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, None)
+    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Through::Check)
 }
 
 /// `check_source`, then the lowering of the whole program to MIR as a build
 /// does it, which also evaluates every constant.
 pub fn lower_source(source: &str, profile: paco_mir::Profile) -> Result<DriverOutput, String> {
-    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Some(profile))
+    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Through::Mir(profile))
+}
+
+/// `lower_source` for a debug build, then the machine code of the whole
+/// program, in memory.
+///
+/// # Panics
+/// When Cranelift refuses the code generated for it, which is a bug of the
+/// compiler and not of the program.
+pub fn codegen_source(source: &str) -> Result<DriverOutput, String> {
+    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Through::Object)
+}
+
+/// How far `finish_check` takes a program.
+#[derive(Clone, Copy, PartialEq)]
+enum Through {
+    Check,
+    Mir(paco_mir::Profile),
+    Object,
 }
 
 /// Whether the check of a program of `modules` lowers it.
@@ -3042,8 +3060,8 @@ fn can_check_without_bodies(
 }
 
 /// The part of `paco check` after the type and borrow checks.
-fn finish_check(mut program: CheckedProgram, build: Option<paco_mir::Profile>) -> Result<DriverOutput, String> {
-    evaluate_comptime(&mut program, build).map_err(|()| emit(&program.reporter, &program.sources))?;
+fn finish_check(mut program: CheckedProgram, through: Through) -> Result<DriverOutput, String> {
+    evaluate_comptime(&mut program, through).map_err(|()| emit(&program.reporter, &program.sources))?;
     let CheckedProgram { sources, reporter, output, .. } = program;
     reject_warnings(&reporter, &sources)?;
     let stderr = if reporter.diagnostics().is_empty() { output.stderr } else { emit(&reporter, &sources) };
@@ -3051,14 +3069,14 @@ fn finish_check(mut program: CheckedProgram, build: Option<paco_mir::Profile>) -
 }
 
 /// Evaluates the program's compile-time code when it has any, and reports what
-/// is wrong with it. With `build` it lowers every program, for that profile.
-fn evaluate_comptime(program: &mut CheckedProgram, build: Option<paco_mir::Profile>) -> Result<(), ()> {
+/// is wrong with it. Past `Through::Check` it lowers every program.
+fn evaluate_comptime(program: &mut CheckedProgram, through: Through) -> Result<(), ()> {
     let CheckedProgram { sources, module, reporter, discovered, prelude, output } = program;
     let (sources, module, discovered) = (&*sources, &*module, &*discovered);
     let mut modules: Vec<&Module> = vec![module];
     modules.extend(discovered.iter().map(|file| &file.module));
     modules.extend(prelude.as_ref());
-    if !reporter.has_errors() && (build.is_some() || lowers_in_check(&modules)) {
+    if !reporter.has_errors() && (through != Through::Check || lowers_in_check(&modules)) {
         if bodies::needs_every_body() {
             return Err(());
         }
@@ -3079,18 +3097,35 @@ fn evaluate_comptime(program: &mut CheckedProgram, build: Option<paco_mir::Profi
             &externs,
             &modules,
             sources,
-            build.unwrap_or(paco_mir::Profile::Debug),
+            if let Through::Mir(profile) = through { profile } else { paco_mir::Profile::Debug },
             reporter,
             output,
         )
         .map_err(|_| ())?;
-        if build.is_some() {
+        if through != Through::Check {
             let mut bodies = lowered.bodies;
-            paco_mir::lower_c_abi(&mut bodies, &mut externs, &layouts);
-            shape_for_codegen(&mut bodies, &layouts);
+            if lowered.differentiated {
+                externs.extend(paco_mir::autodiff::runtime_externs());
+            }
+            prepare_bodies(&mut bodies, &mut externs, &layouts, None);
+            if through == Through::Object {
+                generate(&bodies, &externs, &layouts, sources).unwrap_or_else(|error| panic!("codegen error: {error}"));
+            }
         }
     }
     Ok(())
+}
+
+/// Generates the code of a debug build and drops it.
+fn generate(
+    bodies: &[(String, paco_mir::Body)],
+    externs: &[paco_codegen_cranelift::Extern],
+    layouts: &paco_mir::TypeLayouts<'_>,
+    sources: &SourceMap,
+) -> Result<(), String> {
+    let target = paco_mir::Target { triple: None, profile: paco_mir::Profile::Debug };
+    let groups = paco_codegen_cranelift::Groups::new(bodies, externs, layouts, sources, &target, "", None)?;
+    (0..groups.len()).try_for_each(|group| groups.generate(group).map(drop))
 }
 
 fn format_file(file: PathBuf, write: bool) -> Result<DriverOutput, String> {
