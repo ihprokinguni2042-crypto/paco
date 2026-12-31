@@ -408,3 +408,9 @@ fn a_constant_keeps_its_attributes() {
     let module = parse_unplaced(&lex(source, file, &mut reporter), &mut reporter).unwrap();
     assert_eq!(format_module(&module, Some(source)), source);
 }
+
+#[test]
+fn an_arm_that_goes_on_after_a_block_keeps_its_parentheses() {
+    let source = "fn f(n: i64) -> i64 {\n    match n {\n        0 => (if true {\n            1\n        } else {\n            2\n        } + 3),\n        _ => 1,\n    }\n}\n";
+    assert_eq!(format_module(&parse_source(source), Some(source)), source);
+}

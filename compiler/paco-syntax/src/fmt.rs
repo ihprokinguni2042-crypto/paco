@@ -1410,7 +1410,17 @@ impl<'a> Formatter<'a> {
             self.format_expr(guard);
         }
         self.write(" => ");
-        self.format_expr(&arm.body);
+        self.format_arm_body(&arm.body);
+    }
+
+    /// An arm that starts with a block ends with it, so `(if a { 1 } else { 2 }) + 3`
+    /// is written inside parentheses.
+    fn format_arm_body(&mut self, body: &Expr) {
+        if continues_block(body) {
+            self.bracketed("(", ")", |f| f.format_expr(body));
+        } else {
+            self.format_expr(body);
+        }
     }
 
     fn format_call(&mut self, callee: &Expr, type_args: &[Ty], args: &[Expr]) {
@@ -1539,7 +1549,7 @@ impl<'a> Formatter<'a> {
         self.write(" => ");
         match body.tail.as_deref() {
             Some(tail) if body.stmts.is_empty() => {
-                self.format_expr(tail);
+                self.format_arm_body(tail);
                 if !matches!(tail, Expr::Block(_)) {
                     self.write(",");
                 }
@@ -1618,6 +1628,16 @@ impl<'a> Formatter<'a> {
         }
         self.format_expr_with_precedence(expr, 11);
     }
+}
+
+/// Whether `expr` starts with a block and goes on with an operator after it.
+fn continues_block(expr: &Expr) -> bool {
+    let first = match expr {
+        Expr::Binary { left, .. } => left,
+        Expr::Cast { expr, .. } => expr,
+        _ => return false,
+    };
+    is_block_like(first) || continues_block(first)
 }
 
 fn expr_precedence(expr: &Expr) -> u8 {

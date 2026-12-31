@@ -2255,9 +2255,9 @@ fn check_assign(
     let through_self = state
         .get(target)
         .is_some_and(|binding| binding.name == "self" && matches!(binding.ty, Some(Ty::Borrow { .. })));
-    let assigned_borrows = target_identifier(target)
+    let mut assigned_borrows = target_identifier(target)
         .map(|target| borrow_bindings_for_name(value, current_last_use(target, state), program, state));
-    let stored = match target {
+    let mut stored = match target {
         Expr::Ident(..) if !through_self => Vec::new(),
         _ => borrow_origins_from_expr(value, program, state),
     };
@@ -2297,6 +2297,13 @@ fn check_assign(
             consume_expr(value, program, state, reporter);
             state.temporary_borrows.truncate(held_from);
         }
+    }
+    // What the statements of a block in `value` gave its result is known only now.
+    if !matches!(target, Expr::Ident(..)) || through_self {
+        stored.extend(borrow_origins_from_expr(value, program, state));
+    }
+    if let (Some(target), Some(borrows)) = (target_identifier(target), &mut assigned_borrows) {
+        borrows.extend(borrow_bindings_for_name(value, current_last_use(target, state), program, state));
     }
     // Only now does the place keep what `value` borrows.
     store_borrows(target, &stored, attach_to_root, span, program, state, reporter);
