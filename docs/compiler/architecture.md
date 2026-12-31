@@ -1498,12 +1498,13 @@ The compiler ships four test bucket kinds, all run by `cargo test`:
 
 The compiler is fuzzed with `cargo-fuzz`, under one invariant: for any input it
 succeeds or reports diagnostics, and never panics, hangs (more than 10 seconds),
-takes more than 2 GiB or overflows its stack. `compiler/fuzz` has three targets:
+takes more than 2 GiB or overflows its stack. `compiler/fuzz` has four targets:
 `lex_parse` sends any bytes through the lexer, the parser and the formatter, whose
 output has to format to itself; `check` runs everything `paco check` does; `lower`
-adds the lowering to MIR and the evaluation of constants. The inputs of the last
-two come from a mutator that edits a program into another that still parses. They
-start from the conformance cases and the standard library:
+adds the lowering to MIR and the evaluation of constants; `codegen` adds the code of
+a debug build, with the verifier of Cranelift on. The inputs of the last three come
+from a mutator that edits a program into another that still parses. They start from
+the conformance cases and the standard library:
 
 ```
 cd compiler/fuzz
