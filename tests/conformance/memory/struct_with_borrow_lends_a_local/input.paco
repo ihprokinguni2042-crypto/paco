@@ -15,6 +15,14 @@ struct Parser {
         self.reporter.count += 1;
     }
 
+    fn known(&self, names: &Vec<Token>) -> i64 {
+        names.len()
+    }
+
+    fn skip(&mut self, seen: &Vec<Token>) {
+        self.depth += self.known(seen);
+    }
+
     fn nested<T>(&mut self, parse: fn(&mut Parser) -> T) -> T {
         self.depth += 1;
         let result = parse(&mut self);
@@ -27,6 +35,7 @@ struct Parser {
         self.count(&mut n);
         let mut tokens: Vec<Token> = Vec::new();
         self.fill(&mut tokens);
+        self.skip(&Vec::new());
         let twice = 2;
         n += self.nested(|p: &mut Parser| p.depth * twice);
         n + tokens.len()
