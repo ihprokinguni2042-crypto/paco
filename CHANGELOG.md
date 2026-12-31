@@ -22,6 +22,9 @@ prints it.
 - On macOS, an edit that adds a line no longer compiles every function below it again, and
   `paco build` writes the lines that a backtrace shows without running `dsymutil`
   ([#670](https://github.com/pacolang/paco/issues/670)).
+- Printing a float, or making a string of it, is 25 times as fast. The digits are the same,
+  except the last one of a few `f32`, which is now the closest: `-1408204.3`, not
+  `-1408204.2` ([#739](https://github.com/pacolang/paco/issues/739)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
