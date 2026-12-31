@@ -1,7 +1,7 @@
 use object::{Object, ObjectSection, ObjectSymbol};
-use paco_codegen_cranelift::{Code, FunctionCode, Groups};
+use paco_codegen_cranelift::{Code, FunctionCode, Groups, Placed};
 use paco_diag::Reporter;
-use paco_mir::{Profile, Target, TypeLayouts};
+use paco_mir::{Positions, Profile, Target, TypeLayouts};
 use paco_span::SourceMap;
 use paco_syntax::ast::Item;
 use paco_syntax::{lex::lex, parse::parse_module};
@@ -31,11 +31,18 @@ fn generate(source: &str, triple: &str) -> (u128, Code, Vec<u8>) {
         }
     }
     let target = Target { triple: Some(triple.to_string()), profile: Profile::Debug };
-    let groups = Groups::new(&bodies, &[], &layouts, &sources, &target, "test").expect("the target is known");
+    let groups = Groups::new(&bodies, &[], &layouts, &sources, &target, "test", None).expect("the target is known");
     assert_eq!(groups.len(), 1);
-    assert_eq!(groups.functions(0).collect::<Vec<_>>(), ["main", "right"]);
+    assert_eq!(groups.functions(0).map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["main", "right"]);
     let code = groups.generate(0).expect("the group has code");
-    let positions = groups.positions(std::slice::from_ref(&code.functions)).expect("the positions have an object");
+    let spans: Vec<_> = groups.functions(0).map(|(_, body)| Positions::of(body).spans().to_vec()).collect();
+    let placed: Vec<Placed<'_>> = groups
+        .functions(0)
+        .zip(&spans)
+        .zip(&code.functions)
+        .map(|(((name, _), spans), code)| (name.as_str(), spans.as_slice(), code))
+        .collect();
+    let positions = groups.positions(&placed).expect("the positions have an object");
     (groups.key(0), code, positions)
 }
 

@@ -1,7 +1,7 @@
 //! Paco driver command-line interface.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Component, PathBuf},
 };
@@ -18,7 +18,9 @@ mod lowering;
 mod lsp;
 pub mod manifest;
 mod module_names;
+mod part;
 pub mod pkg_cache;
+mod plan;
 mod query;
 mod resolve;
 pub mod safetensors;
@@ -355,14 +357,22 @@ fn reject_warnings(reporter: &Reporter, sources: &SourceMap) -> Result<(), Strin
     Err(format!("{}{prefix}`--deny-warnings` makes the warnings errors", emit(reporter, sources)))
 }
 
-/// Makes each `todo()` an error, for a release build. Gives whether there is one.
-fn refuse_todos(reporter: &mut Reporter) -> bool {
+fn require_main(module: &Module, reporter: &mut Reporter, sources: &SourceMap) -> Result<(), String> {
+    if lowering::entry_function(module).is_some() {
+        return Ok(());
+    }
+    reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
+    Err(emit(reporter, sources))
+}
+
+/// Makes each `todo()` an error, for a release build.
+fn refuse_todos(reporter: &mut Reporter, sources: &SourceMap) -> Result<(), String> {
     let mut found = false;
     for diagnostic in reporter.diagnostics_mut().iter_mut().filter(|it| it.code() == "PACO-L0004") {
         diagnostic.refuse("PACO-E1011", "`todo()` cannot be compiled in a release build");
         found = true;
     }
-    found
+    if found { Err(emit(reporter, sources)) } else { Ok(()) }
 }
 
 /// `emit` after the hints that need to see past the failing file (`apply_stdlib_method_hint`).
@@ -383,6 +393,7 @@ pub enum LinkChoice {
     Dynamic,
 }
 
+#[derive(Clone)]
 pub struct BuildOptions {
     pub release: bool,
     /// Keeps the symbol table, which a release build drops.
@@ -2161,11 +2172,13 @@ fn build_file(file: PathBuf, options: BuildOptions) -> Result<DriverOutput, Stri
         ));
     }
     let key = build_key(&options);
+    let plan_key = key.clone();
     let built = reported(
         &file,
         || key,
         || {
-            let Compilation { stdout, stderr, mut inputs, links_more } = match compile(&file, options, &output) {
+            let compiled = compile_again(&file, &options, &output, build_cache().as_ref(), &plan_key);
+            let Compilation { stdout, stderr, mut inputs, links_more } = match compiled {
                 Ok(compilation) => compilation,
                 Err(error) => return (Err(error), Vec::new()),
             };
@@ -2283,7 +2296,9 @@ fn debug_key(compiler: &str, backend: BackendChoice) -> cache::Key {
 pub fn build_cached(file: &std::path::Path, cache: &cache::Cache, compiler: &str) -> Result<cache::Entry, String> {
     let backend = BackendChoice::Cranelift;
     cached(file, cache, &debug_key(compiler, backend), |output| {
-        deep_stack::with_deep_stack(|| compile(file, debug_options(backend), output))
+        deep_stack::with_deep_stack(|| {
+            compile_again(file, &debug_options(backend), output, Some(cache), &debug_key(compiler, backend))
+        })
     })
 }
 
@@ -2346,6 +2361,26 @@ pub fn last_generated_groups() -> usize {
     GENERATED.with(std::cell::Cell::get)
 }
 
+/// [`compile`], which goes past the bodies that didn't change since the last
+/// build of `file` with `key`.
+fn compile_again(
+    file: &std::path::Path,
+    options: &BuildOptions,
+    output: &std::path::Path,
+    cache: Option<&cache::Cache>,
+    key: &cache::Key,
+) -> Result<Compilation, String> {
+    let work = || compile(file, options.clone(), output);
+    // Another backend makes one object of the whole program, and the lines of a
+    // Mach-O are in the objects with its code.
+    let has_groups = options.backend == BackendChoice::Cranelift && !options.release && !cfg!(target_os = "macos");
+    let Some(cache) = cache.filter(|_| has_groups) else { return work() };
+    let mut key = key.clone();
+    key.settings.push("plan".to_string());
+    key.settings.extend(source_settings());
+    bodies::building(cache, file, &key, output, work)
+}
+
 /// Builds `file` into the executable `output`; object files go next to it.
 fn compile(file: &std::path::Path, options: BuildOptions, output: &std::path::Path) -> Result<Compilation, String> {
     let file = file.to_path_buf();
@@ -2355,7 +2390,7 @@ fn compile(file: &std::path::Path, options: BuildOptions, output: &std::path::Pa
     let source_ref = sources.source(file_id).unwrap_or("");
     let mut reporter = Reporter::new();
 
-    let tokens = lex(source_ref, file_id, &mut reporter);
+    let (tokens, _, bodies) = bodies::lex(&file, source_ref, file_id, &mut reporter);
     if reporter.has_errors() {
         return Err(emit(&reporter, &sources));
     }
@@ -2364,6 +2399,7 @@ fn compile(file: &std::path::Path, options: BuildOptions, output: &std::path::Pa
         return Err(emit(&reporter, &sources));
     }
     let heads = qualified_heads(&tokens, &module);
+    bodies::note(&file, source_ref, &tokens, &bodies, &module);
     sources.place(place_module(&mut module));
     let (module, heads) = merge_project_siblings(&file, module, heads, &mut sources, &mut reporter)?;
 
@@ -2430,6 +2466,10 @@ fn compile_parsed_module(
     let (mut discovered, uses) =
         discover_program(&entry_dir, &module, &qualified_heads, project.as_ref(), &mut sources, &mut reporter)?;
     let prelude = load_prelude(&mut sources)?;
+    inputs.push(cache::Input::directory(stdlib_root().join("core")));
+    if !can_check_without_bodies(&module, &discovered, prelude.as_ref(), &inputs) {
+        return Err(String::new());
+    }
     resolve_array_lengths(&mut module, &mut discovered);
     reporter.write_names(unique_names(&mut module, &uses, &mut discovered, prelude.as_ref()));
     let mut comptime_output = lowering::ComptimeOutput::default();
@@ -2448,11 +2488,7 @@ fn compile_parsed_module(
     apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
     let checked = checked.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
 
-    if lowering::entry_function(&module).is_none() {
-        reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
-        return Err(emit(&reporter, &sources));
-    }
-
+    require_main(&module, &mut reporter, &sources)?;
     let (link_mode, triple) =
         resolve_link_target(&module, &discovered, requested_target.as_deref(), link, &sources, &mut reporter)?;
 
@@ -2462,61 +2498,66 @@ fn compile_parsed_module(
     let mut externs = program_extern_signatures(&module, &discovered, &layouts);
     let mut module_contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
         .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
-    if release && refuse_todos(&mut reporter) {
-        return Err(emit(&reporter, &sources));
+    if release {
+        refuse_todos(&mut reporter, &sources)?;
     }
     label_origins(&mut module_contexts, &sources);
     layouts.set_impls(module_contexts[0].registry.shared_impls());
     let mut modules: Vec<&Module> = vec![&module];
     modules.extend(discovered.iter().map(|file| &file.module));
     modules.extend(prelude.as_ref());
-    let lowering::Lowered { mut bodies, differentiated } = lowering::lower_evaluating_comptime(
-        &module_contexts,
-        &layouts,
-        &externs,
-        &modules,
-        &sources,
-        profile,
-        &mut reporter,
-        &mut comptime_output,
-    )
-    .map_err(|_| emit(&reporter, &sources))?;
+    let last = bodies::plan();
+    let lowered = match last.as_ref().and_then(|(kept, changed)| Some((kept.plan()?, changed))) {
+        Some((plan, changed)) => {
+            reject_warnings(&reporter, &sources)?;
+            part::lower(&module_contexts, &layouts, &externs, &modules, &sources, plan, changed).map_err(|missing| {
+                bodies::start_again(&missing);
+                String::new()
+            })?
+        }
+        None => lowering::lower_evaluating_comptime(
+            &module_contexts,
+            &layouts,
+            &externs,
+            &modules,
+            &sources,
+            profile,
+            &mut reporter,
+            &mut comptime_output,
+        )
+        .map_err(|_| emit(&reporter, &sources))?,
+    };
     reject_warnings(&reporter, &sources)?;
+    let lowering::Lowered { mut bodies, differentiated, outline } = lowered;
     if differentiated {
         externs.extend(paco_mir::autodiff::runtime_externs());
     }
-    prepare_bodies(&mut bodies, &mut externs, &layouts);
+    prepare_bodies(&mut bodies, &mut externs, &layouts, outline.as_ref());
 
     let target = paco_mir::Target { triple: Some(triple.clone()), profile };
-    let objects = write_object_files(backend, externs, &layouts, &sources, &bodies, &target, output)?;
+    let last = last.as_ref().and_then(|(kept, _)| kept.plan());
+    let program = CodeInput { layouts: &layouts, sources: &sources, bodies: &bodies, target: &target, output };
+    let objects = write_object_files(backend, externs, &program, outline, last)?;
 
     let link_request = collect_link_request(&modules, search_dirs);
     let links_more =
         !(link_request.libraries.is_empty() && link_request.search_dirs.is_empty() && extra_objects.is_empty());
-    let link_result = paco_link::link_program(&paco_link::LinkRequest {
-        objects: &objects.all,
-        extra_objects: &extra_objects,
-        output,
-        mode: link_mode,
-        extra_libs: &link_request.libraries,
-        extra_search_dirs: &link_request.search_dirs,
-        target: &triple,
-        sysroot: sysroot.as_deref(),
-        debug: profile == paco_mir::Profile::Debug,
-        strip: match (release, symbols) {
-            (false, _) => paco_link::Strip::None,
-            (true, true) => paco_link::Strip::Debug,
-            (true, false) => paco_link::Strip::All,
+    link_objects(
+        &objects,
+        &paco_link::LinkRequest {
+            objects: &objects.all,
+            extra_objects: &extra_objects,
+            output,
+            mode: link_mode,
+            extra_libs: &link_request.libraries,
+            extra_search_dirs: &link_request.search_dirs,
+            target: &triple,
+            sysroot: sysroot.as_deref(),
+            debug: profile == paco_mir::Profile::Debug,
+            strip: strip_of(release, symbols),
         },
-    })
-    .map_err(|error| if error.starts_with("error[") { error } else { format!("link error: {error}") });
-    for path in &objects.temporary {
-        let _ = fs::remove_file(path);
-    }
-    link_result?;
-    LINKS.with(|links| links.set(links.get() + 1));
+    )?;
 
-    inputs.push(cache::Input::directory(stdlib_root().join("core")));
     add_source_inputs(&mut inputs, &sources);
     // A successful build still runs `emit()` when there are warnings (e.g.
     // the moved-`stdlib`-module deprecation, task 4.1) — otherwise nothing
@@ -2525,15 +2566,39 @@ fn compile_parsed_module(
     Ok(Compilation { stdout: comptime_output.stdout, stderr, inputs, links_more })
 }
 
+fn strip_of(release: bool, symbols: bool) -> paco_link::Strip {
+    match (release, symbols) {
+        (false, _) => paco_link::Strip::None,
+        (true, true) => paco_link::Strip::Debug,
+        (true, false) => paco_link::Strip::All,
+    }
+}
+
+/// Links the program and removes the objects that aren't in the cache.
+fn link_objects(objects: &ObjectFiles, request: &paco_link::LinkRequest<'_>) -> Result<(), String> {
+    let result = paco_link::link_program(request)
+        .map_err(|error| if error.starts_with("error[") { error } else { format!("link error: {error}") });
+    for path in &objects.temporary {
+        let _ = fs::remove_file(path);
+    }
+    result?;
+    LINKS.with(|links| links.set(links.get() + 1));
+    Ok(())
+}
+
 /// The passes over the whole program before its code is generated.
 fn prepare_bodies(
     bodies: &mut [(String, paco_mir::Body)],
     externs: &mut [paco_codegen_cranelift::Extern],
     layouts: &paco_mir::TypeLayouts<'_>,
+    outline: Option<&plan::Outline>,
 ) {
     paco_mir::lower_c_abi(bodies, externs, layouts);
     shape_for_codegen(bodies, layouts);
-    paco_mir::name_outlined(bodies);
+    // `part` has named them.
+    if outline.is_none_or(|outline| outline.affected.is_none()) {
+        paco_mir::name_outlined(bodies);
+    }
 }
 
 fn resolve_link_target(
@@ -2585,83 +2650,180 @@ impl ObjectFiles {
     }
 }
 
+/// What code is generated from.
+struct CodeInput<'a> {
+    layouts: &'a paco_mir::TypeLayouts<'a>,
+    sources: &'a SourceMap,
+    bodies: &'a [(String, paco_mir::Body)],
+    target: &'a paco_mir::Target,
+    output: &'a std::path::Path,
+}
+
 fn write_object_files(
     backend: BackendChoice,
     externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
-    layouts: &paco_mir::TypeLayouts<'_>,
-    sources: &SourceMap,
-    bodies: &[(String, paco_mir::Body)],
-    target: &paco_mir::Target,
-    output: &std::path::Path,
+    program: &CodeInput<'_>,
+    outline: Option<plan::Outline>,
+    last: Option<&plan::Plan>,
 ) -> Result<ObjectFiles, String> {
     if backend == BackendChoice::Cranelift {
-        return write_groups(&externs, layouts, sources, bodies, target, output);
+        return write_groups(&externs, program, outline, last);
     }
-    let object = llvm_object(externs, layouts, sources, bodies, target);
+    let object = llvm_object(externs, program.layouts, program.sources, program.bodies, program.target);
     let mut files = ObjectFiles::default();
-    files.write(output.with_extension("o"), &object.map_err(|error| format!("codegen error: {error}"))?)?;
+    files.write(program.output.with_extension("o"), &object.map_err(|error| format!("codegen error: {error}"))?)?;
     Ok(files)
 }
 
+/// The code of a group from the cache, when it has `functions` functions.
+fn cached_group(
+    cache: Option<&cache::Cache>,
+    key: u128,
+    functions: usize,
+) -> Option<(cache::Object, Vec<paco_codegen_cranelift::FunctionCode>)> {
+    let object = cache?.object(key)?;
+    let code = paco_codegen_cranelift::FunctionCode::decode(&object.info)?;
+    (code.len() == functions).then_some((object, code))
+}
+
 /// Generates the groups of the program that aren't in the cache, and the
-/// object with the positions of all of them.
+/// object with the positions of all of them. `outline` is what the program is
+/// made of, for the next build, and says when `program` has only a part of it.
 fn write_groups(
     externs: &[paco_codegen_cranelift::Extern],
-    layouts: &paco_mir::TypeLayouts<'_>,
-    sources: &SourceMap,
-    bodies: &[(String, paco_mir::Body)],
-    target: &paco_mir::Target,
-    output: &std::path::Path,
+    program: &CodeInput<'_>,
+    mut outline: Option<plan::Outline>,
+    last: Option<&plan::Plan>,
 ) -> Result<ObjectFiles, String> {
     let failed = |error: String| format!("codegen error: {error}");
+    let CodeInput { layouts, sources, bodies, target, output } = *program;
     let cache = build_cache();
-    let verify = verifies_cache();
-    let groups = paco_codegen_cranelift::Groups::new(bodies, externs, layouts, sources, target, &compiler_identity())
-        .map_err(failed)?;
+    let affected = outline.as_mut().and_then(|outline| outline.affected.take());
+    let mut plan = outline.and_then(|outline| plan::Plan::new(outline, bodies, last, sources));
+    let part = match (&affected, &plan) {
+        (Some(groups), Some(plan)) => Some(paco_codegen_cranelift::Part { count: plan.count, groups }),
+        (Some(_), None) => return Err(build_every_body()),
+        (None, _) => None,
+    };
+    let groups =
+        paco_codegen_cranelift::Groups::new(bodies, externs, layouts, sources, target, &compiler_identity(), part)
+            .map_err(failed)?;
     let mut files = ObjectFiles::default();
-    let mut functions = Vec::with_capacity(groups.len());
+    let mut functions = BTreeMap::new();
+    let mut keys = BTreeMap::new();
     let mut generated = 0;
     for group in 0..groups.len() {
         let key = groups.key(group);
-        let cached = cache.as_ref().and_then(|cache| {
-            let object = cache.object(key)?;
-            let functions = paco_codegen_cranelift::FunctionCode::decode(&object.info)?;
-            (functions.len() == groups.functions(group).len()).then_some((object, functions))
-        });
-        if let Some((object, code)) = &cached
-            && !verify
-        {
-            files.all.push(object.path.clone());
-            functions.push(code.clone());
-            continue;
+        let (path, code) = write_group(&groups, group, cache.as_ref(), &mut generated).map_err(failed)?;
+        keys.insert(groups.number(group), key);
+        functions.insert(groups.number(group), (path, code));
+    }
+    if let (Some(affected), Some(plan), Some(last)) = (&affected, &plan, last) {
+        for (group, symbols) in plan.groups() {
+            if affected.contains(&group) {
+                continue;
+            }
+            let key = last.keys.get(&group).copied();
+            let cached = key.and_then(|key| Some((key, cached_group(cache.as_ref(), key, symbols.len())?)));
+            let Some((key, (object, code))) = cached else { return Err(build_every_body()) };
+            keys.insert(group, key);
+            functions.insert(group, (GroupObject::Cached(object.path), code));
         }
-        let code = groups.generate(group).map_err(failed)?;
-        generated += 1;
-        if let Some((object, functions)) = cached
-            && (object.bytes != code.object || functions != code.functions)
-        {
-            let names: Vec<_> = groups.functions(group).collect();
-            return Err(format!(
-                "the build cache has other code than a clean build for one of these functions: {}\n\
-                 this is a bug in paco; `paco clean --cache` removes the wrong code",
-                names.join(", ")
-            ));
-        }
-        let info = paco_codegen_cranelift::FunctionCode::encode(&code.functions);
-        match cache.as_ref().and_then(|cache| cache.store_object(key, &code.object, &info).ok()) {
-            Some(path) => files.all.push(path),
-            None => files.write(output.with_extension(format!("{group}.o")), &code.object)?,
-        }
-        functions.push(code.functions);
     }
     GENERATED.with(|count| count.set(generated));
-    files.write(output.with_extension("o"), &groups.positions(&functions).map_err(failed)?)?;
+    let positions = match &plan {
+        Some(plan) => write_positions(&groups, plan, &functions),
+        None => {
+            let bodies = (0..groups.len()).flat_map(|group| groups.functions(group));
+            let positions: Vec<_> = bodies.map(|(name, body)| (name.as_str(), paco_mir::Positions::of(body))).collect();
+            let code = functions.values().flat_map(|(_, code)| code);
+            let placed: Vec<_> =
+                positions.iter().zip(code).map(|((name, positions), code)| (*name, positions.spans(), code)).collect();
+            groups.positions(&placed)
+        }
+    };
+    for (group, (object, _)) in functions {
+        match object {
+            GroupObject::Cached(path) => files.all.push(path),
+            GroupObject::New(bytes) => files.write(output.with_extension(format!("{group}.o")), &bytes)?,
+        }
+    }
+    files.write(output.with_extension("o"), &positions.map_err(failed)?)?;
     if let Some(cache) = &cache
         && generated > 0
     {
         cache.prune_if_due();
     }
+    if let Some(mut plan) = plan.take().filter(|_| !groups.holds_lines()) {
+        plan.keys = keys;
+        bodies::keep(plan);
+    }
     Ok(files)
+}
+
+/// Starts the build again with nothing from the last one.
+fn build_every_body() -> String {
+    bodies::start_again(&HashSet::new());
+    String::new()
+}
+
+/// The object file of a group.
+enum GroupObject {
+    Cached(PathBuf),
+    /// One that the cache couldn't store.
+    New(Vec<u8>),
+}
+
+type GroupCode = (GroupObject, Vec<paco_codegen_cranelift::FunctionCode>);
+
+/// The code of `group`, from `cache` or generated and stored there.
+fn write_group(
+    groups: &paco_codegen_cranelift::Groups<'_>,
+    group: usize,
+    cache: Option<&cache::Cache>,
+    generated: &mut usize,
+) -> Result<GroupCode, String> {
+    let key = groups.key(group);
+    let cached = cached_group(cache, key, groups.functions(group).len());
+    if let Some((object, code)) = &cached
+        && !verifies_cache()
+    {
+        return Ok((GroupObject::Cached(object.path.clone()), code.clone()));
+    }
+    let code = groups.generate(group)?;
+    *generated += 1;
+    if let Some((object, functions)) = cached
+        && (object.bytes != code.object || functions != code.functions)
+    {
+        let names: Vec<_> = groups.functions(group).map(|(name, _)| name.as_str()).collect();
+        return Err(format!(
+            "the build cache has other code than a clean build for one of these functions: {}\n\
+             this is a bug in paco; `paco clean --cache` removes the wrong code",
+            names.join(", ")
+        ));
+    }
+    let info = paco_codegen_cranelift::FunctionCode::encode(&code.functions);
+    let object = match cache.and_then(|cache| cache.store_object(key, &code.object, &info).ok()) {
+        Some(path) => GroupObject::Cached(path),
+        None => GroupObject::New(code.object),
+    };
+    Ok((object, code.functions))
+}
+
+/// The object with the positions of the functions of `plan`.
+fn write_positions(
+    groups: &paco_codegen_cranelift::Groups<'_>,
+    plan: &plan::Plan,
+    functions: &BTreeMap<u32, GroupCode>,
+) -> Result<Vec<u8>, String> {
+    let symbols = plan.groups();
+    let placed: Vec<_> = symbols
+        .iter()
+        .filter_map(|(group, symbols)| Some(symbols.iter().zip(&functions.get(group)?.1)))
+        .flatten()
+        .map(|(symbol, code)| (symbol.name.as_str(), symbol.spans.as_slice(), code))
+        .collect();
+    groups.positions(&placed)
 }
 
 /// Gives every dimension name the `file:line` a run-time `DimError` names.
@@ -2743,8 +2905,8 @@ fn module_contexts<'a>(
             tasks: context.drops.tasks(),
         })
         .collect();
-    paco_borrow::check_task_needs(&tasks, reporter);
-    if reporter.has_errors() { Err(()) } else { Ok(contexts) }
+    let links = paco_borrow::check_task_needs(&tasks, reporter);
+    if !bodies::checked(&links, reporter) || reporter.has_errors() { Err(()) } else { Ok(contexts) }
 }
 
 /// Lets every module's lowering reach the qualified blocks of all of them.

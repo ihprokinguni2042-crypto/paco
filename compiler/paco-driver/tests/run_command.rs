@@ -8,6 +8,10 @@ fn paco(cache: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// The files in `index` for one program: the manifest of its binary, and what
+/// the build keeps for the next one, which on macOS is nothing (#670).
+const INDEXED: usize = if cfg!(target_os = "macos") { 1 } else { 2 };
+
 /// The entries in `dir`, not counting the `.dwarf` line tables macOS keeps
 /// beside each cached binary (checked to match the binaries one to one).
 fn entries(cache: &Path, dir: &str) -> usize {
@@ -74,7 +78,7 @@ fn paco_cache_selects_the_cache_directory() {
     let run = paco(&cache, &["run", file.to_str().unwrap()]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
     assert_eq!(entries(&cache, "bin"), 1);
-    assert_eq!(entries(&cache, "index"), 1);
+    assert_eq!(entries(&cache, "index"), INDEXED);
     assert!(
         !file.with_extension(std::env::consts::EXE_EXTENSION).exists(),
         "`paco run` writes nothing next to the source"
@@ -93,7 +97,7 @@ fn concurrent_runs_of_the_same_program_share_one_complete_entry() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), "concurrent\n");
     }
-    assert_eq!(entries(&cache, "index"), 1);
+    assert_eq!(entries(&cache, "index"), INDEXED);
     assert_eq!(entries(&cache, "bin"), 1);
     assert_eq!(entries(&cache, "tmp"), 0, "no temporary files are left");
     let again = paco(&cache, &["run", file.to_str().unwrap()]).output().unwrap();

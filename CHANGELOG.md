@@ -15,6 +15,10 @@ prints it.
   ([#285](https://github.com/pacolang/paco/issues/285)).
 - A module of the standard library used without its `use` is `PACO-E1001`, not
   `PACO-E0306` ([#285](https://github.com/pacolang/paco/issues/285)).
+- After an edit in the body of a function, `paco build` and `paco run` check and compile
+  only that function and the ones that share its machine code file. With 4,000
+  functions, a build takes about 210 ms instead of 780. Not on macOS yet
+  ([#647](https://github.com/pacolang/paco/issues/647)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
@@ -82,6 +86,9 @@ prints it.
 
 ### Fixed
 
+- The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
+  standard library, not a line of the program that has nothing to do with it
+  ([#647](https://github.com/pacolang/paco/issues/647)).
 - A struct that holds a borrow can lend a local to its methods, when its type has no room
   for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
   caller ([#531](https://github.com/pacolang/paco/issues/531)).

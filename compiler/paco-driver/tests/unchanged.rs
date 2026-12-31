@@ -1,10 +1,13 @@
 //! `paco check` and `paco build` give the result they already have while
 //! nothing they read or wrote changed, and a clean one otherwise (#646). After
-//! an edit, `paco check` skips the bodies it had nothing against (#674).
+//! an edit, `paco check` skips the bodies it had nothing against (#674), and
+//! `paco build` the ones of the groups that stay the same (#647).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use twox_hash::xxhash3_128::Hasher;
 
 struct Project {
     dir: tempfile::TempDir,
@@ -148,9 +151,8 @@ fn an_unchanged_build_leaves_the_binary() {
         let said = project.run(&[&["build", "main.paco"], args].concat(), &project.cache, &[]);
         assert_eq!(said.2, Some(0), "{said:?}");
     };
-    let binary = project.path("main").with_extension(std::env::consts::EXE_EXTENSION);
+    let binary = project.binary();
     let written = || fs::metadata(&binary).and_then(|metadata| metadata.modified()).expect("there is a binary");
-    let prints = || String::from_utf8(Command::new(&binary).output().expect("it runs").stdout).expect("text");
 
     build(&[]);
     let (first, contents) = (written(), fs::read(&binary).expect("there is a binary"));
@@ -168,7 +170,7 @@ fn an_unchanged_build_leaves_the_binary() {
 
     project.write("main.paco", "fn main() {\n    print(42);\n}\n");
     build(&[]);
-    assert_eq!(prints(), "42\n");
+    assert_eq!(project.prints(), "42\n");
 }
 
 /// The files that a linker finds aren't known, so such a build has no report.
@@ -177,28 +179,44 @@ fn a_build_with_libraries_always_links() {
     let project = Project::new(&[("main.paco", "fn main() {\n    print(41);\n}\n")]);
     let said = project.run(&["build", "main.paco", "-L", "."], &project.cache, &[]);
     assert_eq!(said.2, Some(0), "{said:?}");
-    assert!(project.reports().is_empty());
+    let is_report = |path: &PathBuf| fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"paco-report"));
+    assert!(!project.reports().iter().any(is_report));
 }
 
 /// Where a file with the hashes of bodies has the first of them: after its
-/// header, two hashes, and the name and the number of bodies of the first file.
-const FIRST_BODY: usize = 80;
+/// header, its own hash, two more, how many files there are, and the name and the
+/// number of bodies of the first one.
+const FIRST_BODY: usize = 112;
 
-/// The bytes for each body, its hash and then its length.
+/// The bytes for each body: its hash, its length, and whether it can be skipped.
 const BODY: usize = 32;
 
 impl Project {
     /// The file with the hashes of the bodies that a check can skip.
     fn bodies(&self) -> PathBuf {
+        self.find_bodies().expect("a program without errors keeps the bodies")
+    }
+
+    fn find_bodies(&self) -> Option<PathBuf> {
         let has_bodies = |path: &PathBuf| fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"paco-bodies"));
-        self.reports().into_iter().find(has_bodies).expect("a check without errors keeps the bodies")
+        self.reports().into_iter().find(has_bodies)
+    }
+
+    /// Changes the file with the hashes of the bodies, as if the cache was wrong.
+    fn tamper(&self, change: impl FnOnce(&mut [u8])) {
+        let path = self.bodies();
+        let mut bytes = fs::read(&path).expect("the file is there");
+        change(&mut bytes);
+        let hash = Hasher::oneshot(&bytes[32..]);
+        bytes[16..32].copy_from_slice(&hash.to_le_bytes());
+        fs::write(path, bytes).expect("the file is written");
     }
 
     /// Whether a check can skip each function of the entry file, in source order.
     fn skippable(&self) -> Vec<bool> {
         let bytes = fs::read(self.bodies()).expect("the file is there");
         let count = usize::from(bytes[FIRST_BODY - 16]);
-        bytes[FIRST_BODY..].chunks(BODY).take(count).map(|body| body[..16] != [0; 16]).collect()
+        bytes[FIRST_BODY..].chunks(BODY).take(count).map(|body| body[24] != 0).collect()
     }
 }
 
@@ -224,9 +242,7 @@ fn a_check_skips_the_bodies_that_did_not_change() {
     assert!(project.same_as_clean(&check).1.contains("PACO-L0007"));
 
     // With a hash for it the warning is gone, which shows that it was skipped.
-    let mut bytes = fs::read(project.bodies()).expect("the file is there");
-    bytes[FIRST_BODY + BODY..][..BODY].copy_from_slice(&main);
-    fs::write(project.bodies(), bytes).expect("the file is written");
+    project.tamper(|bytes| bytes[FIRST_BODY + BODY..][..BODY].copy_from_slice(&main));
     project.write("main.paco", &warns.replace("print(1)", "print(3)"));
     let verified = project.run(&check, &project.cache, &[("PACO_CACHE_VERIFY", "1")]);
     assert!(verified.1.contains("another result"), "{verified:?}");
@@ -340,4 +356,153 @@ fn a_program_that_runs_in_the_check_has_every_body() {
     assert_eq!(project.same_as_clean(&check).2, Some(0));
     project.write("main.paco", &program.replace("BODY", "4"));
     assert_eq!(project.same_as_clean(&check).2, Some(0));
+}
+
+impl Project {
+    fn binary(&self) -> PathBuf {
+        self.path("main").with_extension(std::env::consts::EXE_EXTENSION)
+    }
+
+    fn prints(&self) -> String {
+        let output = Command::new(self.binary()).output().expect("the program starts");
+        String::from_utf8(output.stdout).expect("it prints text")
+    }
+
+    /// Builds with the cache so far and with none, which must say and make the
+    /// same. Gives the exit status.
+    fn builds_as_clean(&self) -> Option<i32> {
+        let kept = self.dir.path().join("kept");
+        let build = || {
+            let _ = fs::remove_file(self.binary());
+            let said = self.run(&["build", "main.paco"], &self.cache, &[]);
+            (said, fs::read(self.binary()).ok())
+        };
+        let incremental = build();
+        // At the same path, because a macOS binary has the paths of its objects.
+        fs::rename(&self.cache, &kept).expect("the cache is moved");
+        let clean = build();
+        let _ = fs::remove_dir_all(&self.cache);
+        fs::rename(&kept, &self.cache).expect("the cache is moved back");
+        assert_eq!(incremental.0, clean.0);
+        assert!(incremental.1 == clean.1, "another binary");
+        clean.0.2
+    }
+}
+
+/// `count` functions that `main` prints the result of, one in each line.
+fn many(count: usize, body: impl Fn(usize) -> String, more: &str) -> String {
+    let functions: String = (0..count).map(|n| format!("fn value_{n}() -> i64 {{\n    {}\n}}\n\n", body(n))).collect();
+    let calls: String = (0..count).map(|n| format!("    print(value_{n}());\n")).collect();
+    format!("{more}{functions}fn main() {{\n{calls}}}\n")
+}
+
+/// Mach-O has the lines of a group in its object, so a build reads it all (#670).
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_build_goes_past_the_groups_that_did_not_change() {
+    let count = 200;
+    let more = "fn keep<T>(value: T) -> Option<T> {\n    Some(value)\n}\n\n";
+    let source = |first: &str, others: usize| {
+        many(count, |n| if n == 0 { first.to_string() } else { (n + others).to_string() }, more)
+    };
+    let project = Project::new(&[("main.paco", &source("0", 0))]);
+    let build = |environment: &[(&str, &str)]| project.run(&["build", "main.paco"], &project.cache, environment);
+    assert_eq!(build(&[]).2, Some(0));
+
+    // Every body is another one each time, and the cache says that of the first
+    // only. The others are old where the build took the cache's word for it.
+    let edit = |first: &str, others: usize| {
+        project.write("main.paco", &source(first, others));
+        project.tamper(|bytes| {
+            for n in 1..count {
+                let text = format!("{{\n    {}\n}}", n + others);
+                // The body of `keep` is before them.
+                let place = &mut bytes[FIRST_BODY + (n + 1) * BODY..][..24];
+                place[..16].copy_from_slice(&Hasher::oneshot(text.as_bytes()).to_le_bytes());
+                place[16..].copy_from_slice(&(text.len() as u64).to_le_bytes());
+            }
+        });
+    };
+    for (round, first) in [
+        "1000",
+        // An instance that starts and stops, and code that is outlined.
+        "keep(1).unwrap_or(2) + 999",
+        "1000",
+        "let add = |n: i64| n + 1;\n    add(999)",
+        "1000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let others = (round + 1) * 1000;
+        edit(first, others);
+        assert_eq!(build(&[]).2, Some(0));
+        let printed = project.prints();
+        let printed: Vec<_> = printed.lines().collect();
+        assert_eq!(printed[0], "1000");
+        let old = (1..count).filter(|n| printed[*n] != (n + others).to_string()).count();
+        assert!(old > count / 2, "after `{first}`, only {old} functions come from the last build");
+    }
+
+    edit("1001", 9000);
+    let verified = build(&[("PACO_CACHE_VERIFY", "1")]);
+    assert!(verified.1.contains("another result"), "{verified:?}");
+}
+
+/// Edits to one body that change more than its code.
+#[test]
+fn a_build_after_an_edit_is_a_clean_one() {
+    let more = "const SIZE: i64 = 3;\n\nstruct Loud {\n    n: i64,\n\n    fn drop(&mut self) {\n        print(self.n);\n    }\n}\n\n\
+                #[derive(Clone, Eq)]\nstruct Mark {\n    label: string,\n    n: i64,\n}\n\n\
+                struct Guard<T> {\n    held: T,\n\n    fn drop(&mut self) {\n        print(\"gone\");\n    }\n}\n\n\
+                fn risky() -> Result<i64, string> {\n    Ok(1)\n}\n\n\
+                fn keep<T>(value: T) -> Option<T> {\n    pass(Some(value))\n}\n\nfn pass<T>(value: T) -> T {\n    value\n}\n\n";
+    let source = |body: &str| many(100, |n| if n == 40 { body.to_string() } else { format!("{n} / SIZE") }, more);
+    let project = Project::new(&[("main.paco", &source("1"))]);
+    assert_eq!(project.builds_as_clean(), Some(0));
+    for (body, status) in [
+        ("2", 0),
+        // Instances that start and stop.
+        ("keep(1).unwrap_or(2)", 0),
+        ("keep(Loud { n: 1 }).is_some();\n    3", 0),
+        ("let guard = Guard { held: 1 };\n    guard.held", 0),
+        ("keep(Guard { held: true }).is_some();\n    3", 0),
+        ("keep(keep(\"text\")).is_some();\n    4", 0),
+        ("4", 0),
+        // So many of them that there are more groups.
+        (&format!("{}1{}.is_some();\n    4", "keep(".repeat(40), ")".repeat(40)), 0),
+        ("5", 0),
+        // Code that was outlined.
+        ("let task = spawn { SIZE + 1 };\n    task.join().unwrap_or(0)", 0),
+        ("let add = |n: i64| n + SIZE;\n    add(1)", 0),
+        // More lines, and functions of the standard library.
+        ("// one\n    // two\n    let mut all = Vec::new();\n    all.push(5);\n    all.len()", 0),
+        ("let mark = Mark { label: \"a\", n: 1 };\n    if mark == mark.clone() { 1 } else { 2 }", 0),
+        ("risky();\n    5", 0),
+        ("\"text\"", 1),
+        ("6", 0),
+        ("comptime { 4 * 2 }", 0),
+        ("comptime { 5 * 2 }", 0),
+        ("7", 0),
+    ] {
+        project.write("main.paco", &source(body));
+        assert_eq!(project.builds_as_clean(), Some(status), "{body}");
+        // A program that evaluates code has nothing for the next build.
+        let is_kept = !body.contains("comptime") && cfg!(not(target_os = "macos"));
+        assert_eq!(project.find_bodies().is_some(), is_kept, "{body}");
+    }
+    // The tokens are the same, and the code after them is in another place.
+    let moved = source("7").replace("fn value_50() -> i64 {", "fn value_50()\n    -> i64\n{");
+    project.write("main.paco", &moved);
+    assert_eq!(project.builds_as_clean(), Some(0));
+    // The next edit doesn't generate these again, unless it finds them gone.
+    let objects = fs::read_dir(project.cache.join("objects")).expect("the cache has objects").flatten();
+    objects.for_each(|object| fs::remove_file(object.path()).expect("the object is removed"));
+    project.write("main.paco", &source("8"));
+    assert_eq!(project.builds_as_clean(), Some(0));
+    if project.find_bodies().is_some() {
+        project.tamper(|bytes| bytes.reverse());
+    }
+    project.write("main.paco", &source("9"));
+    assert_eq!(project.builds_as_clean(), Some(0));
 }

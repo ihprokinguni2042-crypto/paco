@@ -120,6 +120,19 @@ fn generated_definitions_are_numbered_apart_from_the_file_they_join() {
     assert_eq!(numbers(&after)[0].definition, Definition::new(FileId::ROOT, Definition::FIRST_GENERATED));
 }
 
+/// `Code::ident` and `Code::join` read text that is in no file.
+#[test]
+fn a_node_that_is_in_no_file_has_the_place_of_its_generated_item() {
+    let (module, _) = parse(FUNCTION);
+    let mut generated = module.clone();
+    let Item::Fn(function) = &mut generated.items[0] else { panic!("{module:?}") };
+    let item = function.span;
+    function.body.tail = Some(Box::new(Expr::Ident("total".to_string(), Span::new_root(0, 5))));
+    number_generated(&mut generated.items, FileId::ROOT);
+    let Item::Fn(function) = &generated.items[0] else { panic!("{module:?}") };
+    assert_eq!(expr_span(function.body.tail.as_ref().unwrap()), item);
+}
+
 #[test]
 fn the_type_of_self_keeps_its_place_outside_of_the_method() {
     let source = "// é\nstruct Pair { x: i64 }\nmethods Pair { fn new() -> Pair { Self { x: 1 } } }\n";

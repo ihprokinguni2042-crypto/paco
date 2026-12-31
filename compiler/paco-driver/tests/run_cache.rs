@@ -68,8 +68,11 @@ fn fresh_cache(policy: Policy) -> (tempfile::TempDir, Cache) {
     (dir, cache)
 }
 
+/// The manifests of the binaries. What a build keeps of the bodies is there too.
 fn manifests(cache: &Cache) -> Vec<PathBuf> {
-    fs::read_dir(cache.root().join("index")).map_or(Vec::new(), |dir| dir.flatten().map(|entry| entry.path()).collect())
+    let is_manifest = |path: &PathBuf| fs::read(path).is_ok_and(|bytes| !bytes.starts_with(b"paco-bodies"));
+    let paths = fs::read_dir(cache.root().join("index")).into_iter().flatten().flatten().map(|entry| entry.path());
+    paths.filter(is_manifest).collect()
 }
 
 #[test]
