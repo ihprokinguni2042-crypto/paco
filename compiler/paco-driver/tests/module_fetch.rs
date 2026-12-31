@@ -224,7 +224,7 @@ fn a_fetched_dependencys_item_is_usable_after_use() {
 }
 
 #[test]
-fn a_paco_lock_that_no_longer_matches_the_cache_is_reported_despite_the_cached_binary() {
+fn a_locked_commit_that_is_not_in_the_cache_is_reported_despite_the_cached_binary() {
     let repo =
         throwaway_dependency_repo("e2e_stale_lock_repo", "v1.0.0", &[("json.paco", "pub fn value() -> i64 { 42 }\n")]);
     let cache_root = scratch::dir("e2e_stale_lock_cache");
@@ -276,7 +276,7 @@ fn a_paco_lock_that_no_longer_matches_the_cache_is_reported_despite_the_cached_b
     let output = run_locked_at(&other);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "ran the cached binary: {}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains(&format!("paco.lock expects `{other}`")), "{stderr}");
+    assert!(stderr.contains("run `paco get` to fetch it"), "{stderr}");
 }
 
 // --- Compiler version range (git-module-fetch 6b.2) ---

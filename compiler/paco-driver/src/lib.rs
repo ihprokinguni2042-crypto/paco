@@ -1729,14 +1729,13 @@ impl ProjectManifest {
     }
 
     /// Where the module `path` is on this machine, whether or not it is there.
-    fn module_dir(&self, path: &str, source: &manifest::DependencySource) -> PathBuf {
+    /// `None` when `paco.lock` doesn't say which commit of it to use.
+    fn module_dir(&self, path: &str, source: &manifest::DependencySource) -> Option<PathBuf> {
         if let manifest::DependencySource::Path(local) = source {
-            return self.project_dir.join(local);
+            return Some(self.project_dir.join(local));
         }
-        // `paco.lock` has a higher tag than `source` when a dependency needs it.
-        let locked = self.lock.find(path).filter(|locked| locked.matches_source(source)).map(|locked| locked.source());
-        let key = locked.as_ref().unwrap_or(source).cache_key().expect("only a `path` source has no cache key");
-        pkg_cache::cache_dir_for(&self.cache_root, path, key)
+        let locked = self.lock.find(path).filter(|locked| locked.matches_source(source))?;
+        Some(pkg_cache::cache_dir_for(&self.cache_root, path, &locked.commit))
     }
 
     /// Every module the project needs that is on this machine, with its
@@ -1751,7 +1750,7 @@ impl ProjectManifest {
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let dir = self.module_dir(&path, source);
+            let Some(dir) = self.module_dir(&path, source) else { continue };
             let manifest = read_module_manifest(&path, &dir)?;
             pending.extend(manifest.iter().flat_map(|manifest| &manifest.dependencies).map(|(path, _)| path.clone()));
             fetched.push((path, dir, manifest));
@@ -1809,7 +1808,7 @@ fn load_project(entry_dir: &std::path::Path) -> (Option<Result<ProjectManifest, 
     let mut inputs = cache::project_inputs(entry_dir);
     let project = load_project_manifest(entry_dir);
     if let Some(Ok(project)) = &project {
-        let dirs = project.modules().into_iter().map(|(path, source)| project.module_dir(&path, &source));
+        let dirs = project.modules().into_iter().filter_map(|(path, source)| project.module_dir(&path, &source));
         inputs.extend(dirs.map(|dir| cache::Input::optional_file(dir.join("paco.mod"))));
     }
     (project, inputs)
@@ -1975,25 +1974,10 @@ fn resolve_domain_use_path(
     let effective_path =
         |remainder: Vec<String>| if remainder.is_empty() { vec![last_declared_segment()] } else { remainder };
 
-    let dir = project.module_dir(dependency_path, source);
-    if matches!(source, manifest::DependencySource::Path(_)) {
-        return Ok((use_path_to_file(&effective_path(remainder), &dir.join("src")), dependency_path.clone()));
-    }
-
-    let Some(locked) = project.lock.find(dependency_path).filter(|locked| locked.matches_source(source)) else {
+    let is_path = matches!(source, manifest::DependencySource::Path(_));
+    let Some(dir) = project.module_dir(dependency_path, source).filter(|dir| is_path || dir.is_dir()) else {
         return Err(not_fetched());
     };
-    if !dir.is_dir() {
-        return Err(not_fetched());
-    }
-    let actual_commit = git::resolve_ref(&dir, "HEAD").map_err(|error| format!("cannot find `{written}`: {error}"))?;
-    if actual_commit != locked.commit {
-        return Err(format!(
-            "cannot find `{written}`: the cached copy of `{dependency_path}` is at commit `{actual_commit}`, \
-             but paco.lock expects `{}`; run `paco get`",
-            locked.commit
-        ));
-    }
     Ok((use_path_to_file(&effective_path(remainder), &dir.join("src")), dependency_path.clone()))
 }
 
@@ -3784,7 +3768,7 @@ fn run_get(path: Option<PathBuf>) -> Result<DriverOutput, String> {
         let url = pkg_cache::dependency_url(path);
         let commit = locked.map(|locked| locked.commit.as_str());
         let fetched = pkg_cache::fetch_into_cache(cache_root, path, key, kind, &url, commit)?;
-        let manifest = read_module_manifest(path, &pkg_cache::cache_dir_for(cache_root, path, key))?;
+        let manifest = read_module_manifest(path, &pkg_cache::cache_dir_for(cache_root, path, &fetched.commit))?;
         Ok(resolve::Fetched { commit: Some(fetched.commit), manifest })
     };
     let resolution = resolve::resolve(&manifest, fetch)?;
@@ -4846,27 +4830,16 @@ mod domain_resolution_tests {
         crate::scratch::dir(name).child(name)
     }
 
-    fn git(dir: &std::path::Path, args: &[&str]) {
-        let output =
-            std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git should be installed");
-        assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
-    }
+    const COMMIT: &str = "84b1d16000000000000000000000000000000000";
 
-    /// A fake `<cache_root>/example.com/team/json@v1.0.0/` cache directory
-    /// (a real, committed git repo, no clone needed) with
+    /// The directory of `dependency_path` at `COMMIT`, with
     /// `src/<last-declared-segment>.paco`.
-    fn fake_cache_dir(root: &std::path::Path, dependency_path: &str, tag: &str) -> (PathBuf, String) {
-        let dir = pkg_cache::cache_dir_for(root, dependency_path, tag);
+    fn fake_cache_dir(root: &std::path::Path, dependency_path: &str) -> PathBuf {
+        let dir = pkg_cache::cache_dir_for(root, dependency_path, COMMIT);
         fs::create_dir_all(dir.join("src")).unwrap();
         let file_name = manifest::key_segments(dependency_path).pop().unwrap();
         fs::write(dir.join("src").join(format!("{file_name}.paco")), "pub fn value() -> i64 { 1 }\n").unwrap();
-        git(&dir, &["init", "--quiet"]);
-        git(&dir, &["config", "user.email", "test@example.com"]);
-        git(&dir, &["config", "user.name", "Test"]);
-        git(&dir, &["add", "."]);
-        git(&dir, &["commit", "--quiet", "-m", "init"]);
-        let commit = git::resolve_ref(&dir, "HEAD").unwrap();
-        (dir, commit)
+        dir
     }
 
     fn path(segments: &[&str]) -> Vec<String> {
@@ -4933,9 +4906,9 @@ mod domain_resolution_tests {
     }
 
     #[test]
-    fn a_cache_directory_at_the_wrong_commit_is_a_clear_mismatch_error() {
+    fn a_commit_that_is_not_in_the_cache_says_run_paco_get() {
         let root = temp_dir("mismatch");
-        let (_, actual_commit) = fake_cache_dir(&root, "example.com/team/json", "v1.0.0");
+        fake_cache_dir(&root, "example.com/team/json");
         let project = project(
             vec![("example.com/team/json".to_string(), manifest::DependencySource::Tag("v1.0.0".to_string()))],
             vec![manifest::LockedPackage {
@@ -4950,19 +4923,18 @@ mod domain_resolution_tests {
         let error = resolve(Some(&project), &["example", "com", "team", "json"]).unwrap_err();
 
         assert!(error.contains("paco get"), "{error}");
-        assert!(error.contains(&actual_commit), "{error}");
     }
 
     #[test]
     fn an_exact_dependency_match_with_empty_remainder_resolves_to_the_last_declared_segment() {
         let root = temp_dir("exact");
-        let (_, commit) = fake_cache_dir(&root, "example.com/team/json", "v1.0.0");
+        let dir = fake_cache_dir(&root, "example.com/team/json");
         let project = project(
             vec![("example.com/team/json".to_string(), manifest::DependencySource::Tag("v1.0.0".to_string()))],
             vec![manifest::LockedPackage {
                 path: "example.com/team/json".to_string(),
                 tag: Some("v1.0.0".to_string()),
-                commit,
+                commit: COMMIT.to_string(),
                 ..Default::default()
             }],
             root.to_path_buf(),
@@ -4970,27 +4942,21 @@ mod domain_resolution_tests {
 
         let (resolved, dependency) = resolve(Some(&project), &["example", "com", "team", "json"]).unwrap();
 
-        assert_eq!(
-            resolved,
-            pkg_cache::cache_dir_for(&root, "example.com/team/json", "v1.0.0").join("src").join("json.paco")
-        );
+        assert_eq!(resolved, dir.join("src").join("json.paco"));
         assert_eq!(dependency, "example.com/team/json");
     }
 
     #[test]
     fn a_multi_module_dependency_resolves_its_remainder_under_the_cache_src_dir() {
         let root = temp_dir("multi");
-        let (dir, commit) = fake_cache_dir(&root, "example.com/team/toolkit", "v1.0.0");
+        let dir = fake_cache_dir(&root, "example.com/team/toolkit");
         fs::write(dir.join("src").join("helper.paco"), "pub fn value() -> i64 { 2 }\n").unwrap();
-        git(&dir, &["add", "."]);
-        git(&dir, &["commit", "--quiet", "-m", "add helper"]);
-        let commit = git::resolve_ref(&dir, "HEAD").unwrap_or(commit);
         let project = project(
             vec![("example.com/team/toolkit".to_string(), manifest::DependencySource::Tag("v1.0.0".to_string()))],
             vec![manifest::LockedPackage {
                 path: "example.com/team/toolkit".to_string(),
                 tag: Some("v1.0.0".to_string()),
-                commit,
+                commit: COMMIT.to_string(),
                 ..Default::default()
             }],
             root.to_path_buf(),
@@ -4998,22 +4964,19 @@ mod domain_resolution_tests {
 
         let (resolved, _) = resolve(Some(&project), &["example", "com", "team", "toolkit", "helper"]).unwrap();
 
-        assert_eq!(
-            resolved,
-            pkg_cache::cache_dir_for(&root, "example.com/team/toolkit", "v1.0.0").join("src").join("helper.paco")
-        );
+        assert_eq!(resolved, dir.join("src").join("helper.paco"));
     }
 
     #[test]
-    fn a_branch_dependency_resolves_via_its_branch_name_cache_key() {
+    fn a_branch_dependency_resolves_via_its_locked_commit() {
         let root = temp_dir("branch");
-        let (_, commit) = fake_cache_dir(&root, "example.com/team/dev", "main");
+        let dir = fake_cache_dir(&root, "example.com/team/dev");
         let project = project(
             vec![("example.com/team/dev".to_string(), manifest::DependencySource::Branch("main".to_string()))],
             vec![manifest::LockedPackage {
                 path: "example.com/team/dev".to_string(),
                 branch: Some("main".to_string()),
-                commit,
+                commit: COMMIT.to_string(),
                 ..Default::default()
             }],
             root.to_path_buf(),
@@ -5021,22 +4984,19 @@ mod domain_resolution_tests {
 
         let (resolved, _) = resolve(Some(&project), &["example", "com", "team", "dev"]).unwrap();
 
-        assert_eq!(
-            resolved,
-            pkg_cache::cache_dir_for(&root, "example.com/team/dev", "main").join("src").join("dev.paco")
-        );
+        assert_eq!(resolved, dir.join("src").join("dev.paco"));
     }
 
     #[test]
-    fn a_rev_dependency_resolves_via_its_commit_cache_key() {
+    fn a_rev_dependency_resolves_via_its_locked_commit() {
         let root = temp_dir("rev");
-        let (_, commit) = fake_cache_dir(&root, "example.com/team/pinned", "a1b2c3d");
+        let dir = fake_cache_dir(&root, "example.com/team/pinned");
         let project = project(
             vec![("example.com/team/pinned".to_string(), manifest::DependencySource::Rev("a1b2c3d".to_string()))],
             vec![manifest::LockedPackage {
                 path: "example.com/team/pinned".to_string(),
                 rev: Some("a1b2c3d".to_string()),
-                commit,
+                commit: COMMIT.to_string(),
                 ..Default::default()
             }],
             root.to_path_buf(),
@@ -5044,10 +5004,7 @@ mod domain_resolution_tests {
 
         let (resolved, _) = resolve(Some(&project), &["example", "com", "team", "pinned"]).unwrap();
 
-        assert_eq!(
-            resolved,
-            pkg_cache::cache_dir_for(&root, "example.com/team/pinned", "a1b2c3d").join("src").join("pinned.paco")
-        );
+        assert_eq!(resolved, dir.join("src").join("pinned.paco"));
     }
 
     #[test]

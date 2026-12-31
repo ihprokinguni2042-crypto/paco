@@ -21,19 +21,12 @@ pub fn pkg_cache_root(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>
         .or_else(|| set("HOME").or_else(|| set("USERPROFILE")).map(|home| home.join(".paco").join("pkg")))
 }
 
-/// Where a dependency `dependency_path` (e.g. `"example.com/team/json"`)
-/// pinned to `tag` lives once fetched: every segment but the last becomes a
-/// real subdirectory, and the last has `@<tag>` appended (design.md:
-/// `<domain>/<path>@<tag>/`).
-pub fn cache_dir_for(root: &Path, dependency_path: &str, tag: &str) -> PathBuf {
-    let mut segments: Vec<&str> = dependency_path.split('/').collect();
-    let last = segments.pop().expect("dependency path is never empty");
-    let mut dir = root.to_path_buf();
-    for segment in segments {
-        dir.push(segment);
-    }
-    dir.push(format!("{last}@{tag}"));
-    dir
+/// Where the module `dependency_path` (e.g. `"example.com/team/json"`) is at
+/// `commit`, once fetched: every segment but the last is a directory, and the
+/// last has `@<commit>` appended. Two commits never share one, so what a
+/// project fetches doesn't change what another one uses.
+pub fn cache_dir_for(root: &Path, dependency_path: &str, commit: &str) -> PathBuf {
+    root.join(format!("{dependency_path}@{commit}"))
 }
 
 /// The git URL a domain-shaped dependency path names, per RFC 0014, packages (a
@@ -77,16 +70,12 @@ fn unique_suffix() -> String {
     format!("{}-{nanos}-{count}", std::process::id())
 }
 
-/// Fetches `dependency_path`@`tag` (cloned from `url` — `dependency_url
-/// (dependency_path)` in production, a throwaway local repository in
-/// tests) into `root`'s cache if it is not already present there; a
-/// directory already present is reused with no network operation at all
-/// (design.md: fetched, tag-keyed directories are immutable once
-/// populated). `locked_commit` — `paco.lock`'s already-recorded commit for
-/// this exact `(path, tag)`, if any — is what a fresh clone gets pinned to
-/// instead of wherever the tag currently resolves to, so a tag force-moved
-/// upstream after the lock file was written does not silently change an
-/// existing project's build (design.md's Risks).
+/// Fetches `dependency_path` at `key` from `url` (`dependency_url
+/// (dependency_path)` in production, a local repository in tests) into
+/// `root`'s cache. The commit is `locked_commit`, the one `paco.lock` has for
+/// this module and `key`, or else the one that `key` names in the repository
+/// now. A commit that is already in the cache isn't fetched again, and with
+/// `locked_commit` that needs no network.
 ///
 /// Populating a missing cache directory clones into a sibling temporary
 /// directory and atomically renames it into place only if the target is
@@ -106,25 +95,30 @@ pub fn fetch_into_cache(
     if !stays_inside(dependency_path) || !stays_inside(key) {
         return Err(format!("`{dependency_path}` at `{key}` is not a module path and a version"));
     }
-    let target = cache_dir_for(root, dependency_path, key);
-    if target.is_dir() {
-        let commit = match locked_commit {
-            Some(commit) => commit.to_string(),
-            None => git::resolve_ref(&target, "HEAD")?,
-        };
-        return Ok(Fetched { commit });
+    let failed = |error| format!("could not fetch dependency `{dependency_path}` at `{key}`: {error}");
+    let known = match (locked_commit, kind) {
+        (Some(commit), _) => Some(commit.to_string()),
+        (None, RefKind::TagOrBranch) => Some(git::remote_commit(url, key).map_err(failed)?),
+        // `key` may be the start of a commit: only the clone can tell.
+        (None, RefKind::Commit) => None,
+    };
+    if let Some(commit) = known {
+        if !stays_inside(&commit) {
+            return Err(format!("`{commit}` is not a commit of `{dependency_path}`"));
+        }
+        if cache_dir_for(root, dependency_path, &commit).is_dir() {
+            return Ok(Fetched { commit });
+        }
     }
 
-    let parent = target.parent().expect("cache dir always has a parent");
+    let tmp = root.join(format!("{dependency_path}.tmp-{}", unique_suffix()));
+    let parent = tmp.parent().expect("a cache directory has a parent");
     fs::create_dir_all(parent).map_err(|error| format!("failed to create `{}`: {error}", parent.display()))?;
-    let leaf = target.file_name().expect("cache dir always has a name").to_string_lossy();
-    let tmp = parent.join(format!("{leaf}.tmp-{}", unique_suffix()));
-
     let mut commit = match kind {
         RefKind::TagOrBranch => git::clone_at_tag(url, key, &tmp),
         RefKind::Commit => git::clone_and_checkout_commit(url, key, &tmp),
     }
-    .map_err(|error| format!("could not fetch dependency `{dependency_path}` at `{key}`: {error}"))?;
+    .map_err(failed)?;
     if let Some(locked_commit) = locked_commit
         && locked_commit != commit
     {
@@ -134,16 +128,13 @@ pub fn fetch_into_cache(
         commit = locked_commit.to_string();
     }
 
+    let target = cache_dir_for(root, dependency_path, &commit);
     match fs::rename(&tmp, &target) {
         Ok(()) => Ok(Fetched { commit }),
+        // It is there already: another `paco get` was first, or `key` was the
+        // start of a commit that is in the cache.
         Err(_) if target.is_dir() => {
-            // A concurrent `paco get` already populated `target`; discard
-            // our own clone and defer to theirs.
             let _ = fs::remove_dir_all(&tmp);
-            let commit = match locked_commit {
-                Some(commit) => commit.to_string(),
-                None => git::resolve_ref(&target, "HEAD")?,
-            };
             Ok(Fetched { commit })
         }
         Err(error) => Err(format!("failed to move `{}` into place at `{}`: {error}", tmp.display(), target.display())),
@@ -180,10 +171,10 @@ mod tests {
     }
 
     #[test]
-    fn cache_dir_nests_every_segment_but_the_last_and_suffixes_the_tag() {
+    fn cache_dir_nests_every_segment_but_the_last_and_suffixes_the_commit() {
         let root = PathBuf::from("/cache");
-        let dir = cache_dir_for(&root, "example.com/team/json", "v1.2.0");
-        assert_eq!(dir, PathBuf::from("/cache/example.com/team/json@v1.2.0"));
+        let dir = cache_dir_for(&root, "example.com/team/json", "a1b2c3d");
+        assert_eq!(dir, PathBuf::from("/cache/example.com/team/json@a1b2c3d"));
     }
 
     const DEP_PATH: &str = "example.com/team/repo";
@@ -196,7 +187,7 @@ mod tests {
 
         let fetched = fetch_into_cache(&root, DEP_PATH, "v1.0.0", RefKind::TagOrBranch, url, None).unwrap();
 
-        let target = cache_dir_for(&root, DEP_PATH, "v1.0.0");
+        let target = cache_dir_for(&root, DEP_PATH, &fetched.commit);
         assert!(target.is_dir());
         assert_eq!(fs::read_to_string(target.join("hello.txt")).unwrap(), "hello\n");
         assert_eq!(git::resolve_ref(&target, "HEAD").unwrap(), fetched.commit);
@@ -207,8 +198,8 @@ mod tests {
         let repo = throwaway_repo("repeat", "v1.0.0");
         let root = temp_dir("root_repeat");
         let url = repo.to_str().unwrap();
-        fetch_into_cache(&root, DEP_PATH, "v1.0.0", RefKind::TagOrBranch, url, None).unwrap();
-        let target = cache_dir_for(&root, DEP_PATH, "v1.0.0");
+        let first = fetch_into_cache(&root, DEP_PATH, "v1.0.0", RefKind::TagOrBranch, url, None).unwrap();
+        let target = cache_dir_for(&root, DEP_PATH, &first.commit);
         let mtime_before = fs::metadata(target.join("hello.txt")).unwrap().modified().unwrap();
 
         let fetched = fetch_into_cache(&root, DEP_PATH, "v1.0.0", RefKind::TagOrBranch, url, None).unwrap();
@@ -239,7 +230,7 @@ mod tests {
         let result_b = handle_b.join().unwrap().unwrap();
         assert_eq!(result_a.commit, result_b.commit);
 
-        let target = cache_dir_for(&root, DEP_PATH, "v1.0.0");
+        let target = cache_dir_for(&root, DEP_PATH, &result_a.commit);
         assert_eq!(fs::read_to_string(target.join("hello.txt")).unwrap(), "hello\n");
 
         let leftover_tmp: Vec<_> = fs::read_dir(target.parent().unwrap())
@@ -251,18 +242,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_clone_never_leaves_a_partially_populated_target_directory() {
+    fn a_tag_that_does_not_exist_leaves_nothing_in_the_cache() {
         let repo = throwaway_repo("failed", "v1.0.0");
         let root = temp_dir("root_failed");
         let url = repo.to_str().unwrap();
 
-        // "no-such-tag" was never created in the throwaway repo, so the
-        // underlying `git clone --branch` fails.
         let error = fetch_into_cache(&root, DEP_PATH, "no-such-tag", RefKind::TagOrBranch, url, None).unwrap_err();
-        assert!(!error.is_empty());
-
-        let target = cache_dir_for(&root, DEP_PATH, "no-such-tag");
-        assert!(!target.exists(), "a failed clone must never leave a partially-populated target directory");
+        assert!(error.contains("it has no branch or tag `no-such-tag`"), "{error}");
+        assert!(!root.exists());
     }
 
     #[test]
@@ -289,15 +276,14 @@ mod tests {
             fetch_into_cache(&root, DEP_PATH, "v1.0.0", RefKind::TagOrBranch, url, Some(&first_commit)).unwrap();
 
         assert_eq!(fetched.commit, first_commit);
-        let target = cache_dir_for(&root, DEP_PATH, "v1.0.0");
+        let target = cache_dir_for(&root, DEP_PATH, &fetched.commit);
         assert_eq!(fs::read_to_string(target.join("hello.txt")).unwrap(), "hello\n");
     }
 
     #[test]
     fn a_branch_dependency_locks_to_its_first_resolved_commit_and_does_not_silently_move_forward() {
-        // git-module-fetch task 8.3(a): a `branch` dependency's cache key
-        // is the branch name itself (RefKind::TagOrBranch, same as a
-        // tag), so this exercises `run_get`'s exact code path without
+        // git-module-fetch task 8.3(a): a `branch` dependency is fetched
+        // like a tag, so this exercises `run_get`'s exact code path without
         // going through paco.mod's own https:// URL construction (which
         // needs real network — task 4's tests already establish this
         // testing boundary).
@@ -326,7 +312,7 @@ mod tests {
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "--quiet", "-m", "third on dev"]);
         git(&repo, &["checkout", "--quiet", &original_branch]);
-        let target = cache_dir_for(&root, DEP_PATH, "dev");
+        let target = cache_dir_for(&root, DEP_PATH, &first.commit);
         let mtime_before = fs::metadata(target.join("hello.txt")).unwrap().modified().unwrap();
 
         // ...but a second paco get, reusing the locked commit, does not
