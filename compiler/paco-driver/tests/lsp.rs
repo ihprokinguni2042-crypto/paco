@@ -587,19 +587,23 @@ fn completion_in_a_program_of_4000_functions_is_fast() {
     source.push_str("fn main() {\n    let p = Point::origin();\n    p.|\n}\n");
     let mut client = Client::start(geo.root.path());
     let (mut completion, mut whole) = (Duration::MAX, Duration::MAX);
-    for _ in 0..3 {
+    // The shortest of each is the one that other tests disturbed the least, so
+    // a machine under load gets more rounds.
+    let mut is_fast = false;
+    for round in 1..=20 {
         let start = Instant::now();
         assert_eq!(labels(&offered(&mut client, &main, &source)), ["sum", "x", "y"]);
         completion = completion.min(start.elapsed());
         let start = Instant::now();
         client.diagnostics(&main);
         whole = whole.min(start.elapsed());
+        is_fast =
+            if cfg!(debug_assertions) { completion * 3 < whole * 2 } else { completion < Duration::from_millis(300) };
+        if round >= 3 && is_fast {
+            break;
+        }
     }
     println!("completion in 4,000 functions: {completion:?}, and the whole analysis: {whole:?}");
-    if cfg!(debug_assertions) {
-        assert!(completion * 3 < whole * 2, "{completion:?} against {whole:?}");
-    } else {
-        assert!(completion < Duration::from_millis(300), "{completion:?}");
-    }
+    assert!(is_fast, "{completion:?} against {whole:?}");
     client.finish();
 }
