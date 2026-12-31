@@ -27,7 +27,7 @@ use closures::{
     closure_origins, declare_envs, escaped_env, type_to_ty, value_call_origins,
 };
 use imports::ImportedNames;
-pub use tasks::{TaskModule, TaskSummary, check_task_needs};
+pub use tasks::{TaskLinks, TaskModule, TaskSummary, check_task_needs};
 use tasks::{
     check_captures_crossing, check_cell_content, check_channel_crossing, check_result_crossing, check_sent_value,
     check_value_crossing,

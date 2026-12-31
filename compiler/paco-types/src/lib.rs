@@ -44,7 +44,7 @@ use traits::{Bound, Bounds, Definers, ImplInfo, Member, TraitHead, match_templat
 use paco_diag::{Diagnostic, Reporter, Severity};
 use paco_match::{Constructor, Shape, Signature, analyze_match, empty_range, missed_by};
 use paco_resolve::LocalId;
-use paco_span::{Node, NodeId, NodeMap, NodeSet, Span};
+use paco_span::{Definition, Node, NodeId, NodeMap, NodeSet, Span};
 use paco_syntax::ast::{
     self, BinaryOp, Block, ConstDecl, EnumDecl, Expr, ExternBlock, FnDecl, FnSignature, Item, LetStmt, Literal,
     MatchArm, MethodsBlock, Module, Param, Pat, QuoteBody, Stmt, StructDecl, Ty, UnaryOp, VariantFields, Visit,
@@ -302,10 +302,16 @@ pub struct TypedModule<'a> {
     dyn_traits: HashMap<String, TraitId>,
     task_types: TaskTypes,
     generic_calls: Vec<GenericCall>,
+    instantiating: HashSet<Definition>,
     _module: PhantomData<&'a Module>,
 }
 
 impl<'a> TypedModule<'a> {
+    /// The functions that count towards the instantiation limit of another.
+    pub fn instantiating(&self) -> &HashSet<Definition> {
+        &self.instantiating
+    }
+
     pub fn type_of(&self, expr: &Expr) -> Option<&Type> {
         self.types.get(expr)
     }
@@ -645,6 +651,7 @@ pub fn infer_module_with_imports<'a>(
             locals: program.locals,
             task_types: program.task_types,
             generic_calls,
+            instantiating: program.instantiations.into_inner().iter().map(|edge| edge.span.anchor()).collect(),
             _module: PhantomData,
         })
     }

@@ -1243,8 +1243,8 @@ medians; `compiler/paco-driver/tests/run_latency.rs` and
 | medium program, cache hit | 6.4 ms | `cargo run` 37.4 ms |
 | medium program, miss | 71.9 ms | `rustc` + run 326.2 ms, fresh `cargo run` 446.7 ms |
 
-This cache is all or nothing: one changed byte compiles the whole program again,
-with the code of §18.2 as the only part it can reuse.
+This cache is all or nothing. After a changed byte, a build can reuse only the
+code of §18.2, and a check only the bodies of §18.3.
 
 ### 18.2 The code of a development build
 
@@ -1288,6 +1288,38 @@ Cranelift's verifier checks the code generator, not the program, so only a `paco
 built with debug assertions, like the one the tests use, runs it.
 
 ---
+
+### 18.3 The bodies a check skips
+
+`paco check` prints nothing about a body it has nothing against, so the cache
+only keeps which bodies those are (`paco-driver/src/bodies.rs`): the hash of the
+tokens of each, by its order in its file, and one hash of everything around
+them. That hash has the tokens outside of those bodies, the standard library,
+the project files, the settings and the compiler.
+
+While the hash around them is the same, a body with a kept hash becomes
+`{ loop {} }` right after parsing. Every signature accepts that, so names, types
+and borrows need no case of their own for a body that isn't there. A changed
+signature, type, constant or `use` line checks every body again.
+
+A body has no hash, and is checked each time, when something else depends on it:
+
+- a warning is on it, or an `#[allow]` or another attribute;
+- it is a `next`, an `iter fn` or a trait's default, or takes `self` by value,
+  because other checks read those bodies;
+- it needs something of its type parameters to give a value to a task, or calls
+  a function that does (`TaskLinks`). When that set of functions changes, the
+  check starts again with every body;
+- it counts towards an `#[instantiation_limit]`.
+
+A program is checked whole when the check also lowers it, as with `comptime`,
+`grad`, a packed struct or an assignment through a dereference, and when it
+declares a derive. Nothing is kept from a check with an error, so the bodies
+from before it are still there once it is fixed.
+
+`PACO_CACHE_VERIFY=1` also checks every body and fails when that says something
+else. With one file of 4,000 functions on 4 cores, `paco check` after an edit in
+one body takes about 210 ms, from 660.
 
 ## 19. Testing infrastructure (`paco-test-harness`)
 

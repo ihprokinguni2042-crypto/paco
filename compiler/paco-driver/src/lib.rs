@@ -6,6 +6,7 @@ use std::{
     path::{Component, PathBuf},
 };
 
+mod bodies;
 pub mod cache;
 mod deep_stack;
 pub mod git;
@@ -234,6 +235,25 @@ fn verifies_cache() -> bool {
     std::env::var_os("PACO_CACHE_VERIFY").is_some_and(|value| value == "1")
 }
 
+fn wrong_cache(file: &std::path::Path) -> String {
+    format!(
+        "the build cache has another result for `{}`\n\
+         this is a bug in paco; `paco clean --cache` removes the wrong result",
+        file.display()
+    )
+}
+
+/// Everything a command said that ended with `result`.
+fn report_of(result: &Result<DriverOutput, String>) -> cache::Report {
+    let mut report = cache::Report { ok: result.is_ok(), ..Default::default() };
+    match result {
+        Ok(output) => (report.stdout, report.stderr) = (output.stdout.clone(), output.stderr.clone()),
+        Err(error) => report.stderr.clone_from(error),
+    }
+    json::save(&mut report);
+    report
+}
+
 /// What `work` says about `file`, from the cache when no file it read or wrote
 /// changed. `work` gives the files too, and none when its result can't be kept.
 fn reported(
@@ -255,18 +275,9 @@ fn reported(
     if inputs.is_empty() {
         return result;
     }
-    let mut report = cache::Report { ok: result.is_ok(), ..Default::default() };
-    match &result {
-        Ok(output) => (report.stdout, report.stderr) = (output.stdout.clone(), output.stderr.clone()),
-        Err(error) => report.stderr.clone_from(error),
-    }
-    json::save(&mut report);
+    let report = report_of(&result);
     if kept.is_some_and(|kept| kept != report) {
-        return Err(format!(
-            "the build cache has another result for `{}`\n\
-             this is a bug in paco; `paco clean --cache` removes the wrong result",
-            file.display()
-        ));
+        return Err(wrong_cache(file));
     }
     if cache.store_report(file, &key, &inputs, &report).is_ok() {
         cache.prune_if_due();
@@ -1288,6 +1299,7 @@ fn parse_source(
         return Err(reporter.emit_to_string(sources));
     }
     let heads = qualified_heads(&tokens, &module);
+    bodies::note(path, source_ref, &tokens, &module);
     sources.place(place_module(&mut module));
     add_bencher(&mut module, sources, reporter)?;
     let native_code =
@@ -2075,14 +2087,20 @@ fn environment(name: &str) -> String {
     format!("{name}={:?}", std::env::var_os(name))
 }
 
-/// What the front end's result depends on besides the files it reads.
-fn front_end_settings() -> Vec<String> {
+/// Where the files of a program are looked for, and as which version.
+fn source_settings() -> Vec<String> {
     vec![
         format!("stdlib={}", stdlib_root().display()),
         format!("packages={:?}", pkg_cache::pkg_cache_root(|name| std::env::var_os(name))),
         environment("PACO_VERSION_OVERRIDE"),
-        format!("json={} deny-warnings={}", json::active(), DENY_WARNINGS.get()),
     ]
+}
+
+/// What the front end's result depends on besides the files it reads.
+fn front_end_settings() -> Vec<String> {
+    let mut settings = source_settings();
+    settings.push(format!("json={} deny-warnings={}", json::active(), DENY_WARNINGS.get()));
+    settings
 }
 
 /// The runtime archive a build for `target` links, and which version of it.
@@ -2644,6 +2662,12 @@ fn llvm_object(
         .to_string())
 }
 
+/// What the check of a body depends on besides the program.
+fn bodies_key() -> cache::Key {
+    let settings = std::iter::once("bodies".to_string()).chain(source_settings()).collect();
+    cache::Key { compiler: compiler_identity(), settings }
+}
+
 fn check_file(file: PathBuf) -> Result<DriverOutput, String> {
     let key = || {
         let settings = std::iter::once("check".to_string()).chain(front_end_settings()).collect();
@@ -2652,7 +2676,11 @@ fn check_file(file: PathBuf) -> Result<DriverOutput, String> {
     let name = file.clone();
     reported(&name, key, || {
         CHECKED_INPUTS.take();
-        let result = check_program(file).and_then(|program| finish_check(program, None));
+        let check = || check_program(file.clone()).and_then(|program| finish_check(program, None));
+        let result = match build_cache() {
+            Some(cache) => bodies::skipping(&cache, &file, &bodies_key(), check),
+            None => check(),
+        };
         (result, CHECKED_INPUTS.take())
     })
 }
@@ -2673,6 +2701,37 @@ pub fn lower_source(source: &str, profile: paco_mir::Profile) -> Result<DriverOu
     finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Some(profile))
 }
 
+/// Whether the check of a program of `modules` lowers it.
+fn lowers_in_check(modules: &[&Module]) -> bool {
+    lowering::has_comptime(modules)
+        || lowering::may_replace_view(modules)
+        || lowering::has_packed(modules)
+        || modules.iter().any(|module| find_grad_call(module).is_some())
+}
+
+/// Takes out of a program what the last `paco check` had nothing against,
+/// unless something runs its functions or lowers them.
+fn skip_bodies(
+    module: &mut Module,
+    discovered: &mut [DiscoveredFile],
+    prelude: Option<&Module>,
+    project_files: &[cache::Input],
+) {
+    if !bodies::is_active() {
+        return;
+    }
+    let mut modules = vec![&*module];
+    modules.extend(discovered.iter().map(|file| &file.module));
+    modules.extend(prelude);
+    let own = std::iter::once(&*module).chain(discovered.iter().filter(|file| !file.is_std).map(|file| &file.module));
+    let derives = |item: &Item| matches!(item, Item::Fn(function) if has_attribute(function, "derivable"));
+    if lowers_in_check(&modules) || own.flat_map(|module| &module.items).any(derives) {
+        bodies::needs_every_body();
+        return;
+    }
+    bodies::skip(std::iter::once(module).chain(discovered.iter_mut().map(|file| &mut file.module)), project_files);
+}
+
 /// The part of `paco check` after the type and borrow checks: evaluates the
 /// program's compile-time code when it has any. With `build` it lowers every
 /// program, for that profile.
@@ -2681,13 +2740,10 @@ fn finish_check(program: CheckedProgram, build: Option<paco_mir::Profile>) -> Re
     let mut modules: Vec<&Module> = vec![&module];
     modules.extend(discovered.iter().map(|file| &file.module));
     modules.extend(prelude.as_ref());
-    if !reporter.has_errors()
-        && (build.is_some()
-            || lowering::has_comptime(&modules)
-            || lowering::may_replace_view(&modules)
-            || lowering::has_packed(&modules)
-            || modules.iter().any(|module| find_grad_call(module).is_some()))
-    {
+    if !reporter.has_errors() && (build.is_some() || lowers_in_check(&modules)) {
+        if bodies::needs_every_body() {
+            return Err(String::new());
+        }
         let mut imports = visible_imports(&module, &discovered);
         imports.extend(prelude.as_ref().map(|prelude| (String::new(), prelude)));
         let mut layout_imports = imports.clone();
@@ -2867,6 +2923,7 @@ fn check_text(source: String, file: PathBuf, use_resolution_dir: Option<PathBuf>
         return Err(emit(&reporter, &sources));
     }
     let heads = qualified_heads(&tokens, &module);
+    bodies::note(&file, source, &tokens, &module);
     sources.place(place_module(&mut module));
     add_bencher(&mut module, &mut sources, &mut reporter)?;
     let (module, heads) = merge_project_siblings(&file, module, heads, &mut sources, &mut reporter)?;
@@ -2903,10 +2960,12 @@ fn check_parsed_module(
     // Every file is found and read by now. An error before this can be about a
     // file that isn't there, which no input says, so it isn't kept.
     inputs.push(cache::Input::directory(stdlib_root().join("core")));
+    let project_files = inputs.clone();
     add_source_inputs(&mut inputs, &sources);
     CHECKED_INPUTS.set(inputs);
     let (mut module, prelude) =
         if is_prelude_file(file) { (prelude.unwrap_or(module), None) } else { (module, prelude) };
+    skip_bodies(&mut module, &mut discovered, prelude.as_ref(), &project_files);
     resolve_array_lengths(&mut module, &mut discovered);
     reporter.write_names(unique_names(&mut module, &uses, &mut discovered, prelude.as_ref()));
     let mut prelude_tasks = paco_borrow::TaskSummary::default();
@@ -2949,8 +3008,8 @@ fn check_parsed_module(
         .iter()
         .map(|(module, imports, tasks)| paco_borrow::TaskModule { module, imports: imports.clone(), tasks })
         .collect();
-    paco_borrow::check_task_needs(&tasks, &mut reporter);
-    if reporter.has_errors() {
+    let links = paco_borrow::check_task_needs(&tasks, &mut reporter);
+    if !bodies::checked(&links, &reporter) || reporter.has_errors() {
         return Err(emit(&reporter, &sources));
     }
 

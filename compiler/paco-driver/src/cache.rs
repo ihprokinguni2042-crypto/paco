@@ -362,6 +362,18 @@ impl Cache {
         Some(report)
     }
 
+    /// Where the hashes of the bodies of `entry` are (`bodies.rs`).
+    pub fn bodies_path(&self, entry: &Path, key: &Key) -> PathBuf {
+        self.manifest_path(&key.index(entry))
+    }
+
+    pub fn store_bodies(&self, path: &Path, contents: &[u8]) -> std::io::Result<()> {
+        fs::create_dir_all(self.root.join("index"))?;
+        let staged = self.root.join("tmp").join(unique("bodies"));
+        Self::retrying(|| fs::write(&staged, contents))?;
+        Self::rename_retrying(&staged, path)
+    }
+
     pub fn store_report(&self, entry: &Path, key: &Key, inputs: &[Input], report: &Report) -> std::io::Result<()> {
         let text = format!("{REPORT}\n{}{}", render_inputs(inputs), report.render());
         fs::create_dir_all(self.root.join("index"))?;

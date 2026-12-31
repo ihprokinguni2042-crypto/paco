@@ -84,6 +84,13 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// Every place that the diagnostic has something to say about.
+    pub fn spans(&self) -> impl Iterator<Item = Span> {
+        let labels = std::iter::once(&self.primary).chain(&self.secondary).map(|label| label.span);
+        let edits = self.fixes.iter().flat_map(|fix| &fix.edits).map(|edit| edit.span);
+        labels.chain(self.suggestion.iter().map(|suggestion| suggestion.span)).chain(edits)
+    }
+
     /// Every text of the diagnostic that may name something of the program.
     fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
         let labels = std::iter::once(&mut self.primary).chain(&mut self.secondary).map(|label| &mut label.message);

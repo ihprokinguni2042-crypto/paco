@@ -63,6 +63,19 @@ pub(crate) fn diagnostics(reporter: &Reporter, sources: &SourceMap) {
     });
 }
 
+/// The lines, errors and warnings reported so far.
+pub(crate) fn mark() -> [usize; 3] {
+    REPORT.with_borrow(|report| report.as_ref().map_or([0; 3], |now| [now.lines.len(), now.errors, now.warnings]))
+}
+
+/// Forgets what was reported after `mark`.
+pub(crate) fn rewind([lines, errors, warnings]: [usize; 3]) {
+    with(|report| {
+        report.lines.truncate(lines);
+        (report.errors, report.warnings) = (errors, warnings);
+    });
+}
+
 /// Copies the lines reported so far into `report`.
 pub(crate) fn save(report: &mut crate::cache::Report) {
     with(|current| {
