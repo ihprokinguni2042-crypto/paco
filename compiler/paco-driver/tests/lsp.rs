@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -569,8 +570,10 @@ fn completion_offers_nothing_in_a_comment_a_string_or_a_new_name() {
     }
 }
 
-/// The target is 100 ms with a release build. The limit is three times that,
-/// and more for a build without optimizations, which is four times slower.
+/// The target is 100 ms with a release build, and the limit is three times that.
+/// A build without optimizations, on a machine that runs other tests at the
+/// same time, is compared with the analysis of the whole file instead: a
+/// completion leaves out the bodies of the other functions.
 #[test]
 fn completion_in_a_program_of_4000_functions_is_fast() {
     let geo = Geo::new();
@@ -583,19 +586,20 @@ fn completion_in_a_program_of_4000_functions_is_fast() {
     }
     source.push_str("fn main() {\n    let p = Point::origin();\n    p.|\n}\n");
     let mut client = Client::start(geo.root.path());
-    let mut times: Vec<_> = (0..3)
-        .map(|_| {
-            let start = std::time::Instant::now();
-            assert_eq!(labels(&offered(&mut client, &main, &source)), ["sum", "x", "y"]);
-            let elapsed = start.elapsed();
-            // The analysis for the diagnostics isn't part of the next one.
-            client.diagnostics(&main);
-            elapsed
-        })
-        .collect();
-    times.sort();
-    println!("completion in 4,000 functions: {:.1} ms", times[1].as_secs_f64() * 1000.0);
-    let limit = if cfg!(debug_assertions) { 2400 } else { 300 };
-    assert!(times[1].as_millis() < limit, "{times:?}");
+    let (mut completion, mut whole) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        let start = Instant::now();
+        assert_eq!(labels(&offered(&mut client, &main, &source)), ["sum", "x", "y"]);
+        completion = completion.min(start.elapsed());
+        let start = Instant::now();
+        client.diagnostics(&main);
+        whole = whole.min(start.elapsed());
+    }
+    println!("completion in 4,000 functions: {completion:?}, and the whole analysis: {whole:?}");
+    if cfg!(debug_assertions) {
+        assert!(completion * 3 < whole * 2, "{completion:?} against {whole:?}");
+    } else {
+        assert!(completion < Duration::from_millis(300), "{completion:?}");
+    }
     client.finish();
 }
