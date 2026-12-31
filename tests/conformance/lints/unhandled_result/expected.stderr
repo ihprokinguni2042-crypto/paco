@@ -1,12 +1,12 @@
 warning[PACO-L0007] input.paco:7:5: this `Result` is discarded, so an error in it is lost
   note: handle it with `?` or `match`, or write `let _ = ..` to discard it on purpose
-  fix 1: discard it on purpose
+  fix (review): discard it on purpose
 warning[PACO-L0007] input.paco:8:24: this `Result` is discarded, so an error in it is lost
   note: handle it with `?` or `match`, or write `let _ = ..` to discard it on purpose
-  fix 1: discard it on purpose
+  fix (review): discard it on purpose
 warning[PACO-L0007] input.paco:9:21: this `Result` is discarded, so an error in it is lost
   note: handle it with `?` or `match`, or write `let _ = ..` to discard it on purpose
-  fix 1: discard it on purpose
+  fix (review): discard it on purpose
 warning[PACO-L0007] input.paco:11:18: this `Result` is discarded, so an error in it is lost
   note: handle it with `?` or `match`, or write `let _ = ..` to discard it on purpose
 warning[PACO-L0007] input.paco:12:19: this `Result` is discarded, so an error in it is lost

@@ -1,2 +1,2 @@
 warning[PACO-L0010] input.paco:8:5: nothing in this block needs `unsafe`
-  fix 1: remove `unsafe`
+  fix (mechanical): remove `unsafe`

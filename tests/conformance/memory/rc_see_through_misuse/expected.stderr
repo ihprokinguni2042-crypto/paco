@@ -1,5 +1,6 @@
 error[PACO-E0504] input.paco:12:16: cannot move out of `user.name`: it is inside an `Rc` or `Arc`; borrow it or `clone()` it
   note: `&user.name` borrows it and `user.name.clone()` copies it
+  fix (review): use `user.name.clone()`
 error[PACO-E0504] input.paco:13:17: cannot move the value out of `user`: other owners may share it; borrow it or `clone()` it
   note: `user.get()` borrows it and `user.get().clone()` copies it
-
+  fix (review): clone it

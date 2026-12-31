@@ -1069,6 +1069,27 @@ Decision: **no implicit panics.** `panic` exists, but only for unrecoverable bug
 (invariant violations), never for normal control flow. It takes at most one
 argument, which must satisfy `Display` and is only read, as by `print`.
 
+### Unfinished code
+
+`todo()` stands for code that is not written yet. It takes the same argument as
+`panic`, and gives no value, so it is valid where any type is expected:
+
+```paco
+fn area(w: i64, h: i64) -> i64 {
+    todo("multiply them")
+}
+```
+
+1. `paco check`, `build`, `run` and `test` report each one as the warning
+   `PACO-L0004`. Its notes have the type that the place needs, when something in the
+   program decides it, and the names in scope with their types, up to 16.
+2. Reaching one panics with `not implemented`, or `not implemented: ` and the message.
+3. `paco build --release` refuses a program with one, in a dependency too:
+   `PACO-E1011`. It is not a lint, so `#[allow]` can't hide it.
+4. `paco query todos` lists them.
+
+`todo` is a function of the prelude, not a keyword: a program may declare its own.
+
 ### Automatic error conversion (`From<T>`)
 
 When the `?` operator needs to convert an error from one type to another, Paco
@@ -2728,7 +2749,7 @@ problem the language creates.
 | Collections | `Vec`, `Map`, `Set`, `StringBuf` |
 | Ownership escape hatches | `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `RwLock` |
 | Concurrency | `channel`, `Sender`, `Receiver`, `scope`, `Scope`, `ScopedHandle`, `spawn_blocking`, `TaskPanic` |
-| Free functions | `print`, `panic` |
+| Free functions | `print`, `panic`, `todo` |
 | Layout of a type (§18) | `size_of`, `align_of`, `offset_of` |
 
 Not in the prelude, and imported like anything else: `Duration` (`stdlib::time`),
@@ -2925,9 +2946,17 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   that isn't imported also the edit that adds its `use`. A rename that would change
   what a name means, or stop the program from compiling, is refused. The server writes
   no file.
+- `paco fix [path]` — makes the fixes that can only be right, until none is left: a
+  missing `use`, `,` or `;`, the `&` of an argument that is borrowed, the new name of
+  something deprecated, an `unsafe` that nothing needs. The others that `paco check`
+  shows are marked `review`, when they are a decision, or `placeholder`, when they
+  leave something to write, and are never made. It prints a line for each fix, at its
+  place in the file as it was, and fails when an error is left. `--dry-run` changes no file.
+- `paco mod migrate [paco.mod]` — rewrites the imports of the modules that left the
+  standard library for libraries, and adds those to `paco.mod`.
 - `paco query` — one question about a program, answered in the JSON of `--json` from the
   analysis `paco lsp` uses: `type <position>`, `def`, `refs`, `sig` and `doc` of a
-  symbol, and `outline <file>`. A position is `<file>:<line>:<column>`, as diagnostics
+  symbol, `outline <file>`, and `todos [path]`, which lists each `todo()` (§4). A position is `<file>:<line>:<column>`, as diagnostics
   print it; a symbol is a position or a path (`geo/shape::area`, `Vec::push`,
   `stdlib::string::trim`). A program with errors still answers, and the result has how
   many errors there are.

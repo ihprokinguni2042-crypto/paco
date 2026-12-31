@@ -14,13 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use paco_diag::{Diagnostic, Severity};
+use paco_diag::{Applicability, Diagnostic, Severity};
 use paco_span::{FileId, Span};
 use serde_json::{Value, json};
 
 use crate::analysis::complete::complete;
 use crate::analysis::workspace::{FileEdit, FileRange, Program, Workspace};
 use crate::analysis::{Def, Kind, UseKind, canonical, type_text};
+use crate::fixes;
 use position::Encoding;
 
 /// How long without typing before the diagnostics are computed again.
@@ -253,7 +254,8 @@ impl<W: Write> Server<W> {
     ) -> Result<Value, Failure> {
         let path = self.document(params)?;
         let (_, program) = self.workspace.program_of(&path);
-        let program = program.as_ref().as_ref().map_err(|reason| (REQUEST_FAILED, reason.clone()))?;
+        // Its diagnostics say why there is none, such as a `paco.mod` being edited.
+        let Ok(program) = program.as_ref() else { return Ok(Value::Null) };
         let Some(file) = program.file(&path) else { return Ok(Value::Null) };
         answer(self, program, file)
     }
@@ -437,31 +439,26 @@ impl<W: Write> Server<W> {
             let offset = |position: &Value| server.encoding.offset(text, position).unwrap_or(0);
             let (from, to) = (offset(&params["range"]["start"]), offset(&params["range"]["end"]));
             let mut actions = Vec::new();
-            for found in &program.analysis.diagnostics {
+            let is_here = |found: &&Diagnostic| {
                 let place = program.span(found.primary().span);
-                if place.file != file || place.start > to || place.end < from {
-                    continue;
-                }
-                let mut offer = |title: &str, edits: Vec<(Span, &str)>| {
-                    let edits: Vec<FileEdit> = edits
-                        .into_iter()
-                        .map(|(span, replacement)| FileEdit {
-                            range: program.range(program.span(span)),
-                            replacement: replacement.to_string(),
-                        })
-                        .collect();
+                place.file == file && place.start <= to && from <= place.end
+            };
+            let mut here: Vec<Diagnostic> = program.analysis.diagnostics.iter().filter(is_here).cloned().collect();
+            let checked = fixes::Program {
+                entry: &program.files[0],
+                open: server.workspace.open(),
+                sources: &program.analysis.sources,
+            };
+            checked.settle(&mut here);
+            for found in &here {
+                for fix in found.fixes() {
                     actions.push(json!({
-                        "title": title,
+                        "title": fix.title,
                         "kind": "quickfix",
                         "diagnostics": [server.diagnostic(program, found)],
-                        "edit": server.workspace_edit(&edits),
+                        "isPreferred": fix.applicability == Applicability::Mechanical,
+                        "edit": server.workspace_edit(&checked.file_edits(&fix.edits)),
                     }));
-                };
-                for fix in found.fixes() {
-                    offer(&fix.title, fix.edits.iter().map(|edit| (edit.span, edit.replacement.as_str())).collect());
-                }
-                if let Some(suggestion) = found.suggestion() {
-                    offer(&suggestion.message, vec![(suggestion.span, suggestion.replacement.as_str())]);
                 }
             }
             Ok(Value::Array(actions))

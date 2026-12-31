@@ -10,6 +10,11 @@ prints it.
 
 ### Changed
 
+- The command that rewrites the imports of `stdlib::numerics`, `math` and `blas` is
+  `paco mod migrate`; it was `paco fix`, which does something else now
+  ([#285](https://github.com/pacolang/paco/issues/285)).
+- A module of the standard library used without its `use` is `PACO-E1001`, not
+  `PACO-E0306` ([#285](https://github.com/pacolang/paco/issues/285)).
 - After an edit in the body of a function, `paco build` and `paco run` check and compile
   only that function and the ones that share its machine code file. With 4,000
   functions, a build takes about 210 ms instead of 780. Not on macOS yet
@@ -26,8 +31,8 @@ prints it.
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
-  reports a dependency that only another one needs as redundant, and `paco fix` no
-  longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
+  reports a dependency that only another one needs as redundant, and
+  `paco mod migrate` no longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
 - Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
@@ -59,6 +64,21 @@ prints it.
   channel ([#702](https://github.com/pacolang/paco/issues/702)).
 - `char::from_u32(code)` gives the character of a code point, or `None`
   ([#649](https://github.com/pacolang/paco/issues/649)).
+- `paco fix` makes the fixes that can only be right, until none is left, and says what
+  it did; `--dry-run` changes nothing. Every fix now says whether it is `mechanical`,
+  `review` or `placeholder`, in `paco check` and in its JSON, and an editor prefers the
+  mechanical ones ([#285](https://github.com/pacolang/paco/issues/285)).
+- More errors come with a fix: a missing `use` of the standard library, an argument that
+  lacks `&` or `&mut`, a binding that lacks `mut`, a move that a `clone()` avoids, the
+  missing arms of a `match`, and a function that doesn't exist yet, created from its
+  call ([#285](https://github.com/pacolang/paco/issues/285)).
+- `todo()` stands for code that is not written yet, wherever a value is expected. The
+  program compiles and runs, each one is the warning `PACO-L0004` with the type that
+  belongs there and the names in scope, reaching one panics, and `paco build --release`
+  refuses it. An operator, an index and a condition now accept any expression that never
+  gives a value, `panic(..)` too ([#284](https://github.com/pacolang/paco/issues/284)).
+- `paco query todos` lists them
+  ([#281](https://github.com/pacolang/paco/issues/281)).
 - In VS Code, `.paco` files have the Paco face as their icon, and so has the extension
   ([#688](https://github.com/pacolang/paco/issues/688)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache

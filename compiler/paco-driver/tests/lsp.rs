@@ -409,6 +409,42 @@ fn a_diagnostic_with_a_fix_offers_it() {
 }
 
 #[test]
+fn only_a_mechanical_fix_is_preferred() {
+    let geo = Geo::new();
+    let main = geo.file("main.paco");
+    let mut client = Client::start(geo.root.path());
+    client.open(&main, "");
+    let mut actions = |statements: &str, line, from, to| {
+        client.change(&main, &format!("module geo;\n\nfn main() {{\n{statements}\n}}\n"));
+        let asked = json!({
+            "textDocument": {"uri": uri(&main)}, "range": range(line, from, to), "context": {"diagnostics": []},
+        });
+        client.ask("textDocument/codeAction", asked)
+    };
+    let import = actions("    let _ = io::write(\"a\");", 3, 12, 14);
+    assert_eq!((&import[0]["title"], &import[0]["isPreferred"]), (&json!("import `stdlib::io`"), &json!(true)));
+    let text = import[0]["edit"]["changes"][uri(&main)][0]["newText"].as_str().unwrap();
+    assert!(text.contains("use stdlib::io;"), "{import}");
+    let mutable = actions("    let n = 0;\n    n = 1;", 4, 4, 5);
+    assert_eq!((&mutable[0]["title"], &mutable[0]["isPreferred"]), (&json!("declare `n` as `mut`"), &json!(false)));
+    client.finish();
+}
+
+#[test]
+fn a_manifest_that_is_wrong_fails_no_request() {
+    let geo = Geo::new();
+    std::fs::write(geo.file("paco.mod"), "module geo\n").unwrap();
+    let main = geo.file("main.paco");
+    let mut client = Client::start(geo.root.path());
+    client.open(&main, "module geo;\n\nfn main() {}\n");
+    let asked = json!({"textDocument": {"uri": uri(&main)}, "position": {"line": 2, "character": 4}});
+    for method in ["textDocument/documentHighlight", "textDocument/hover", "textDocument/definition"] {
+        assert_eq!(client.ask(method, asked.clone()), Value::Null, "{method}");
+    }
+    client.finish();
+}
+
+#[test]
 fn a_request_that_makes_no_sense_is_an_error_and_the_server_goes_on() {
     let geo = Geo::new();
     let mut client = Client::start(geo.root.path());

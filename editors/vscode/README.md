@@ -4,7 +4,7 @@
 borrowing checked at compile time. This extension colours `.paco` files, also inside
 Markdown, and connects the editor to the compiler's language server, `paco lsp`:
 
-- errors and warnings while you type, with their fixes;
+- errors and warnings while you type, with their fixes, and the certain ones preferred;
 - completion of members, paths, names, `match` arms and struct fields, which also adds
   the `use` of a module;
 - types, signatures and documentation on hover;

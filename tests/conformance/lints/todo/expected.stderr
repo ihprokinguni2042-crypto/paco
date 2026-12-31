@@ -1,0 +1,59 @@
+warning[PACO-L0004] input.paco:7:9: not implemented yet: go
+  note: expected type: string
+  note: in scope: self: &mut P, k: i64, z: i64
+warning[PACO-L0004] input.paco:11:16: not implemented yet
+  note: expected type: Option<string>
+  note: in scope: self: &P
+warning[PACO-L0004] input.paco:16:5: not implemented yet
+  note: expected type: i64
+  note: in scope: w: i64, h: i64
+warning[PACO-L0004] input.paco:20:18: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, s: string
+warning[PACO-L0004] input.paco:21:13: not implemented yet
+  note: in scope: v: &Vec<i64>, s: string, n: i64
+warning[PACO-L0004] input.paco:22:5: not implemented yet
+  note: expected type: ()
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never
+warning[PACO-L0004] input.paco:24:9: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never
+warning[PACO-L0004] input.paco:31:19: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>
+warning[PACO-L0004] input.paco:32:14: not implemented yet
+  note: expected type: Option<i64>
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>
+warning[PACO-L0004] input.paco:34:20: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>, r: Option<i64>
+warning[PACO-L0004] input.paco:34:34: not implemented yet
+  note: expected type: string
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>, r: Option<i64>
+warning[PACO-L0004] input.paco:35:10: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>, r: Option<i64>, p: P
+warning[PACO-L0004] input.paco:38:13: not implemented yet
+  note: expected type: bool
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>, r: Option<i64>, p: P, a: i64
+warning[PACO-L0004] input.paco:43:8: not implemented yet
+  note: expected type: bool
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>, r: Option<i64>, p: P, c: fn(i64) -> bool
+warning[PACO-L0004] input.paco:44:16: not implemented yet
+  note: expected type: Vec<string>
+  note: in scope: v: &Vec<i64>, s: string, n: i64, m: never, q: i64, acc: Vec<string>, r: Option<i64>, p: P, c: fn(i64) -> bool
+warning[PACO-L0004] input.paco:52:5: not implemented yet
+  note: expected type: T
+  note: in scope: t: &T, n: string
+warning[PACO-L0004] input.paco:56:19: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, on: bool
+warning[PACO-L0004] input.paco:57:22: not implemented yet
+  note: expected type: string
+  note: in scope: v: &Vec<i64>, on: bool, sum: i64
+warning[PACO-L0004] input.paco:58:18: not implemented yet
+  note: expected type: i64
+  note: in scope: v: &Vec<i64>, on: bool, sum: i64, word: string
+warning[PACO-L0004] input.paco:59:12: not implemented yet
+  note: expected type: bool
+  note: in scope: v: &Vec<i64>, on: bool, sum: i64, word: string, item: i64

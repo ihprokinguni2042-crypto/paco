@@ -1,4 +1,4 @@
-use paco_diag::Reporter;
+use paco_diag::{Applicability, Reporter};
 use paco_span::SourceMap;
 use paco_syntax::{
     ast::{BinaryOp, Expr, Item, Literal, Pat, Stmt, Ty, UsePathKind, VariantFields},
@@ -1359,9 +1359,9 @@ fn a_missing_semicolon_is_reported_at_the_end_of_the_previous_statement() {
     assert_eq!(diagnostic.code(), "PACO-E0115");
     let end = source.find("&mut y").unwrap() + "&mut y".len();
     assert_eq!((diagnostic.primary().span.start(), diagnostic.primary().span.end()), (end, end));
-    let suggestion = diagnostic.suggestion().expect("a `;` suggestion");
-    assert_eq!(suggestion.replacement, ";");
-    assert_eq!(suggestion.span.start(), end);
+    let [fix] = diagnostic.fixes() else { panic!("one fix: {diagnostic:?}") };
+    assert_eq!(fix.applicability, Applicability::Mechanical);
+    assert_eq!((fix.edits[0].replacement.as_str(), fix.edits[0].span.start()), (";", end));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use std::num::{IntErrorKind, ParseIntError};
 
-use paco_diag::{Diagnostic, Reporter, Suggestion};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter};
 use paco_span::{SourceMap, Span};
 
 use crate::{
@@ -2785,7 +2785,11 @@ impl Parser<'_, '_> {
                     self.peek().span,
                     if separator == ";" { "the next statement starts here" } else { "the next member starts here" },
                 )
-                .with_suggestion(Suggestion::new(at, separator, format!("insert `{separator}` here"))),
+                .with_fix(
+                    Applicability::Mechanical,
+                    format!("insert `{separator}` here"),
+                    vec![Edit::new(at, separator)],
+                ),
         );
     }
 

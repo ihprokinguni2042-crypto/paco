@@ -1,4 +1,4 @@
-use paco_diag::{Diagnostic, Edit, Reporter, Severity};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter, Severity};
 use paco_span::{SourceMap, Span};
 
 #[test]
@@ -43,14 +43,14 @@ fn fixes_are_ranked_capped_at_two_and_rendered() {
     reporter.push(
         Diagnostic::error("PACO-E0342", span, "cannot prove these dimensions are equal")
             .with_secondary(Span::new(file, 20, 21), "`c` bound here")
-            .with_fix("first", vec![Edit::new(Span::new(file, 16, 16), "let n = 1; ")])
-            .with_fix("second", vec![Edit::new(span, "a.checked_add(&b)")])
-            .with_fix("third", Vec::new()),
+            .with_fix(Applicability::Placeholder, "third", Vec::new())
+            .with_fix(Applicability::Review, "second", vec![Edit::new(span, "a.checked_add(&b)")])
+            .with_fix(Applicability::Mechanical, "first", vec![Edit::new(Span::new(file, 16, 16), "let n = 1; ")]),
     );
     let diagnostic = &reporter.diagnostics()[0];
     assert_eq!(diagnostic.fixes().len(), 2);
     let text = reporter.emit_to_string(&sources);
-    assert!(text.contains("  fix 1: first\n  fix 2: second\n"), "{text}");
+    assert!(text.contains("  fix (mechanical): first\n  fix (review): second\n"), "{text}");
     assert!(!text.contains("third"));
 }
 
@@ -64,7 +64,7 @@ fn json_output_is_one_object_per_line_with_labels_notes_and_fix_edits() {
         Diagnostic::error("PACO-E0342", span, "cannot \"prove\"")
             .with_secondary(Span::new(file, 20, 21), "bound here")
             .with_note("plain note")
-            .with_fix("use checked_add", vec![Edit::new(span, "x\ny")]),
+            .with_fix(Applicability::Review, "use checked_add", vec![Edit::new(span, "x\ny")]),
     );
     reporter.push(Diagnostic::error("PACO-E0336", Span::new(file, 0, 2), "second"));
     let json = reporter.emit_json(&sources);

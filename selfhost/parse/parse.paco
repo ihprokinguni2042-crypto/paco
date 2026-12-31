@@ -2342,11 +2342,10 @@ struct Parser {
         let end = self.previous().span.end();
         let at = self.span_between(end, end);
         let next = if separator == ";" { "the next statement starts here" } else { "the next member starts here" };
-        let help = "insert `" + separator + "` here";
-        let suggestion = diag::Suggestion { span: at, replacement: separator, message: help };
+        let title = "insert `" + separator + "` here";
         let diagnostic = diag::Diagnostic::error(code, at, message)
             .with_secondary(self.peek().span, next)
-            .with_suggestion(suggestion);
+            .with_fix(diag::Fix { title, span: at, replacement: separator });
         self.reporter.push(diagnostic);
     }
 
