@@ -148,6 +148,9 @@ prints it.
 - `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
   `place` that is not in the program
   ([#701](https://github.com/pacolang/paco/issues/701)).
+- `cmp` and `sort()` put every NaN after infinity. A NaN could go first or last, depending on
+  its sign, so a development build and a release build of one program could differ
+  ([#718](https://github.com/pacolang/paco/issues/718)).
 - A function that a `methods` block gives a primitive can be generic or return a type with
   arguments, such as `Option<char>`. It crashed the compiler
   ([#700](https://github.com/pacolang/paco/issues/700)).

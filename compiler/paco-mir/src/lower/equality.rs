@@ -134,7 +134,7 @@ impl Lowerer<'_> {
         }
     }
 
-    /// -1, 0 or 1. Floats follow the IEEE total order, as `sort` does.
+    /// -1, 0 or 1. Floats follow the order of `sort`, with every NaN last.
     fn compare_primitives(&mut self, left: Place, right: Place, ty: Type) -> Operand {
         let (left, right) = match ty {
             Type::Float(width) => (self.total_order_key(left, width), self.total_order_key(right, width)),
@@ -152,12 +152,14 @@ impl Lowerer<'_> {
     }
 
     /// The float's bits as a signed integer that orders as the float does: a
-    /// negative one has every bit but its sign inverted.
+    /// negative one has every bit but its sign inverted, and every NaN is the
+    /// greatest integer.
     fn total_order_key(&mut self, place: Place, width: FloatWidth) -> Operand {
-        let (bits, sign_shift, magnitude) = match width {
-            FloatWidth::F64 => (IntWidth::I64, 63, i64::MAX),
-            FloatWidth::F32 => (IntWidth::I32, 31, i64::from(i32::MAX)),
-            FloatWidth::F16 | FloatWidth::BF16 => (IntWidth::I16, 15, i64::from(i16::MAX)),
+        let (bits, sign_shift, magnitude, infinity) = match width {
+            FloatWidth::F64 => (IntWidth::I64, 63, i64::MAX, 0x7ff0 << 48),
+            FloatWidth::F32 => (IntWidth::I32, 31, i64::from(i32::MAX), 0x7f80_0000),
+            FloatWidth::F16 => (IntWidth::I16, 15, i64::from(i16::MAX), 0x7c00),
+            FloatWidth::BF16 => (IntWidth::I16, 15, i64::from(i16::MAX), 0x7f80),
             FloatWidth::F8E4M3 | FloatWidth::F8E5M2 => unreachable!("FP8 does not satisfy `Ord`"),
         };
         let ty = Type::Int(bits);
@@ -166,7 +168,16 @@ impl Lowerer<'_> {
         let constant = |value| Operand::Constant(Constant::Int(value, bits));
         let sign = self.binary(BinOp::Shr, value.clone(), constant(sign_shift), ty.clone());
         let inverted = self.binary(BinOp::BitAnd, sign, constant(magnitude), ty.clone());
-        self.binary(BinOp::BitXor, value, inverted, ty)
+        let key = self.binary(BinOp::BitXor, value.clone(), inverted, ty.clone());
+        // Every bit set for a NaN and none for another value.
+        let unsigned = self.binary(BinOp::BitAnd, value, constant(magnitude), ty.clone());
+        let is_nan = self.binary(BinOp::Gt, unsigned, constant(infinity), Type::Bool);
+        let number = self.declare_local(None, ty.clone(), false);
+        self.push(Statement::Assign(Place::Local(number), Rvalue::Cast { operand: is_nan, target: ty.clone() }));
+        let nan = self.binary(BinOp::WrappingSub, constant(0), Operand::Copy(Place::Local(number)), ty.clone());
+        let key = self.binary(BinOp::BitOr, key, nan.clone(), ty.clone());
+        let sign = self.binary(BinOp::BitAnd, nan, constant(!magnitude), ty.clone());
+        self.binary(BinOp::BitXor, key, sign, ty)
     }
 
     /// Where to read the value of `expr`, and its type: the referent of a
