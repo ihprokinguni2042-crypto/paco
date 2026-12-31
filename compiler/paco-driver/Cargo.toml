@@ -8,6 +8,7 @@ autotests = false
 
 [dependencies]
 clap.workspace = true
+mimalloc = { version = "0.1.52", default-features = false }
 paco-borrow.workspace = true
 paco-codegen-cranelift.workspace = true
 paco-comptime.workspace = true

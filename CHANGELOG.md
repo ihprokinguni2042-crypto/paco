@@ -25,6 +25,8 @@ prints it.
   ([#538](https://github.com/pacolang/paco/issues/538)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
+- `paco check` takes a third less time and `paco build` less too: the compiler uses the
+  allocator that Paco programs use ([#667](https://github.com/pacolang/paco/issues/667)).
 
 ### Added
 

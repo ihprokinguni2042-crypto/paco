@@ -1,6 +1,11 @@
 use clap::Parser;
 use paco_driver::{Cli, Commands, RUN_HAS_NO_JSON, deny_warnings, exec_program, run, run_json, usage_error};
 
+/// The compiler makes many small values, and this is much faster at it than the
+/// allocator of the C library.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
     // A panic here is a compiler bug, never the user's program (that runs as its own process).
     let default_hook = std::panic::take_hook();
