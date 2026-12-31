@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use object::{Object, ObjectSymbol};
+
 /// Adds a line to a `String`.
 macro_rules! line {
     ($text:ident, $($line:tt)*) => {{
@@ -55,11 +57,13 @@ struct Function {
     data: usize,
     parameter: &'static str,
     comment: usize,
+    /// Whether `main` calls it.
+    is_called: bool,
     wrong: bool,
 }
 
-const KINDS: usize = 14;
-const EDITS: usize = 16;
+const KINDS: usize = 15;
+const EDITS: usize = 17;
 
 #[derive(Clone)]
 struct Program {
@@ -99,6 +103,7 @@ impl Program {
             data: random.below(self.data.len()),
             parameter: "i64",
             comment: 0,
+            is_called: true,
             wrong: false,
         };
         let place = random.below(self.functions.len() + 1);
@@ -185,6 +190,10 @@ impl Program {
                 self.shared += 1;
                 "changes a body of the other module".to_string()
             }
+            15 => {
+                function.is_called = !function.is_called;
+                format!("makes main call {name} or not")
+            }
             _ => {
                 function.wrong = !function.wrong;
                 format!("makes {name} wrong or right")
@@ -212,7 +221,7 @@ impl Program {
         }
         self.functions.iter().for_each(|function| self.function(function, &mut text));
         text.push_str("fn main() {\n    let mut total = 0;\n");
-        for function in &self.functions {
+        for function in self.functions.iter().filter(|function| function.is_called) {
             line!(text, "    total = (total + {}(3)) % 100000;", function.name);
         }
         text.push_str("    print(total);\n}\n");
@@ -294,6 +303,8 @@ impl Program {
                 "let mark = Mark {{ n: n, label: \"{name}\" }};\n    \
                  if mark == mark.clone() {{ base + {constant} }} else {{ base }}"
             ),
+            // The one that calls `clamp` of the prelude.
+            13 => format!("base + n.clamp(0, {constant})"),
             _ => format!(
                 "let speaker: Box<dyn Speak> = Box::new(Loud {{ by: {constant} }});\n    base + speaker.speak(n)"
             ),
@@ -494,4 +505,131 @@ fn an_edit_generates_only_the_group_it_is_in() {
     let (binary, printed) = build(&source, &cache, false);
     assert!(binary.is_some(), "{printed}");
     assert!(damaged.iter().any(|path| fs::read(path).unwrap() != b"damaged"));
+}
+
+/// Whether an object in the cache has the code of each of `functions`.
+fn has_code<const N: usize>(cache: &Path, functions: [&str; N]) -> [bool; N] {
+    let objects: Vec<_> = groups(cache).iter().map(|path| fs::read(path).expect("the object is there")).collect();
+    let files = objects.iter().map(|bytes| object::File::parse(&**bytes).expect("the object parses"));
+    let defined = |file: object::File| -> Vec<String> {
+        let symbols = file.symbols().filter(|symbol| symbol.is_definition());
+        symbols.filter_map(|symbol| Some(symbol.name().ok()?.to_string())).collect()
+    };
+    let names: Vec<String> = files.flat_map(defined).collect();
+    functions.map(|function| names.iter().any(|name| name.ends_with(function)))
+}
+
+const REACHES: &str = r#"struct Loud {
+    n: i64,
+
+    fn drop(&mut self) {
+        print(self.n.signum());
+    }
+}
+
+fn clamped(n: i64) -> i64 {
+    n.clamp(0, 5)
+}
+
+fn powered(n: i64) -> i64 {
+    let loud = Loud { n: n };
+    apply(rooted, loud.n.pow(2))
+}
+
+fn rooted(n: i64) -> i64 {
+    n.rem_euclid(7)
+}
+
+fn apply(f: fn(i64) -> i64, n: i64) -> i64 {
+    f(n)
+}
+
+fn main() {
+    print(BODY);
+}
+"#;
+
+/// The linker leaves out what nothing refers to, so this looks at the objects.
+#[test]
+fn only_what_a_program_reaches_has_code() {
+    let of_clamped = ["root::clamped", "i64::clamp"];
+    // Called, called by a `drop`, and called by a function that is a value.
+    let of_powered = ["root::powered", "i64::pow", "Loud::drop", "i64::signum", "root::rooted", "i64::rem_euclid"];
+    for (body, clamped, powered) in [("1", false, false), ("clamped(9)", true, false), ("powered(3)", false, true)] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let (source, cache) = (dir.path().join("main.paco"), dir.path().join("cache"));
+        fs::write(&source, REACHES.replace("BODY", body)).expect("the program is written");
+        let (binary, printed) = build(&source, &cache, false);
+        assert!(binary.is_some(), "{printed}");
+        assert_eq!(has_code(&cache, of_clamped), [clamped; 2], "{body}");
+        assert_eq!(has_code(&cache, of_powered), [powered; 6], "{body}");
+    }
+}
+
+/// `paco test` keeps nothing for the next build, which finds what is reached
+/// in another way.
+#[test]
+fn only_what_a_test_reaches_has_code() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (source, cache) = (dir.path().join("main_test.paco"), dir.path().join("cache"));
+    let program = REACHES.replace("fn main() {\n    print(BODY);", "#[test]\nfn works() {\n    print(powered(3));");
+    fs::write(&source, program).expect("the program is written");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_paco"));
+    let output = command.arg("test").arg(&source).env("PACO_CACHE", &cache).output().expect("paco should start");
+    assert!(output.status.success(), "{output:?}");
+    let functions = ["root::powered", "i64::pow", "Loud::drop", "i64::signum", "i64::rem_euclid"];
+    assert_eq!(has_code(&cache, functions), [true; 5]);
+    assert_eq!(has_code(&cache, ["root::clamped", "i64::clamp"]), [false; 2]);
+}
+
+/// An edit calls functions that the last build left out, and stops doing it.
+#[test]
+fn an_edit_builds_what_it_starts_to_call() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let source = dir.path().join("main.paco");
+    let (kept, aside) = (dir.path().join("cache"), dir.path().join("aside"));
+    for (body, says) in [
+        ("1", "1\n"),
+        ("clamped(9)", "5\n"),
+        ("powered(3) + clamped(9)", "1\n7\n"),
+        ("(0 - 9).abs()", "9\n"),
+        ("powered(3)", "1\n2\n"),
+        ("2", "2\n"),
+    ] {
+        fs::write(&source, REACHES.replace("BODY", body)).expect("the program is written");
+        let incremental = build(&source, &kept, false);
+        let output = Command::new(source.with_extension(std::env::consts::EXE_EXTENSION)).output();
+        assert_eq!(String::from_utf8_lossy(&output.expect("the program starts").stdout), says, "{body}");
+        fs::rename(&kept, &aside).expect("the cache is moved");
+        let clean = build(&source, &kept, false);
+        fs::remove_dir_all(&kept).expect("the clean cache is removed");
+        fs::rename(&aside, &kept).expect("the cache is moved back");
+        assert!(incremental == clean, "{body}: {}{}", incremental.1, clean.1);
+    }
+}
+
+/// A function that nothing calls has no code, and its errors are still said.
+#[test]
+fn a_function_that_nothing_calls_still_has_its_errors() {
+    let source = |length: i64, body: &str| {
+        format!(
+            "fn shorter<const N: i64>() -> i64 {{\n    let a = [0; N - 5];\n    a.len()\n}}\n\n\
+             fn unused() -> i64 {{\n    shorter<{length}>()\n}}\n\nfn main() {{\n    {body}\n}}\n"
+        )
+    };
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (file, cache) = (dir.path().join("main.paco"), dir.path().join("cache"));
+    // The edit before the error is another function's.
+    for (length, body, is_right) in
+        [(6, "print(1);", true), (6, "print(2);", true), (3, "print(2);", false), (7, "print(2);", true)]
+    {
+        fs::write(&file, source(length, body)).expect("the program is written");
+        let (binary, printed) = build(&file, &cache, false);
+        assert_eq!(binary.is_some(), is_right, "{length}: {printed}");
+        assert_eq!(printed.contains("PACO-E0338"), !is_right, "{length}: {printed}");
+    }
+    let comptime = "fn unused() -> i64 {\n    comptime { 1 / 0 }\n}\n\nfn main() {}\n";
+    fs::write(&file, comptime).expect("the program is written");
+    let (binary, printed) = build(&file, &cache, false);
+    assert!(binary.is_none() && printed.contains("PACO-E0350"), "{printed}");
 }

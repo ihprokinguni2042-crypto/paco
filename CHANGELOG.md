@@ -10,6 +10,9 @@ prints it.
 
 ### Changed
 
+- A build generates machine code only for the functions that the program can reach, not
+  for all of the prelude and of the imported modules. An error in a function that nothing
+  calls is still reported ([#791](https://github.com/pacolang/paco/issues/791)).
 - The command that rewrites the imports of `stdlib::numerics`, `math` and `blas` is
   `paco mod migrate`; it was `paco fix`, which does something else now
   ([#285](https://github.com/pacolang/paco/issues/285)).

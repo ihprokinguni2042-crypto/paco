@@ -1406,18 +1406,30 @@ one body takes about 50 ms, from 660.
 
 ### 18.4 The functions a build goes past
 
+A build generates code only for the functions that something outside of the program
+calls, and those that they reach (`paco-driver/src/lowering.rs`). The first are the
+entry, each `extern "C" fn`, and each function that names a foreign one, because the
+linker reports a foreign function that no library has. A function reaches the ones that
+its MIR calls, takes the address of or puts in a table, and the `drop` of each type that
+its values hold.
+
+It lowers more than that. A function of the program or of a dependency is lowered also
+when nothing calls it, because lowering reports errors and evaluates `comptime` blocks.
+Its code is left out after that. A function of the standard library has nothing to report,
+so it is lowered only when something that was lowered reaches it.
+
 `paco build` and `paco run` skip bodies the same way, but they also need code.
 After a development build, the file with the hashes also has a *plan*
-(`paco-driver/src/plan.rs`): the instances of the program, with the definition
-each is from, the instances each asks for and the symbols and spans of its code;
-and the key (§18.2) of each group.
+(`paco-driver/src/plan.rs`): the functions and instances of the program, with the
+definition each is from, the ones each asks for and the symbols and spans of its code,
+if it has any; and the key (§18.2) of each group.
 
 When only bodies changed, the next build (`paco-driver/src/part.rs`):
 
 1. finds the groups with code from those bodies, and reads and checks every body
    with code in them;
 2. lowers the functions of those groups, and follows what the changed ones ask
-   for. An instance that is new, or that nothing asks for any more, changes its
+   for. A function that gets code, or that nothing asks for any more, changes its
    group too, so this goes on until no other group changes;
 3. declares the functions the new code refers to, from their signatures alone;
 4. takes the object of every other group from the cache, by the key in the plan,

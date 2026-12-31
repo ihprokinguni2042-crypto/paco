@@ -857,6 +857,8 @@ struct ModuleContext<'a> {
     typed: paco_types::TypedModule<'a>,
     registry: paco_mir::TypeRegistry<'a>,
     drops: paco_borrow::DropPlan<'a>,
+    /// Whether the module is part of the standard library.
+    is_std: bool,
 }
 
 /// Type- and borrow-checks the prelude. Its errors go to `reporter`, at
@@ -2914,8 +2916,15 @@ fn module_contexts<'a>(
     let registry = paco_mir::TypeRegistry::from_module_with_imports(module, imports)
         .with_own_qualifier(&root_symbol)
         .with_global_symbols(global_symbols.clone());
-    let mut contexts =
-        vec![ModuleContext { module, qualifier: String::new(), symbol_prefix: root_symbol, typed, registry, drops }];
+    let mut contexts = vec![ModuleContext {
+        module,
+        qualifier: String::new(),
+        symbol_prefix: root_symbol,
+        typed,
+        registry,
+        drops,
+        is_std: false,
+    }];
     let mut context_imports = vec![imports.to_vec()];
     for discovered_file in discovered {
         let mut file_imports = visible_imports(&discovered_file.module, discovered);
@@ -2938,6 +2947,7 @@ fn module_contexts<'a>(
             typed,
             registry,
             drops,
+            is_std: discovered_file.is_std,
         });
         context_imports.push(file_imports);
     }
@@ -2952,6 +2962,7 @@ fn module_contexts<'a>(
             typed,
             registry: registry.with_global_symbols(global_symbols),
             drops,
+            is_std: true,
         });
         context_imports.push(Vec::new());
     }
@@ -3711,6 +3722,7 @@ fn derive_items(
         typed,
         registry,
         drops,
+        is_std: false,
     }];
     let only_prelude = runs_only_prelude(requests, imports);
     for (index, (qualifier, imported)) in imports.iter().enumerate() {
@@ -3735,6 +3747,7 @@ fn derive_items(
             typed,
             registry,
             drops,
+            is_std: false,
         });
     }
     share_impls(&mut contexts);
