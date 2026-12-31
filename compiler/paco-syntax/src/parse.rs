@@ -2133,9 +2133,19 @@ impl Parser<'_, '_> {
         }
         let guard = if self.matches(TokenKind::If) { Some(self.expr()?) } else { None };
         self.consume(TokenKind::FatArrow, "expected `=>` after match arm pattern")?;
-        let body = self.expr()?;
+        let body = self.arm_body()?;
         let end = expr_span(&body).end();
         Ok(MatchArm { pattern, guard, body, span: Span::new(self.previous().span.file_id(), start, end) })
+    }
+
+    /// What an arm gives. One that starts with a block ends with it, as a
+    /// statement does: the pattern of the next arm may start with a `(`.
+    fn arm_body(&mut self) -> ParseResult<Expr> {
+        if !self.starts_block_like() {
+            return self.expr();
+        }
+        let body = self.primary()?;
+        if self.check(TokenKind::Dot) || self.check(TokenKind::Question) { self.postfix(body) } else { Ok(body) }
     }
 
     fn select_expr(&mut self) -> ParseResult<Expr> {
@@ -2150,7 +2160,7 @@ impl Parser<'_, '_> {
             {
                 self.advance();
                 self.advance();
-                let body_expr = self.bracketed(Self::expr)?;
+                let body_expr = self.bracketed(Self::arm_body)?;
                 let block_like = is_block_like(&body_expr);
                 default = Some(self.expr_to_block(body_expr));
                 if !self.matches(TokenKind::Comma) && !self.check(TokenKind::RightBrace) && !block_like {
@@ -2181,7 +2191,7 @@ impl Parser<'_, '_> {
         };
         let operation = self.expr()?;
         self.consume(TokenKind::FatArrow, "expected `=>` in select arm")?;
-        let body_expr = self.expr()?;
+        let body_expr = self.arm_body()?;
         let end = expr_span(&body_expr).end();
         let body = self.expr_to_block(body_expr);
         Ok(SelectArm { binding, operation, body, span: Span::new(self.previous().span.file_id(), start, end) })
