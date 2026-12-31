@@ -1737,6 +1737,12 @@ cheap, so spawning thousands is normal: an idle task takes about 6 KB of residen
 memory with 10 000 of them and 4.7 KB with 100 000 (`tests/bench/task_memory.paco`,
 x86-64 Linux 6.18, 2026-12-30).
 
+A task leaves its worker only where it waits, at the points that rule 5 of
+[Scopes, limits and cancellation](#scopes-limits-and-cancellation) lists. Nothing
+interrupts a task that computes: when there are as many of those as workers, one for
+each core, no other task runs until one of them waits or ends. A long computation goes
+in `spawn_blocking`, which has threads of its own, when other tasks have to go on.
+
 **Decision: a task's stack has a fixed size.** It never grows or moves, because
 borrows point into it.
 
