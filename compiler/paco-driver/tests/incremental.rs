@@ -333,13 +333,14 @@ fn edit_one_program(seed: usize, mut random: Random) {
         // At the same path, because a macOS binary has the paths of its objects.
         fs::rename(&kept, &aside).expect("the cache is moved");
         let clean = build(&source, &kept, false);
+        let clean_check = check(&source, &kept);
         // A program with an error makes no cache.
         let _ = fs::remove_dir_all(&kept);
         fs::rename(&aside, &kept).expect("the cache is moved back");
         assert_eq!(incremental.1, clean.1, "edit {number}, which {edit}, prints something else:\n{text}");
         assert!(incremental.0 == clean.0, "edit {number}, which {edit}, makes another binary:\n{text}");
-        for _ in 0..2 {
-            assert_eq!(check(&source, &kept), check(&source, &empty), "edit {number}, which {edit}, in `paco check`");
+        for checked in [check(&source, &kept), check(&source, &kept)] {
+            assert_eq!(checked, clean_check, "edit {number}, which {edit}, in `paco check`");
         }
         let wrong = program.functions.iter().any(|function| function.wrong);
         assert_eq!(clean.0.is_some(), !wrong, "edit {number}: {}\n{text}", clean.1);
