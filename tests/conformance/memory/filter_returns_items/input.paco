@@ -1,0 +1,33 @@
+module main;
+
+use stdlib::string;
+
+// What a chain leaves holds the items, and not the closures it went through.
+
+fn longer(names: &Vec<string>, least: i64) -> Vec<&string> {
+    names.iter().filter(|name| name.len() > least).collect()
+}
+
+fn first_longer(names: &Vec<string>, least: i64) -> Option<&string> {
+    names.iter().find(|name| name.len() > least)
+}
+
+fn lines(text: &string) -> Vec<&string> {
+    let shortest = 1;
+    text.lines().map(|line| line.trim()).filter(|line| line.len() > shortest).collect()
+}
+
+fn main() {
+    let mut names = Vec::new();
+    names.push("Ana");
+    names.push("Roberto");
+    names.push("Clara");
+    let mut least = 3;
+    let found = longer(&names, least);
+    least += 1;
+    print(found);
+    print(least);
+    print(first_longer(&names, 9).is_none());
+    print(first_longer(&names, 5).unwrap_or(&names[0]));
+    print(lines(&"  one \n#\n three"));
+}
