@@ -49,6 +49,7 @@ jobs:
               - 'compiler/**'
               - 'runtime/**'
               - 'stdlib/**'
+              - 'selfhost/**'
               - 'tests/**'
               - 'scripts/**'
               - 'rust-toolchain.toml'
@@ -229,7 +230,6 @@ jobs:
     if: contains(needs.changes.outputs.matrix, 'macos')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -303,11 +303,10 @@ jobs:
   # The one check `main` requires: required checks can't name the matrix jobs, since a skipped
   # matrix job reports a single check with its name unexpanded. `always()`, not `!cancelled()`:
   # a skipped required check counts as passed, so a cancelled run must report a failure.
-  # `cross-from-macos` is left out on purpose; it is `continue-on-error`.
   result:
     name: CI result
     if: always()
-    needs: [changes, compiler, docs, fmt, deny]
+    needs: [changes, compiler, cross-from-macos, docs, fmt, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
