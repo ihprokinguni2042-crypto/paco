@@ -6056,9 +6056,11 @@ fn infer_borrow(
         }
         _ => infer_expr(expr, program, context, reporter),
     };
-    if mutable && !is_mutable_place(expr, program, context) {
-        let name = place_name(expr).unwrap_or("place");
-        let message = format!("cannot take a mutable borrow of immutable `{name}`");
+    if mutable && !is_mutable_place(expr, program, context) && !is_new_value(expr) {
+        let message = match place_name(expr) {
+            Some(name) => format!("cannot take a mutable borrow of immutable `{name}`"),
+            None => "cannot take a mutable borrow of a value that is not in a `mut` variable".to_string(),
+        };
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
         reporter.push(frozen_capture_note(diagnostic, expr, program, context));
     }
@@ -11731,6 +11733,11 @@ fn is_temporary(expr: &Expr) -> bool {
         expr,
         Expr::Call { .. } | Expr::MethodCall { .. } | Expr::AssociatedCall { .. } | Expr::StructLiteral { .. }
     )
+}
+
+/// Whether `&mut expr` borrows a value made there: `fill(&mut Vec::new())`.
+fn is_new_value(expr: &Expr) -> bool {
+    is_temporary(expr) || matches!(expr, Expr::Tuple(..) | Expr::Array(..) | Expr::ArrayRepeat { .. })
 }
 
 /// The one borrow that a borrow of a borrow comes to where it is looked
