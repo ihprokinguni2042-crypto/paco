@@ -33,6 +33,8 @@ prints it.
 - `paco check` and `paco build` do nothing when no file changed, and print what they
   printed before, errors and warnings included. A build checks the types and borrows of
   the main module once, not twice ([#646](https://github.com/pacolang/paco/issues/646)).
+- The gradient of a function that reads a slice in a loop takes half the time
+  ([#740](https://github.com/pacolang/paco/issues/740)).
 - After an edit, `paco build`, `paco run` and `paco test` generate machine code only for
   the functions near the change and take the rest from the build cache. The binary is the
   same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that

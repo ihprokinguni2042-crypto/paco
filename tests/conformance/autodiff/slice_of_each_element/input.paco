@@ -1,0 +1,73 @@
+module main;
+
+use stdlib::autodiff;
+
+// The gradient of an element goes to the slice it was read from, when the
+// variable gets another slice in the loop and when the loop reads two slices.
+
+struct Cells {
+    data: []f64,
+    type Tangent = Cells;
+
+    fn counted(len: i64) -> Cells {
+        let mut data = slice_of_zeros<f64>(len);
+        for i in 0..len {
+            data[i] = (i + 1) as f64;
+        }
+        Cells { data: data }
+    }
+
+    fn zero_tangent(&self) -> Cells {
+        Cells { data: slice_of_zeros<f64>(self.data.len()) }
+    }
+
+    fn move_by(&mut self, offset: &Cells) {}
+
+    fn show(&self) {
+        for i in 0..self.data.len() {
+            print(self.data[i]);
+        }
+    }
+}
+
+#[differentiable]
+fn another_slice(a: Cells) -> f64 {
+    let mut xs = slice_of_zeros<f64>(4);
+    for i in 0..4 {
+        xs[i] = a.data[i];
+    }
+    let mut sum = 0.0;
+    for i in 0..4 {
+        if i == 2 {
+            let mut squares = slice_of_zeros<f64>(4);
+            for j in 0..4 {
+                squares[j] = a.data[j] * a.data[j];
+            }
+            xs = squares;
+        }
+        sum = sum + xs[i];
+    }
+    sum
+}
+
+#[differentiable]
+fn two_slices(a: Cells, b: Cells) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..a.data.len() {
+        sum = sum + a.data[i] * b.data[i];
+    }
+    sum
+}
+
+fn main() {
+    let (value, gradient) = autodiff::grad(another_slice, Cells::counted(4));
+    print(value);
+    gradient.show();
+
+    let mut b = Cells::counted(3);
+    b.data[0] = 7.0;
+    let (value, (of_a, of_b)) = autodiff::grad(two_slices, (Cells::counted(3), b));
+    print(value);
+    of_a.show();
+    of_b.show();
+}

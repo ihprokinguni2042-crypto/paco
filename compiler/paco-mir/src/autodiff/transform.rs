@@ -515,11 +515,16 @@ fn reference(builder: &mut Builder, place: Place, ty: Type) -> Operand {
 fn shadow_of(builder: &mut Builder, tape: Local, place: Place, elem: &Type, types: &Types<'_, '_>) -> Local {
     let slice_ty = Type::Slice(Box::new(elem.clone()));
     let shadow = builder.local(slice_ty.clone());
-    let primal = reference(builder, place, slice_ty.clone());
-    let out = reference(builder, Place::Local(shadow), slice_ty);
+    let primal = reference(builder, place, slice_ty);
+    find_shadow(builder, tape, primal, shadow, elem, types);
+    shadow
+}
+
+/// Puts in `shadow` the adjoint slice of the slice that `primal` points to.
+fn find_shadow(builder: &mut Builder, tape: Local, primal: Operand, shadow: Local, elem: &Type, types: &Types<'_, '_>) {
+    let out = reference(builder, Place::Local(shadow), Type::Slice(Box::new(elem.clone())));
     let size = types.layouts.size_of(elem) as i64;
     builder.call("paco_ad_shadow", vec![copy(tape), primal, int(size), out], None);
-    shadow
 }
 
 pub(super) fn place_type(body: &Body, place: &Place, types: &Types<'_, '_>) -> Type {
@@ -1579,6 +1584,9 @@ struct Pullback {
     /// caller's adjoints of them.
     outputs: Vec<(usize, Vec<OutputSlot>)>,
     adjoints: HashMap<(Local, Path), Slot>,
+    /// Per slice whose elements it reaches: the address of the slice that was
+    /// last there, and that slice's shadow.
+    shadows: Vec<(Place, Local, Local)>,
     reversed: Vec<BasicBlockId>,
     exit: BasicBlockId,
 }
@@ -1661,7 +1669,17 @@ impl Pullback {
         let reversed = (0..body.blocks.len()).map(|_| builder.block()).collect();
         let exit = builder.block();
         let _ = entry;
-        Pullback { builder, tape: Local(0), offset, seeds, outputs, adjoints: HashMap::new(), reversed, exit }
+        Pullback {
+            builder,
+            tape: Local(0),
+            offset,
+            seeds,
+            outputs,
+            adjoints: HashMap::new(),
+            shadows: Vec::new(),
+            reversed,
+            exit,
+        }
     }
 
     fn local(&self, local: Local) -> Local {
@@ -1758,6 +1776,29 @@ impl Pullback {
         out
     }
 
+    /// `shadow_of`, for one element: it asks the runtime only when the slice at
+    /// `place` isn't the one the last element came from, since a loop comes here
+    /// at each turn. A shadow stays where it is until the tape ends.
+    fn element_shadow(&mut self, place: Place, elem: &Type, types: &Types<'_, '_>) -> Local {
+        let slice_ty = Type::Slice(Box::new(elem.clone()));
+        let address = Type::Int(IntWidth::I64);
+        let known = self.shadows.iter().find(|(known, ..)| *known == place).map(|(_, last, shadow)| (*last, *shadow));
+        let (last, shadow) = known.unwrap_or_else(|| {
+            let (last, shadow) = (self.builder.local(address.clone()), self.builder.local(slice_ty.clone()));
+            self.shadows.push((place.clone(), last, shadow));
+            (last, shadow)
+        });
+        let primal = reference(&mut self.builder, place, slice_ty);
+        let data = self.builder.call_value("slice_as_ptr", vec![primal.clone()], address);
+        let moved = self.builder.binary(BinOp::Ne, copy(data), copy(last), Type::Bool);
+        let tape = self.tape;
+        self.builder.when(copy(moved), |builder| {
+            find_shadow(builder, tape, primal, shadow, elem, types);
+            builder.assign(Place::Local(last), Rvalue::Use(copy(data)));
+        });
+        shadow
+    }
+
     fn pullback_type(&self, job: &Job<'_, '_, '_>, place: &Place) -> Type {
         place_type(&self.builder.body, place, job.types)
     }
@@ -1788,7 +1829,7 @@ impl Pullback {
                         Type::Slice(elem) => (**elem).clone(),
                         _ => Type::Unknown,
                     };
-                    let shadow = shadow_of(&mut self.builder, self.tape, *base, &elem, job.types);
+                    let shadow = self.element_shadow(*base, &elem, job.types);
                     return (HeapBase::Element(Place::Index { base: Box::new(Place::Local(shadow)), index }), path);
                 }
                 Place::Deref { .. } => {
@@ -2624,6 +2665,9 @@ impl Pullback {
                     self.builder.assign(Place::Local(set), Rvalue::Use(Operand::Constant(Constant::Bool(false))))
                 }
             }
+        }
+        for (_, last, _) in &self.shadows {
+            self.builder.assign(Place::Local(*last), Rvalue::Use(int(0)));
         }
         self.builder.goto(start);
     }
