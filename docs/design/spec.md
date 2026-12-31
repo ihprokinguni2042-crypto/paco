@@ -2884,7 +2884,26 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   or one topic. The text (`docs/guide/`) is part of the compiler, so it always
   describes the version that prints it. `paco new` writes an `AGENTS.md` that points
   to it, and never replaces one.
-- `--json` — every command except `paco run` prints JSON Lines for tools: a
+- `paco lsp` — a language server over standard input and output, for any editor with
+  the Language Server Protocol. It reports what `paco check` reports, for the text in
+  the editor instead of the file on disk, and answers completion, hover, definition,
+  references, rename, document symbols, formatting and quick fixes. A file with a
+  syntax error still answers for the rest of its code. Completion offers only what the
+  program may name there: never a private item of another module, in a `match` the
+  variants no arm covers yet, in a struct literal the missing fields, and for a module
+  that isn't imported also the edit that adds its `use`. A rename that would change
+  what a name means, or stop the program from compiling, is refused. The server writes
+  no file.
+- `paco query` — one question about a program, answered in the JSON of `--json` from the
+  analysis `paco lsp` uses: `type <position>`, `def`, `refs`, `sig` and `doc` of a
+  symbol, and `outline <file>`. A position is `<file>:<line>:<column>`, as diagnostics
+  print it; a symbol is a position or a path (`geo/shape::area`, `Vec::push`,
+  `stdlib::string::trim`). A program with errors still answers, and the result has how
+  many errors there are.
+- `paco rename <symbol> <new-name>` — the edits that rename a definition in the whole
+  project, in the same JSON, with the same refusals as the editor's rename. It changes
+  no file without `--write`.
+- `--json` — every command except `paco run` and `paco lsp` prints JSON Lines for tools: a
   header, one object per diagnostic, test or other result, and a final `result`.
   The schema is versioned; `docs/compiler/architecture.md` §17.3 describes it.
 - `--deny-warnings` — `paco check`, `build`, `run` and `test` print the warnings and

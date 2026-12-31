@@ -57,6 +57,22 @@ pub fn parse_unplaced(tokens: &[Token], reporter: &mut Reporter) -> ParseResult<
 /// The module as its source spells it, to print it again: `parse_unplaced`
 /// replaces the `Self` of a method's body with the type it stands for.
 pub fn parse_written_module(tokens: &[Token], reporter: &mut Reporter) -> ParseResult<Module> {
+    parse_tokens(tokens, reporter, false)
+}
+
+/// `parse_unplaced` for a file that is being written: it reports the same first
+/// error, then leaves out the statement, member or item that has it and goes
+/// on, so an editor has answers about the rest of the file.
+pub fn parse_module_recovering(tokens: &[Token], reporter: &mut Reporter) -> Module {
+    let mut module = parse_tokens(tokens, reporter, true).unwrap_or_else(|_| {
+        let span = tokens.last().map_or(Span::new_root(0, 0), |token| token.span);
+        Module { name: None, items: Vec::new(), span }
+    });
+    crate::self_type::expand(&mut module);
+    module
+}
+
+fn parse_tokens(tokens: &[Token], reporter: &mut Reporter, recover: bool) -> ParseResult<Module> {
     Parser {
         tokens,
         reporter,
@@ -68,12 +84,21 @@ pub fn parse_written_module(tokens: &[Token], reporter: &mut Reporter) -> ParseR
         nesting: 0,
         chain: 0,
         quotes: 0,
+        recover,
     }
     .parse_module()
     .map(|mut module| {
         crate::defaults::add_default_blocks(&mut module);
         module
     })
+}
+
+/// What the body of a struct, an enum or a `methods` block can have.
+#[derive(Default)]
+struct Members {
+    methods: Vec<FnDecl>,
+    consts: Vec<ConstDecl>,
+    assoc_types: Vec<AssocTypeDecl>,
 }
 
 struct Parser<'a, 'reporter> {
@@ -97,79 +122,97 @@ struct Parser<'a, 'reporter> {
     /// How many `quote` templates enclose this point, less the splices that
     /// step back out of one.
     quotes: usize,
+    /// Leave out what can't be parsed and go on, instead of stopping.
+    recover: bool,
 }
 
 impl Parser<'_, '_> {
     fn parse_module(&mut self) -> ParseResult<Module> {
         let start = self.peek().span.start();
-        let name = self.module_decl()?;
+        let name = match self.module_decl() {
+            Ok(name) => name,
+            Err(_) if self.recover => None,
+            Err(error) => return Err(error),
+        };
         let mut items = Vec::new();
 
         while !self.check(TokenKind::Eof) {
-            if self.check(TokenKind::Module) {
-                self.error_here("PACO-E0110", "`module` declaration must be the first thing in the file");
-                self.advance();
-                continue;
-            }
-            let attrs = self.parse_outer_attributes()?;
-            let is_pub = self.matches(TokenKind::Pub);
-            if self.check(TokenKind::Comptime)
-                || self.check(TokenKind::Unsafe)
-                || self.check(TokenKind::Iter)
-                || self.check(TokenKind::Extern)
-            {
-                let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
-                if self.matches(TokenKind::Fn) {
-                    let mut decl = self.function_decl(is_pub, is_unsafe, is_iter, extern_abi)?;
-                    decl.attrs = attrs;
-                    decl.is_comptime = is_comptime;
-                    items.push(Item::Fn(decl));
-                } else if let Some(abi) = extern_abi {
-                    let mut block = self.extern_block(abi)?;
-                    block.attrs = attrs;
-                    items.push(Item::Extern(block));
-                } else {
-                    self.error_here("PACO-E0110", "expected `fn` after `unsafe`");
-                    self.synchronize_item();
+            let first = self.current;
+            if let Err(error) = self.item(&mut items) {
+                if !self.recover {
+                    return Err(error);
                 }
-            } else if self.matches(TokenKind::Fn) {
-                let mut decl = self.function_decl(is_pub, false, false, None)?;
-                decl.attrs = attrs;
-                items.push(Item::Fn(decl));
-            } else if self.matches(TokenKind::Struct) {
-                let mut decl = self.struct_decl(is_pub)?;
-                decl.attrs = attrs;
-                items.push(Item::Struct(decl));
-            } else if self.at_union() {
-                self.advance();
-                let mut decl = self.struct_decl(is_pub)?;
-                decl.is_union = true;
-                decl.attrs = attrs;
-                items.push(Item::Struct(decl));
-            } else if self.matches(TokenKind::Enum) {
-                let mut decl = self.enum_decl(is_pub)?;
-                decl.attrs = attrs;
-                items.push(Item::Enum(decl));
-            } else if self.matches(TokenKind::Methods) {
-                let mut block = self.methods_block()?;
-                block.attrs = attrs;
-                items.push(Item::Methods(block));
-            } else if self.matches(TokenKind::Use) {
-                items.push(Item::Use(self.use_decl()?));
-            } else if self.matches(TokenKind::Const) {
-                items.push(Item::Const(self.const_decl(is_pub, attrs)?));
-            } else if self.matches(TokenKind::Trait) {
-                let mut decl = self.trait_decl(is_pub)?;
-                decl.attrs = attrs;
-                items.push(Item::Trait(decl));
-            } else {
-                self.error_here("PACO-E0110", "expected item declaration");
-                self.synchronize_item();
+                self.skip_item(first);
             }
         }
 
         let end = self.peek().span.end();
         Ok(Module { name, items, span: Span::new(self.peek().span.file_id(), start, end) })
+    }
+
+    /// Parses one item into `items`, or reports what stands in its place.
+    fn item(&mut self, items: &mut Vec<Item>) -> ParseResult<()> {
+        if self.check(TokenKind::Module) {
+            self.error_here("PACO-E0110", "`module` declaration must be the first thing in the file");
+            self.advance();
+            return Ok(());
+        }
+        let attrs = self.parse_outer_attributes()?;
+        let is_pub = self.matches(TokenKind::Pub);
+        if self.check(TokenKind::Comptime)
+            || self.check(TokenKind::Unsafe)
+            || self.check(TokenKind::Iter)
+            || self.check(TokenKind::Extern)
+        {
+            let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
+            if self.matches(TokenKind::Fn) {
+                let mut decl = self.function_decl(is_pub, is_unsafe, is_iter, extern_abi)?;
+                decl.attrs = attrs;
+                decl.is_comptime = is_comptime;
+                items.push(Item::Fn(decl));
+            } else if let Some(abi) = extern_abi {
+                let mut block = self.extern_block(abi)?;
+                block.attrs = attrs;
+                items.push(Item::Extern(block));
+            } else {
+                self.error_here("PACO-E0110", "expected `fn` after `unsafe`");
+                self.synchronize_item();
+            }
+        } else if self.matches(TokenKind::Fn) {
+            let mut decl = self.function_decl(is_pub, false, false, None)?;
+            decl.attrs = attrs;
+            items.push(Item::Fn(decl));
+        } else if self.matches(TokenKind::Struct) {
+            let mut decl = self.struct_decl(is_pub)?;
+            decl.attrs = attrs;
+            items.push(Item::Struct(decl));
+        } else if self.at_union() {
+            self.advance();
+            let mut decl = self.struct_decl(is_pub)?;
+            decl.is_union = true;
+            decl.attrs = attrs;
+            items.push(Item::Struct(decl));
+        } else if self.matches(TokenKind::Enum) {
+            let mut decl = self.enum_decl(is_pub)?;
+            decl.attrs = attrs;
+            items.push(Item::Enum(decl));
+        } else if self.matches(TokenKind::Methods) {
+            let mut block = self.methods_block()?;
+            block.attrs = attrs;
+            items.push(Item::Methods(block));
+        } else if self.matches(TokenKind::Use) {
+            items.push(Item::Use(self.use_decl()?));
+        } else if self.matches(TokenKind::Const) {
+            items.push(Item::Const(self.const_decl(is_pub, attrs)?));
+        } else if self.matches(TokenKind::Trait) {
+            let mut decl = self.trait_decl(is_pub)?;
+            decl.attrs = attrs;
+            items.push(Item::Trait(decl));
+        } else {
+            self.error_here("PACO-E0110", "expected item declaration");
+            self.synchronize_item();
+        }
+        Ok(())
     }
 
     /// Whether a `union` declaration starts here. The word is no keyword, so
@@ -405,47 +448,20 @@ impl Parser<'_, '_> {
         self.where_clause(&mut generics)?;
         self.consume(TokenKind::LeftBrace, "expected `{` before struct body")?;
         let mut fields = Vec::new();
-        let mut methods = Vec::new();
-        let mut consts = Vec::new();
-        let mut assoc_types = Vec::new();
+        let mut members = Members::default();
 
-        while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) {
-            let member_attrs = self.parse_outer_attributes()?;
-            let member_is_pub = self.matches(TokenKind::Pub);
-            if self.matches(TokenKind::Type) {
-                assoc_types.push(self.assoc_type_decl()?);
-                continue;
-            }
-            if self.check(TokenKind::Comptime)
-                || self.check(TokenKind::Unsafe)
-                || self.check(TokenKind::Iter)
-                || self.check(TokenKind::Extern)
-            {
-                let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
-                self.consume(TokenKind::Fn, "expected `fn` after comptime/unsafe/iter/extern modifiers")?;
-                let mut decl = self.function_decl(member_is_pub, is_unsafe, is_iter, extern_abi)?;
-                decl.attrs = member_attrs;
-                decl.is_comptime = is_comptime;
-                methods.push(decl);
-            } else if self.matches(TokenKind::Fn) {
-                let mut decl = self.function_decl(member_is_pub, false, false, None)?;
-                decl.attrs = member_attrs;
-                methods.push(decl);
-            } else if self.matches(TokenKind::Const) {
-                consts.push(self.const_decl(member_is_pub, member_attrs)?);
-            } else {
-                let mut field = self.field_decl(member_is_pub)?;
-                field.attrs = member_attrs;
-                fields.push(field);
-                if !self.matches(TokenKind::Comma) && !self.check(TokenKind::RightBrace) {
-                    self.missing_separator("PACO-E0112", ",", "expected `,` after a struct field");
+        while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) && !self.body_was_left_open() {
+            let first = self.current;
+            if let Err(error) = self.struct_member(&mut members, &mut fields) {
+                if !self.recover {
+                    return Err(error);
                 }
-                continue;
+                self.skip_member(first);
             }
-            self.matches(TokenKind::Comma);
         }
 
-        let right = self.consume(TokenKind::RightBrace, "expected `}` after struct body")?;
+        let right = self.closing_brace("expected `}` after struct body")?;
+        let Members { methods, consts, assoc_types } = members;
         Ok(StructDecl {
             name,
             generics,
@@ -456,8 +472,45 @@ impl Parser<'_, '_> {
             is_pub,
             is_union: false,
             attrs: Vec::new(),
-            span: Span::new(right.span.file_id(), start, right.span.end()),
+            span: Span::new(right.file_id(), start, right.end()),
         })
+    }
+
+    fn struct_member(&mut self, members: &mut Members, fields: &mut Vec<FieldDecl>) -> ParseResult<()> {
+        let member_attrs = self.parse_outer_attributes()?;
+        let member_is_pub = self.matches(TokenKind::Pub);
+        if self.matches(TokenKind::Type) {
+            members.assoc_types.push(self.assoc_type_decl()?);
+            return Ok(());
+        }
+        if self.check(TokenKind::Comptime)
+            || self.check(TokenKind::Unsafe)
+            || self.check(TokenKind::Iter)
+            || self.check(TokenKind::Extern)
+        {
+            let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
+            self.consume(TokenKind::Fn, "expected `fn` after comptime/unsafe/iter/extern modifiers")?;
+            let mut decl = self.function_decl(member_is_pub, is_unsafe, is_iter, extern_abi)?;
+            decl.attrs = member_attrs;
+            decl.is_comptime = is_comptime;
+            members.methods.push(decl);
+        } else if self.matches(TokenKind::Fn) {
+            let mut decl = self.function_decl(member_is_pub, false, false, None)?;
+            decl.attrs = member_attrs;
+            members.methods.push(decl);
+        } else if self.matches(TokenKind::Const) {
+            members.consts.push(self.const_decl(member_is_pub, member_attrs)?);
+        } else {
+            let mut field = self.field_decl(member_is_pub)?;
+            field.attrs = member_attrs;
+            fields.push(field);
+            if !self.matches(TokenKind::Comma) && !self.check(TokenKind::RightBrace) {
+                self.missing_separator("PACO-E0112", ",", "expected `,` after a struct field");
+            }
+            return Ok(());
+        }
+        self.matches(TokenKind::Comma);
+        Ok(())
     }
 
     fn enum_decl(&mut self, is_pub: bool) -> ParseResult<EnumDecl> {
@@ -467,50 +520,20 @@ impl Parser<'_, '_> {
         self.where_clause(&mut generics)?;
         self.consume(TokenKind::LeftBrace, "expected `{` before enum body")?;
         let mut variants = Vec::new();
-        let mut methods = Vec::new();
-        let mut consts = Vec::new();
-        let mut assoc_types = Vec::new();
+        let mut members = Members::default();
 
-        while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) {
-            let member_attrs = self.parse_outer_attributes()?;
-            let member_is_pub = self.matches(TokenKind::Pub);
-            if self.matches(TokenKind::Type) {
-                assoc_types.push(self.assoc_type_decl()?);
-                continue;
-            }
-            if self.check(TokenKind::Comptime)
-                || self.check(TokenKind::Unsafe)
-                || self.check(TokenKind::Iter)
-                || self.check(TokenKind::Extern)
-            {
-                let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
-                self.consume(TokenKind::Fn, "expected `fn` after comptime/unsafe/iter/extern modifiers")?;
-                let mut decl = self.function_decl(member_is_pub, is_unsafe, is_iter, extern_abi)?;
-                decl.attrs = member_attrs;
-                decl.is_comptime = is_comptime;
-                methods.push(decl);
-            } else if self.matches(TokenKind::Fn) {
-                let mut decl = self.function_decl(member_is_pub, false, false, None)?;
-                decl.attrs = member_attrs;
-                methods.push(decl);
-            } else if self.matches(TokenKind::Const) {
-                consts.push(self.const_decl(member_is_pub, member_attrs)?);
-            } else {
-                if member_is_pub {
-                    self.error_here("PACO-E0110", "`pub` is not allowed directly before an enum variant");
+        while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) && !self.body_was_left_open() {
+            let first = self.current;
+            if let Err(error) = self.enum_member(&mut members, &mut variants) {
+                if !self.recover {
+                    return Err(error);
                 }
-                let mut variant = self.enum_variant()?;
-                variant.attrs = member_attrs;
-                variants.push(variant);
-                if !self.matches(TokenKind::Comma) && !self.check(TokenKind::RightBrace) {
-                    self.missing_separator("PACO-E0112", ",", "expected `,` after an enum variant");
-                }
-                continue;
+                self.skip_member(first);
             }
-            self.matches(TokenKind::Comma);
         }
 
-        let right = self.consume(TokenKind::RightBrace, "expected `}` after enum body")?;
+        let right = self.closing_brace("expected `}` after enum body")?;
+        let Members { methods, consts, assoc_types } = members;
         Ok(EnumDecl {
             name,
             generics,
@@ -520,8 +543,48 @@ impl Parser<'_, '_> {
             assoc_types,
             is_pub,
             attrs: Vec::new(),
-            span: Span::new(right.span.file_id(), start, right.span.end()),
+            span: Span::new(right.file_id(), start, right.end()),
         })
+    }
+
+    fn enum_member(&mut self, members: &mut Members, variants: &mut Vec<EnumVariant>) -> ParseResult<()> {
+        let member_attrs = self.parse_outer_attributes()?;
+        let member_is_pub = self.matches(TokenKind::Pub);
+        if self.matches(TokenKind::Type) {
+            members.assoc_types.push(self.assoc_type_decl()?);
+            return Ok(());
+        }
+        if self.check(TokenKind::Comptime)
+            || self.check(TokenKind::Unsafe)
+            || self.check(TokenKind::Iter)
+            || self.check(TokenKind::Extern)
+        {
+            let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
+            self.consume(TokenKind::Fn, "expected `fn` after comptime/unsafe/iter/extern modifiers")?;
+            let mut decl = self.function_decl(member_is_pub, is_unsafe, is_iter, extern_abi)?;
+            decl.attrs = member_attrs;
+            decl.is_comptime = is_comptime;
+            members.methods.push(decl);
+        } else if self.matches(TokenKind::Fn) {
+            let mut decl = self.function_decl(member_is_pub, false, false, None)?;
+            decl.attrs = member_attrs;
+            members.methods.push(decl);
+        } else if self.matches(TokenKind::Const) {
+            members.consts.push(self.const_decl(member_is_pub, member_attrs)?);
+        } else {
+            if member_is_pub {
+                self.error_here("PACO-E0110", "`pub` is not allowed directly before an enum variant");
+            }
+            let mut variant = self.enum_variant()?;
+            variant.attrs = member_attrs;
+            variants.push(variant);
+            if !self.matches(TokenKind::Comma) && !self.check(TokenKind::RightBrace) {
+                self.missing_separator("PACO-E0112", ",", "expected `,` after an enum variant");
+            }
+            return Ok(());
+        }
+        self.matches(TokenKind::Comma);
+        Ok(())
     }
 
     fn methods_block(&mut self) -> ParseResult<MethodsBlock> {
@@ -537,54 +600,20 @@ impl Parser<'_, '_> {
         let trait_ref = if self.matches(TokenKind::Colon) { Some(self.ty()?) } else { None };
         self.where_clause(&mut generics)?;
         self.consume(TokenKind::LeftBrace, "expected `{` before methods body")?;
-        let mut methods = Vec::new();
-        let mut consts = Vec::new();
-        let mut assoc_types = Vec::new();
+        let mut members = Members::default();
 
-        while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) {
-            let member_attrs = self.parse_outer_attributes()?;
-            let pub_span = self.peek().span;
-            let mut member_is_pub = self.matches(TokenKind::Pub);
-            if trait_ref.is_some() {
-                if member_is_pub {
-                    self.reporter.push(Diagnostic::error(
-                        "PACO-E0110",
-                        pub_span,
-                        "a member of a `methods T: Trait` block is as visible as the trait and takes no `pub`",
-                    ));
+        while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) && !self.body_was_left_open() {
+            let first = self.current;
+            if let Err(error) = self.methods_member(&mut members, trait_ref.is_some()) {
+                if !self.recover {
+                    return Err(error);
                 }
-                member_is_pub = true;
-            }
-            if self.matches(TokenKind::Type) {
-                let assoc = self.assoc_type_decl()?;
-                if trait_ref.is_none() {
-                    self.reporter.push(Diagnostic::error(
-                        "PACO-E0110",
-                        assoc.span,
-                        "an associated type is declared in the type's own body or in a `methods T: Trait` block",
-                    ));
-                }
-                assoc_types.push(assoc);
-            } else if self.matches(TokenKind::Const) {
-                if trait_ref.is_some() {
-                    self.reporter.push(Diagnostic::error(
-                        "PACO-E0110",
-                        self.previous().span,
-                        "a `methods T: Trait` block defines the trait's methods and associated types only",
-                    ));
-                }
-                consts.push(self.const_decl(member_is_pub, member_attrs)?);
-            } else {
-                let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
-                self.consume(TokenKind::Fn, "expected method declaration")?;
-                let mut decl = self.function_decl(member_is_pub, is_unsafe, is_iter, extern_abi)?;
-                decl.is_comptime = is_comptime;
-                decl.attrs = member_attrs;
-                methods.push(decl);
+                self.skip_member(first);
             }
         }
 
-        let right = self.consume(TokenKind::RightBrace, "expected `}` after methods body")?;
+        let right = self.closing_brace("expected `}` after methods body")?;
+        let Members { methods, consts, assoc_types } = members;
         let mut block = MethodsBlock {
             generics,
             target,
@@ -593,10 +622,54 @@ impl Parser<'_, '_> {
             consts,
             assoc_types,
             attrs: Vec::new(),
-            span: Span::new(right.span.file_id(), start, right.span.end()),
+            span: Span::new(right.file_id(), start, right.end()),
         };
         block.qualify_methods();
         Ok(block)
+    }
+
+    fn methods_member(&mut self, members: &mut Members, of_trait: bool) -> ParseResult<()> {
+        let member_attrs = self.parse_outer_attributes()?;
+        let pub_span = self.peek().span;
+        let mut member_is_pub = self.matches(TokenKind::Pub);
+        if of_trait {
+            if member_is_pub {
+                self.reporter.push(Diagnostic::error(
+                    "PACO-E0110",
+                    pub_span,
+                    "a member of a `methods T: Trait` block is as visible as the trait and takes no `pub`",
+                ));
+            }
+            member_is_pub = true;
+        }
+        if self.matches(TokenKind::Type) {
+            let assoc = self.assoc_type_decl()?;
+            if !of_trait {
+                self.reporter.push(Diagnostic::error(
+                    "PACO-E0110",
+                    assoc.span,
+                    "an associated type is declared in the type's own body or in a `methods T: Trait` block",
+                ));
+            }
+            members.assoc_types.push(assoc);
+        } else if self.matches(TokenKind::Const) {
+            if of_trait {
+                self.reporter.push(Diagnostic::error(
+                    "PACO-E0110",
+                    self.previous().span,
+                    "a `methods T: Trait` block defines the trait's methods and associated types only",
+                ));
+            }
+            members.consts.push(self.const_decl(member_is_pub, member_attrs)?);
+        } else {
+            let (is_comptime, is_unsafe, is_iter, extern_abi) = self.function_modifiers()?;
+            self.consume(TokenKind::Fn, "expected method declaration")?;
+            let mut decl = self.function_decl(member_is_pub, is_unsafe, is_iter, extern_abi)?;
+            decl.is_comptime = is_comptime;
+            decl.attrs = member_attrs;
+            members.methods.push(decl);
+        }
+        Ok(())
     }
 
     /// Rejects `use a::{b}` and `use a::*`.
@@ -1184,40 +1257,54 @@ impl Parser<'_, '_> {
         let mut tail = None;
 
         while !self.check(TokenKind::RightBrace) && !self.check(TokenKind::Eof) {
-            if self.matches(TokenKind::Semicolon) {
-                continue;
+            let first = self.current;
+            if self.recover && self.starts_item() {
+                break;
             }
-            if self.matches(TokenKind::Let) {
-                stmts.push(Stmt::Let(self.let_stmt()?));
-                continue;
-            }
-
-            let expr = if self.starts_block_like() {
-                let expr = self.primary()?;
-                if !self.check(TokenKind::Dot) && !self.check(TokenKind::Question) {
-                    if self.matches(TokenKind::Semicolon) || !self.check(TokenKind::RightBrace) {
-                        stmts.push(Stmt::Expr(expr));
-                    } else {
-                        tail = Some(Box::new(expr));
-                    }
-                    continue;
+            if let Err(error) = self.statement(&mut stmts, &mut tail) {
+                if !self.recover {
+                    return Err(error);
                 }
-                self.postfix(expr)?
-            } else {
-                self.expr()?
-            };
-            if self.matches(TokenKind::Semicolon) {
-                stmts.push(Stmt::Expr(expr));
-            } else if self.check(TokenKind::RightBrace) {
-                tail = Some(Box::new(expr));
-            } else {
-                self.expect_semicolon();
-                stmts.push(Stmt::Expr(expr));
+                self.skip_statement(first);
             }
         }
 
-        let right = self.consume(TokenKind::RightBrace, "expected `}` after block")?;
-        Ok(Block { stmts, tail, span: Span::new(left_span.file_id(), left_span.start(), right.span.end()) })
+        let right = self.closing_brace("expected `}` after block")?;
+        Ok(Block { stmts, tail, span: Span::new(left_span.file_id(), left_span.start(), right.end()) })
+    }
+
+    fn statement(&mut self, stmts: &mut Vec<Stmt>, tail: &mut Option<Box<Expr>>) -> ParseResult<()> {
+        if self.matches(TokenKind::Semicolon) {
+            return Ok(());
+        }
+        if self.matches(TokenKind::Let) {
+            stmts.push(Stmt::Let(self.let_stmt()?));
+            return Ok(());
+        }
+
+        let expr = if self.starts_block_like() {
+            let expr = self.primary()?;
+            if !self.check(TokenKind::Dot) && !self.check(TokenKind::Question) {
+                if self.matches(TokenKind::Semicolon) || !self.check(TokenKind::RightBrace) {
+                    stmts.push(Stmt::Expr(expr));
+                } else {
+                    *tail = Some(Box::new(expr));
+                }
+                return Ok(());
+            }
+            self.postfix(expr)?
+        } else {
+            self.expr()?
+        };
+        if self.matches(TokenKind::Semicolon) {
+            stmts.push(Stmt::Expr(expr));
+        } else if self.check(TokenKind::RightBrace) {
+            *tail = Some(Box::new(expr));
+        } else {
+            self.expect_semicolon();
+            stmts.push(Stmt::Expr(expr));
+        }
+        Ok(())
     }
 
     fn let_stmt(&mut self) -> ParseResult<LetStmt> {
@@ -2711,6 +2798,98 @@ impl Parser<'_, '_> {
 
     fn error_here(&mut self, code: &str, message: impl Into<String>) {
         self.reporter.push(Diagnostic::error(code, self.peek().span, message));
+    }
+
+    /// The `}` of a body. In a file that is being written it may be missing:
+    /// the body then ends before what can't be part of it.
+    fn closing_brace(&mut self, message: &str) -> ParseResult<Span> {
+        if self.matches(TokenKind::RightBrace) {
+            return Ok(self.previous().span);
+        }
+        self.error_here("PACO-E0112", message);
+        if self.recover { Ok(self.previous().span) } else { Err(ParseError) }
+    }
+
+    /// Whether a type, a trait or an import starts here, in a file that is being
+    /// written: the body before it has no `}` yet.
+    fn body_was_left_open(&self) -> bool {
+        let at = if self.check(TokenKind::Pub) { self.current + 1 } else { self.current };
+        self.recover
+            && self.tokens.get(at).is_some_and(|token| {
+                matches!(
+                    token.kind,
+                    TokenKind::Struct | TokenKind::Enum | TokenKind::Trait | TokenKind::Methods | TokenKind::Use
+                )
+            })
+    }
+
+    /// Whether an item starts here, which a block can't hold.
+    fn starts_item(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            TokenKind::Fn
+                | TokenKind::Pub
+                | TokenKind::Struct
+                | TokenKind::Enum
+                | TokenKind::Trait
+                | TokenKind::Methods
+                | TokenKind::Use
+                | TokenKind::Const
+                | TokenKind::Iter
+                | TokenKind::Hash
+        ) && self.quotes == 0
+    }
+
+    /// Goes to the end of the statement that starts at token `first` and that
+    /// the parser gave up on: its `;`, the `}` of its block or the next `let`.
+    fn skip_statement(&mut self, first: usize) {
+        self.skip_from(first, |parser, open| {
+            parser.starts_item() && !parser.check(TokenKind::Hash) && !parser.check(TokenKind::Iter)
+                || parser.check(TokenKind::Let) && !matches!(parser.previous().kind, TokenKind::If | TokenKind::While)
+                || open == 0 && parser.previous().kind == TokenKind::Semicolon
+        });
+    }
+
+    /// Goes to the end of the member of a body that starts at token `first`.
+    fn skip_member(&mut self, first: usize) {
+        self.skip_from(first, |parser, open| {
+            open == 0
+                && (parser.starts_item()
+                    || matches!(
+                        parser.previous().kind,
+                        TokenKind::Comma | TokenKind::Semicolon | TokenKind::RightBrace
+                    ))
+        });
+    }
+
+    /// Goes to the item after the one that starts at token `first`.
+    fn skip_item(&mut self, first: usize) {
+        self.skip_from(first, |parser, open| open == 0 && parser.starts_item());
+        // A `}` with no `{` before it ends nothing.
+        if self.check(TokenKind::RightBrace) {
+            self.advance();
+        }
+    }
+
+    /// Goes from token `first` to the first place, past where the parser gave
+    /// up, where `ends` holds or the enclosing body closes. `ends` also gets
+    /// how many braces are open since `first`.
+    fn skip_from(&mut self, first: usize, ends: impl Fn(&Self, usize) -> bool) {
+        let failed = self.current.max(first + 1);
+        self.current = first;
+        let mut open = 0;
+        while !self.check(TokenKind::Eof) {
+            if self.current >= failed && ends(self, open) {
+                return;
+            }
+            match self.peek().kind {
+                TokenKind::LeftBrace => open += 1,
+                TokenKind::RightBrace if open == 0 => return,
+                TokenKind::RightBrace => open -= 1,
+                _ => {}
+            }
+            self.advance();
+        }
     }
 
     fn synchronize_item(&mut self) {

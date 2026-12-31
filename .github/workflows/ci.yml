@@ -248,6 +248,9 @@ jobs:
         run: python3 scripts/check_std_scope.py
       - name: Compiler and runtime name hygiene
         run: python3 scripts/check_compiler_names.py
+      - name: VS Code grammar
+        working-directory: editors/vscode
+        run: npm ci --ignore-scripts && npm test
 
   fmt:
     name: Formatting

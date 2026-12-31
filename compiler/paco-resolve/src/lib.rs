@@ -13,6 +13,11 @@ use paco_syntax::ast::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResolveError;
 
+/// Whether every module sees `name` without a declaration of it anywhere.
+pub fn is_built_in(name: &str) -> bool {
+    PRELUDE_VALUES.contains(&name)
+}
+
 const PRELUDE_VALUES: &[&str] = &[
     "print",
     "panic",

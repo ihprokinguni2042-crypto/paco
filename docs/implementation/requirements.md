@@ -33,7 +33,7 @@ and **MAY** (optional/future), RFC-style.
   ([RFC 0018, foreign functions and `unsafe`](https://github.com/pacolang/rfcs/blob/main/text/0018-ffi-and-unsafe.md)), which is what makes BLAS, CUDA and NCCL reachable.
 
 ### Out of scope (for now)
-- IDE / language server (LSP).
+- A Paco IDE. `paco lsp` serves the editors people already use.
 - Hot-reload, interactive REPL — they don't fit the compiled model.
 
 ---

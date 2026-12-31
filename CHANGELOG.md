@@ -24,6 +24,20 @@ prints it.
 
 ### Added
 
+- `paco lsp` is a language server for any editor: errors while you type, also in a file
+  with a syntax error, types and documentation on hover, go to definition, references,
+  rename across the project, document symbols, formatting and quick fixes. The VS Code
+  extension is in `editors/vscode`
+  ([#438](https://github.com/pacolang/paco/issues/438)).
+- `paco lsp` completes code while it is being written: the fields and methods of a value,
+  the items of a module or type, what is in scope, the variants a `match` still lacks,
+  the missing fields of a struct, and modules with the `use` they need
+  ([#639](https://github.com/pacolang/paco/issues/639)).
+- `paco query` answers one question about a program in JSON: the type of an expression,
+  a definition, its uses, a signature with what a call does to each argument, the
+  documentation, and what a file declares. `paco rename` renames a definition in the
+  whole project, and refuses when the program would mean something else
+  ([#281](https://github.com/pacolang/paco/issues/281)).
 - `net::NetError` has `display()`, as `io::IoError` does
   ([#632](https://github.com/pacolang/paco/issues/632)).
 - `paco guide modules` lists the official libraries, with their addresses

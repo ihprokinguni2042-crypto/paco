@@ -127,6 +127,11 @@ pub(crate) struct ImplInfo {
 }
 
 impl ImplInfo {
+    /// Each method, by the name the trait gives it, with its key.
+    pub(crate) fn methods(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.methods.iter()
+    }
+
     /// `methods T: Trait<Args>`, as diagnostics name the block.
     fn text(&self) -> String {
         format!("methods {}: {}", self.target.name(), self.bound().text())
@@ -156,7 +161,7 @@ pub struct TraitCall {
 
 /// The owner a default method of `trait_id` has where a method is looked up by
 /// its type's name. Its module qualifies it, as it would a type.
-fn default_owner(trait_id: &str) -> String {
+pub(crate) fn default_owner(trait_id: &str) -> String {
     trait_id.rsplit_once("::").map_or("Self".to_string(), |(module, _)| format!("{module}::Self"))
 }
 
