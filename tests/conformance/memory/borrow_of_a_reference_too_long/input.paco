@@ -1,0 +1,73 @@
+fn up_to(end: i64) -> Vec<i64> {
+    let mut numbers: Vec<i64> = Vec::new();
+    for number in 0..end {
+        numbers.push(number);
+    }
+    numbers
+}
+
+fn stored_in_a_shared_reference() {
+    let one = up_to(1);
+    let mut slot = &one;
+    {
+        let through = &mut slot;
+        let late = up_to(1);
+        *through = &late;
+    }
+    print(slot.len());
+}
+
+fn stored_in_an_exclusive_reference() {
+    let mut one = up_to(1);
+    let mut slot = &mut one;
+    {
+        let through = &mut slot;
+        let mut late = up_to(1);
+        *through = &mut late;
+    }
+    slot.push(1);
+}
+
+fn returned(numbers: &Vec<i64>) -> & &Vec<i64> {
+    let local = numbers;
+    &local
+}
+
+fn returned_parameter(numbers: &mut Vec<i64>) -> &mut &mut Vec<i64> {
+    let mut local = numbers;
+    &mut local
+}
+
+fn kept_by_the_caller(kept: &mut Vec<& &string>, name: &string) {
+    kept.push(&name);
+}
+
+fn changed_while_borrowed() {
+    let one = up_to(1);
+    let two = up_to(2);
+    let mut slot = &one;
+    let through = &mut slot;
+    slot = &two;
+    print(through.len());
+}
+
+struct Person {
+    name: string,
+}
+
+fn part_of_a_local() {
+    let mut kept: Vec<&string> = Vec::new();
+    {
+        let person = Person { name: "ana".clone() };
+        let reference = &person;
+        kept.push(&reference.name);
+    }
+    print(kept.len());
+}
+
+fn main() {
+    stored_in_a_shared_reference();
+    stored_in_an_exclusive_reference();
+    changed_while_borrowed();
+    part_of_a_local();
+}

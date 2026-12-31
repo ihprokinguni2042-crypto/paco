@@ -69,6 +69,14 @@ prints it.
   ([#680](https://github.com/pacolang/paco/issues/680)) and have another loop over its
   item: `for row in rows.iter_mut() { for cell in row.iter_mut() { .. } }`
   ([#683](https://github.com/pacolang/paco/issues/683)).
+- A variable that is a reference can't be made to point, through a `&mut` to it, to a local
+  that is dropped first, and a borrow of that variable can't outlive it. Both compiled, and
+  the program read a value that was gone
+  ([#692](https://github.com/pacolang/paco/issues/692)).
+- A loop can keep a borrow of a field of its item, as in `kept.push(&person.name)`
+  ([#693](https://github.com/pacolang/paco/issues/693)).
+- A `&mut` can be stored through another one: `through.numbers = &mut other`
+  ([#694](https://github.com/pacolang/paco/issues/694)).
 - A struct that holds a borrow can lend a local to its methods, when its type has no room
   for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
   caller ([#531](https://github.com/pacolang/paco/issues/531)).
