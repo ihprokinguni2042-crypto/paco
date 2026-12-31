@@ -137,7 +137,8 @@ impl<'s, 'm> Session<'s, 'm> {
         let mut seen = HashSet::new();
         let mut from = 0;
         while from < bodies.len() {
-            let types = paco_mir::glue::reachable_types(&bodies[from..], self.layouts, &mut seen);
+            let types =
+                paco_mir::glue::reachable_types(bodies[from..].iter().map(|(_, body)| body), self.layouts, &mut seen);
             from = bodies.len();
             self.record_drops(&types);
             bodies.extend(self.drain());

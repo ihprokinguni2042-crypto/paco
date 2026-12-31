@@ -24,7 +24,7 @@ pub fn check(bodies: &[(String, Body)], layouts: &TypeLayouts<'_>) -> Vec<Diagno
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     for body in bodies {
-        for ty in reachable_types(std::slice::from_ref(body), layouts, &mut seen) {
+        for ty in reachable_types([&body.1], layouts, &mut seen) {
             let Some((_, len)) = ty.as_array() else { continue };
             let problem = match (len, ty.array_len()) {
                 (Type::Dim(Dim::Dyn), _) => "an array's length must be known at compile time, and it is `Dyn` here",

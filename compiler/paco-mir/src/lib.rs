@@ -8,6 +8,7 @@ mod c_abi;
 pub mod comptime;
 pub mod dims;
 mod exits;
+pub mod fingerprint;
 pub mod generator;
 pub mod glue;
 pub mod impls;
@@ -27,6 +28,7 @@ pub use body::{
 pub use c_abi::{AbiReg, CAbi, PassMode, SigAbi, classify_signature, lower_c_abi, struct_signature};
 pub use comptime::{ComptimeKey, ComptimeValue, splice_sites};
 pub use exits::share_exits;
+pub use fingerprint::{Fingerprint, Positions, name_outlined};
 pub use impls::ImplTable;
 pub use layout::{ALLOCATOR_ALIGN, FieldLayout, Layout, is_view, scalar_layout, struct_layout};
 pub use lower::{

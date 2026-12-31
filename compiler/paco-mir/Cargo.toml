@@ -15,6 +15,7 @@ paco-span.workspace = true
 paco-syntax.workspace = true
 paco-types.workspace = true
 libm.workspace = true
+twox-hash = { version = "2.1.4", default-features = false, features = ["std", "xxhash3_128"] }
 
 [lib]
 path = "src/lib.rs"

@@ -461,6 +461,52 @@ impl<'a> TypeLayouts<'a> {
             .collect()
     }
 
+    /// Hashes into `key` every answer these layouts give about `ty` itself.
+    /// The types of its fields only count by name: `key` has them to visit.
+    pub fn fingerprint(&self, ty: &Type, key: &mut crate::Fingerprint) {
+        let member = |key: &mut crate::Fingerprint, (ty, offset): &(Type, u64)| {
+            key.ty(ty);
+            key.number(*offset);
+        };
+        let layout = |key: &mut crate::Fingerprint, layout: &Layout, live: Option<u64>| {
+            key.number(layout.size);
+            key.number(layout.align);
+            key.number(live.map_or(0, |offset| offset + 1));
+        };
+        match ty {
+            Type::Struct(name, _) if !self.has_struct(name) => key.number(0),
+            Type::Struct(name, args) => {
+                key.number(1);
+                key.number(u64::from(self.is_union(name)));
+                key.number(u64::from(self.is_packed(name)));
+                let info = self.struct_info(name, args);
+                layout(key, &info.layout, info.live_offset);
+                for ((field, _), placed) in
+                    self.struct_field_list(name, args).iter().zip(self.struct_fields(name, args))
+                {
+                    key.text(field);
+                    member(key, &placed);
+                }
+            }
+            Type::Enum(name, args) => {
+                key.number(2);
+                key.text(self.enum_tag_width(ty).name());
+                key.number(u64::from(self.enum_repr_width(ty).is_some()));
+                let info = self.enum_info(name, args);
+                layout(key, &info.layout, info.live_offset);
+                for (variant, (index, fields)) in
+                    self.enum_variant_names(name).iter().zip(self.enum_variants(name, args))
+                {
+                    key.text(variant);
+                    key.number(index);
+                    key.number(fields.len() as u64);
+                    fields.iter().for_each(|field| member(key, field));
+                }
+            }
+            _ => key.number(3),
+        }
+    }
+
     fn struct_info(&self, name: &str, type_args: &[Type]) -> StructInfo {
         let key = (name.to_string(), type_args.to_vec());
         if let Some(info) = self.struct_cache.borrow().get(&key) {

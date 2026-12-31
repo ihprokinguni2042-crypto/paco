@@ -1,0 +1,395 @@
+//! What a build takes from the cache is what a clean build makes (#645):
+//! random edits to a program, each built with the cache of the edits before
+//! it and with an empty one, and compared byte by byte.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Adds a line to a `String`.
+macro_rules! line {
+    ($text:ident, $($line:tt)*) => {{
+        $text.push_str(&format!($($line)*));
+        $text.push('\n');
+    }};
+}
+
+/// How many programs are edited at the same time.
+const PROGRAMS: u64 = 4;
+
+/// How many edits each program gets: `PACO_RANDOM_EDITS` has the total.
+fn edits() -> usize {
+    let total: usize =
+        std::env::var("PACO_RANDOM_EDITS").map_or(20, |edits| edits.parse().expect("PACO_RANDOM_EDITS is a number"));
+    total.div_ceil(PROGRAMS as usize)
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % limit
+    }
+}
+
+/// A `struct`, with a `drop` or not.
+#[derive(Clone)]
+struct Data {
+    name: String,
+    fields: usize,
+    drops: bool,
+}
+
+/// A function from an integer to an `i64`.
+#[derive(Clone)]
+struct Function {
+    name: String,
+    /// It only calls functions of a lower rank, so every program ends.
+    rank: usize,
+    kind: usize,
+    constant: usize,
+    calls: Option<usize>,
+    data: usize,
+    parameter: &'static str,
+    comment: usize,
+    wrong: bool,
+}
+
+const KINDS: usize = 9;
+const EDITS: usize = 13;
+
+#[derive(Clone)]
+struct Program {
+    data: Vec<Data>,
+    functions: Vec<Function>,
+    next: usize,
+    heading: usize,
+}
+
+impl Program {
+    fn new(random: &mut Random) -> Self {
+        let mut program = Self { data: Vec::new(), functions: Vec::new(), next: 0, heading: 0 };
+        for index in 0..12 {
+            program.data.push(Data { name: format!("Data{index}"), fields: 1 + index % 3, drops: index % 2 == 0 });
+        }
+        (0..70).for_each(|_| program.add(random));
+        program
+    }
+
+    fn add(&mut self, random: &mut Random) {
+        let rank = self.next;
+        self.next += 1;
+        let callees: Vec<usize> = self.functions.iter().map(|function| function.rank).collect();
+        let function = Function {
+            name: format!("step_{rank}"),
+            rank,
+            kind: rank % KINDS,
+            constant: 1 + random.below(90),
+            calls: (!callees.is_empty() && random.below(3) == 0).then(|| callees[random.below(callees.len())]),
+            data: random.below(self.data.len()),
+            parameter: "i64",
+            comment: 0,
+            wrong: false,
+        };
+        let place = random.below(self.functions.len() + 1);
+        self.functions.insert(place, function);
+    }
+
+    /// Makes one edit and says what it was.
+    fn edit(&mut self, kind: usize, random: &mut Random) -> String {
+        let at = random.below(self.functions.len());
+        let function = &mut self.functions[at];
+        let name = function.name.clone();
+        match kind {
+            0 => {
+                function.constant += 1;
+                format!("changes a constant of {name}")
+            }
+            1 => {
+                function.kind = (function.kind + 1) % KINDS;
+                format!("gives {name} another body")
+            }
+            2 => {
+                self.add(random);
+                "adds a function".to_string()
+            }
+            3 => {
+                let rank = function.rank;
+                self.functions.remove(at);
+                for function in &mut self.functions {
+                    function.calls = function.calls.filter(|called| *called != rank);
+                }
+                format!("deletes {name}")
+            }
+            4 => {
+                function.name = format!("renamed_{}", self.next);
+                self.next += 1;
+                format!("renames {name}")
+            }
+            5 => {
+                let function = self.functions.remove(at);
+                let place = random.below(self.functions.len() + 1);
+                self.functions.insert(place, function);
+                format!("moves {name}")
+            }
+            6 => {
+                function.parameter = if function.parameter == "i64" { "i32" } else { "i64" };
+                format!("changes the signature of {name}")
+            }
+            7 => {
+                function.comment += 1;
+                format!("adds a comment inside {name}")
+            }
+            8 => {
+                self.heading += 1;
+                "adds a line at the top".to_string()
+            }
+            9 => {
+                let data = random.below(self.data.len());
+                self.data[data].fields = 1 + self.data[data].fields % 4;
+                format!("changes the fields of {}", self.data[data].name)
+            }
+            10 => {
+                let data = random.below(self.data.len());
+                self.data[data].drops = !self.data[data].drops;
+                format!("adds or removes the drop of {}", self.data[data].name)
+            }
+            11 => {
+                let generators: Vec<usize> =
+                    (0..self.functions.len()).filter(|at| self.functions[*at].kind == 4).collect();
+                let Some(at) = generators.get(random.below(generators.len().max(1))) else {
+                    return "finds no generator".to_string();
+                };
+                self.functions[*at].constant += 1;
+                format!("changes what the generator of {} keeps", self.functions[*at].name)
+            }
+            _ => {
+                function.wrong = !function.wrong;
+                format!("makes {name} wrong or right")
+            }
+        }
+    }
+
+    fn source(&self) -> String {
+        let mut text = String::new();
+        (0..self.heading).for_each(|line| line!(text, "// line {line}"));
+        text.push_str(HEAD);
+        for data in &self.data {
+            line!(text, "struct {} {{", data.name);
+            (0..data.fields).for_each(|field| line!(text, "    n{field}: i64,"));
+            text.push_str("    label: string,\n");
+            if data.drops {
+                line!(text, "\n    fn drop(&mut self) {{\n        print(self.label.clone());\n    }}");
+            }
+            text.push_str("}\n\n");
+            // Its code depends on the fields of the type and doesn't name any.
+            line!(text, "fn carry_{0}(value: {0}) -> {0} {{\n    value\n}}\n", data.name);
+        }
+        self.functions.iter().for_each(|function| self.function(function, &mut text));
+        text.push_str("fn main() {\n    let mut total = 0;\n");
+        for function in &self.functions {
+            line!(text, "    total = (total + {}(3)) % 100000;", function.name);
+        }
+        text.push_str("    print(total);\n}\n");
+        text
+    }
+
+    fn function(&self, function: &Function, text: &mut String) {
+        let Function { name, constant, parameter, .. } = function;
+        let data = &self.data[function.data];
+        let from_x = if *parameter == "i64" { "x" } else { "x as i64" };
+        if function.kind == 4 {
+            // How many locals live across the `yield` depends on the constant.
+            let kept: String = (0..constant % 4).map(|n| format!("    let kept{n} = from * {n};\n")).collect();
+            let used: String = (0..constant % 4).map(|n| format!(" + kept{n}")).collect();
+            let head = format!("iter fn countdown_{name}(from: i64) -> i64 {{\n{kept}    let mut left = from;");
+            let step = format!("        yield left;\n        left = left - 1;\n        print(left{used});");
+            line!(text, "{head}\n    while left > 0 {{\n{step}\n    }}\n}}\n");
+        }
+        line!(text, "fn {name}(x: {parameter}) -> i64 {{\n    let n = {from_x};");
+        (0..function.comment).for_each(|line| line!(text, "    // comment {line}"));
+        if function.wrong {
+            line!(text, "    let wrong: string = n;");
+        }
+        let called = function.calls.and_then(|rank| self.functions.iter().find(|called| called.rank == rank));
+        let called = called.map_or("n".to_string(), |called| format!("{}(3)", called.name));
+        line!(text, "    let base = {called};");
+        let fields: String = (0..data.fields).map(|field| format!(", n{field}: n + {field}")).collect();
+        let body = match function.kind {
+            0 => format!("base * {constant} + n / (n + 1)"),
+            1 => format!(
+                "let mut items: Vec<string> = Vec::new();\n    items.push(\"{name}\");\n    items.push(n.display());\n    \
+                 base + items.len() + {constant}"
+            ),
+            2 => format!(
+                "let label = \"captured {constant}\";\n    let mut add = |m: i64| m + base + label.len();\n    \
+                 apply(&mut add, n)"
+            ),
+            3 => {
+                format!(
+                    "let value = carry_{0}({0} {{ label: \"{name}\"{fields} }});\n    base + value.n0 * {constant}",
+                    data.name
+                )
+            }
+            4 => format!(
+                "let mut sum = base;\n    for item in countdown_{name}(n + 4) {{\n        sum = sum + item;\n    }}\n    sum"
+            ),
+            5 => format!(
+                "let shape = if n > {constant} {{ Shape::Named(\"big\") }} else {{ Shape::Sized(n, base) }};\n    \
+                 match shape {{\n        Shape::Named(text) => text.len(),\n        \
+                 Shape::Sized(a, b) => a + b,\n    }}"
+            ),
+            6 => format!("let task = spawn {{ base + {constant} }};\n    task.join().unwrap_or(0)"),
+            7 => format!(
+                "let held = keep({} {{ label: \"{name}\"{fields} }}, {constant});\n    held.second + held.first.n0 + base",
+                data.name
+            ),
+            _ => format!(
+                "let speaker: Box<dyn Speak> = Box::new(Loud {{ by: {constant} }});\n    base + speaker.speak(n)"
+            ),
+        };
+        line!(text, "    {body}\n}}\n");
+    }
+}
+
+const HEAD: &str = r#"use stdlib::string;
+enum Shape {
+    Named(string),
+    Sized(i64, i64),
+}
+
+trait Speak {
+    fn speak(&self, n: i64) -> i64;
+}
+
+struct Loud {
+    by: i64,
+}
+
+methods Loud: Speak {
+    fn speak(&self, n: i64) -> i64 {
+        n * self.by
+    }
+}
+
+struct Held<T> {
+    first: T,
+    second: i64,
+}
+
+fn keep<T>(first: T, second: i64) -> Held<T> {
+    Held { first: first, second: second }
+}
+
+fn apply(f: &mut fn(i64) -> i64, n: i64) -> i64 {
+    f(n)
+}
+
+"#;
+
+/// What a build gives: the binary, when it works, and everything printed.
+fn build(source: &Path, cache: &Path, verify: bool) -> (Option<Vec<u8>>, String) {
+    let binary = source.with_extension(std::env::consts::EXE_EXTENSION);
+    let _ = fs::remove_file(&binary);
+    let output = Command::new(env!("CARGO_BIN_EXE_paco"))
+        .args(["build", source.to_str().expect("the path is text")])
+        .env("PACO_CACHE", cache)
+        .env("PACO_CACHE_VERIFY", if verify { "1" } else { "0" })
+        .output()
+        .expect("paco should start");
+    let printed = [output.stdout, output.stderr].concat();
+    (fs::read(binary).ok(), String::from_utf8_lossy(&printed).into_owned())
+}
+
+#[test]
+fn random_edits_build_what_a_clean_build_does() {
+    std::thread::scope(|scope| {
+        for seed in 1..=PROGRAMS {
+            scope.spawn(move || edit_one_program(seed as usize, Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15))));
+        }
+    });
+}
+
+fn edit_one_program(seed: usize, mut random: Random) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let source = dir.path().join("main.paco");
+    let (kept, aside) = (dir.path().join("cache"), dir.path().join("aside"));
+    let mut program = Program::new(&mut random);
+    let mut edit = "is the first".to_string();
+    for number in 0..=edits() {
+        let text = program.source();
+        fs::write(&source, &text).expect("the program is written");
+        let incremental = build(&source, &kept, false);
+        // At the same path, because a macOS binary has the paths of its objects.
+        fs::rename(&kept, &aside).expect("the cache is moved");
+        let clean = build(&source, &kept, false);
+        // A program with an error makes no cache.
+        let _ = fs::remove_dir_all(&kept);
+        fs::rename(&aside, &kept).expect("the cache is moved back");
+        assert_eq!(incremental.1, clean.1, "edit {number}, which {edit}, prints something else:\n{text}");
+        assert!(incremental.0 == clean.0, "edit {number}, which {edit}, makes another binary:\n{text}");
+        let wrong = program.functions.iter().any(|function| function.wrong);
+        assert_eq!(clean.0.is_some(), !wrong, "edit {number}: {}\n{text}", clean.1);
+        // A program stays wrong for one edit.
+        program.functions.iter_mut().for_each(|function| function.wrong = false);
+        // The short run has every kind of edit too.
+        let kind = if number < EDITS { (seed * edits() + number) % EDITS } else { random.below(EDITS) };
+        edit = program.edit(kind, &mut random);
+    }
+    program.functions.iter_mut().for_each(|function| function.wrong = false);
+    fs::write(&source, program.source()).expect("the program is written");
+    let (binary, printed) = build(&source, &kept, true);
+    assert!(binary.is_some(), "a build that verifies the cache fails: {printed}");
+    let run =
+        Command::new(source.with_extension(std::env::consts::EXE_EXTENSION)).output().expect("the program starts");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
+/// The names in the cache of the groups that have code.
+fn groups(cache: &Path) -> Vec<PathBuf> {
+    let entries =
+        fs::read_dir(cache.join("objects")).expect("the cache has objects").flatten().map(|entry| entry.path());
+    let mut groups: Vec<_> =
+        entries.filter(|path| path.extension().is_some_and(|extension| extension == "o")).collect();
+    groups.sort();
+    groups
+}
+
+#[test]
+fn an_edit_generates_only_the_group_it_is_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("main.paco");
+    let cache = dir.path().join("cache");
+    let mut program = Program::new(&mut Random(7));
+    let generated = |program: &Program| {
+        let before = if cache.exists() { groups(&cache).len() } else { 0 };
+        fs::write(&source, program.source()).unwrap();
+        let (binary, printed) = build(&source, &cache, false);
+        assert!(binary.is_some(), "{printed}");
+        groups(&cache).len() - before
+    };
+    assert!(generated(&program) > 1);
+
+    program.functions[20].constant += 1;
+    assert_eq!(generated(&program), 1, "a change in one body");
+    // On macOS a group has its lines, so these change every group after them (#670).
+    if cfg!(not(target_os = "macos")) {
+        program.functions[20].comment += 1;
+        assert_eq!(generated(&program), 0, "a comment in a body");
+        let function = program.functions.remove(3);
+        program.functions.push(function);
+        program.heading += 1;
+        // `main` calls the functions in the order they are in.
+        assert_eq!(generated(&program), 1, "a function that moved, and a line above all of them");
+    }
+
+    // A damaged object is generated again.
+    let damaged = groups(&cache);
+    damaged.iter().for_each(|path| fs::write(path, b"damaged").unwrap());
+    let (binary, printed) = build(&source, &cache, false);
+    assert!(binary.is_some(), "{printed}");
+    assert!(damaged.iter().any(|path| fs::read(path).unwrap() != b"damaged"));
+}

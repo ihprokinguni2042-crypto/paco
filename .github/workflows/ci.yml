@@ -171,6 +171,18 @@ jobs:
           cargo test -p paco-driver --test main --
           leak_check:: backend_parity::aarch64_conformance
 
+      # Fills a build cache, then generates everything again and compares: the
+      # cache must hold what a clean build makes.
+      - name: Check the build cache (conformance)
+        if: ${{ !cancelled() && matrix.leaks }}
+        env:
+          PACO_CACHE: ${{ runner.temp }}/conformance-cache
+        run: |
+          for verify in 0 1; do
+            PACO_CACHE_VERIFY=$verify cargo test -p paco-driver --test main -- conformance::conformance_tests
+            rm -rf "$PACO_CACHE/bin"
+          done
+
       - name: Runtime tests
         if: ${{ !cancelled() && !matrix.leaks }}
         working-directory: runtime

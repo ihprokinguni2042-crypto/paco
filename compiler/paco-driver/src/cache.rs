@@ -4,6 +4,9 @@
 //! `index/<index key>` is the manifest of the last build of one entry file
 //! (the files it read with their hashes, and its output key); the binary is
 //! `bin/<output key>`. Writes go to `tmp/` first and are renamed into place.
+//!
+//! `objects/<key>.o` is the code of a group of functions, whichever programs
+//! have it, and `objects/<key>.info` is what a build needs to know about it.
 
 use std::ffi::OsString;
 use std::fs;
@@ -149,6 +152,21 @@ pub struct Entry {
     pub stderr: String,
 }
 
+/// The code of a group of functions.
+pub struct Object {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub info: Vec<u8>,
+}
+
+fn object_hash(bytes: &[u8], info: &[u8]) -> u128 {
+    let mut hasher = Hasher::new();
+    hasher.write(&(bytes.len() as u64).to_le_bytes());
+    hasher.write(bytes);
+    hasher.write(info);
+    hasher.finish_128()
+}
+
 struct Manifest {
     output: String,
     inputs: Vec<Input>,
@@ -212,6 +230,45 @@ impl Cache {
             _ => eprintln!("warning: no build cache directory (set PACO_CACHE); building in {}", temporary.display()),
         }
         Self { root: temporary, temporary: true, policy }
+    }
+
+    /// The cache at `root`, or `None` when it cannot be used, for a build that
+    /// only goes faster with one.
+    pub fn open_existing(root: Option<PathBuf>, policy: Policy) -> Option<Self> {
+        let root = root?;
+        fs::create_dir_all(root.join("tmp")).and_then(|()| fs::create_dir_all(root.join("objects"))).ok()?;
+        Some(Self { root, temporary: false, policy })
+    }
+
+    fn object_paths(&self, key: u128) -> (PathBuf, PathBuf) {
+        let path = self.root.join("objects").join(hex(key));
+        (path.with_extension("o"), path.with_extension("info"))
+    }
+
+    /// The object stored under `key`, with its path and its information. One
+    /// that is damaged or not all there is no object.
+    pub fn object(&self, key: u128) -> Option<Object> {
+        let (path, info_path) = self.object_paths(key);
+        let info = fs::read(&info_path).ok()?;
+        let (hash, info) = info.split_first_chunk::<16>()?;
+        let bytes = fs::read(&path).ok()?;
+        if u128::from_le_bytes(*hash) != object_hash(&bytes, info) {
+            return None;
+        }
+        self.touch(&path);
+        Some(Object { path, bytes, info: info.to_vec() })
+    }
+
+    /// Stores an object under `key` and returns its path.
+    pub fn store_object(&self, key: u128, bytes: &[u8], info: &[u8]) -> std::io::Result<PathBuf> {
+        let (path, info_path) = self.object_paths(key);
+        let hash = object_hash(bytes, info).to_le_bytes();
+        for (path, contents) in [(&path, bytes), (&info_path, &[&hash, info].concat())] {
+            let staged = self.root.join("tmp").join(unique("object"));
+            Self::retrying(|| fs::write(&staged, contents))?;
+            Self::rename_retrying(&staged, path)?;
+        }
+        Ok(path)
     }
 
     pub fn root(&self) -> &Path {
@@ -349,7 +406,7 @@ impl Cache {
         Ok(Entry { binary: cached, stdout: stdout.to_string(), stderr: stderr.to_string() })
     }
 
-    fn prune_if_due(&self) {
+    pub fn prune_if_due(&self) {
         let marker = self.root.join("last-prune");
         let due = fs::metadata(&marker)
             .and_then(|metadata| metadata.modified())
@@ -390,7 +447,9 @@ impl Cache {
                 let _ = fs::remove_file(&binary);
             }
         }
-        let mut total: u64 = entries("index").chain(entries("bin")).map(|path| size(&path)).sum();
+        let mut total: u64 =
+            entries("index").chain(entries("bin")).chain(entries("objects")).map(|path| size(&path)).sum();
+        self.prune_objects(&mut total);
         for (age, manifest, output) in manifests {
             if age <= self.policy.max_age && total <= self.policy.max_size {
                 continue;
@@ -404,6 +463,33 @@ impl Cache {
                 total = total.saturating_sub(size(&binary) + size(&debug_file(&binary)));
                 let _ = fs::remove_file(&binary);
                 let _ = fs::remove_file(debug_file(&binary));
+            }
+        }
+    }
+
+    /// Removes the objects that `prune` would, and takes them from `total`.
+    /// One used a moment ago stays, since a build may be about to link it.
+    fn prune_objects(&self, total: &mut u64) {
+        let mut objects: Vec<(Duration, PathBuf, u64)> = fs::read_dir(self.root.join("objects"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                let age = metadata.modified().ok()?.elapsed().unwrap_or_default();
+                Some((age, entry.path(), metadata.len()))
+            })
+            .collect();
+        objects.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        // An object's use is only marked once per interval.
+        let in_use = self.policy.touch_interval * 2;
+        for (age, path, size) in objects {
+            if age < in_use || (age <= self.policy.max_age && *total <= self.policy.max_size) {
+                continue;
+            }
+            // Its other half stays until it is as old, and is a miss without it.
+            if fs::remove_file(&path).is_ok() {
+                *total = total.saturating_sub(size);
             }
         }
     }

@@ -2096,7 +2096,7 @@ pub(crate) struct Compilation {
 
 thread_local! {
     static LINKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static OBJECTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GENERATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many programs this thread has linked.
@@ -2104,10 +2104,10 @@ pub fn link_count() -> usize {
     LINKS.with(std::cell::Cell::get)
 }
 
-/// How many object files the last build on this thread linked: one, from
-/// the build's single backend.
-pub fn last_object_count() -> usize {
-    OBJECTS.with(std::cell::Cell::get)
+/// How many groups of functions the last development build on this thread
+/// generated code for, instead of taking it from the cache.
+pub fn last_generated_groups() -> usize {
+    GENERATED.with(std::cell::Cell::get)
 }
 
 /// Builds `file` into the executable `output`; object files go next to it.
@@ -2251,15 +2251,14 @@ fn compile_parsed_module(
     if differentiated {
         externs.extend(paco_mir::autodiff::runtime_externs());
     }
-    paco_mir::lower_c_abi(&mut bodies, &mut externs, &layouts);
-    paco_mir::share_exits(&mut bodies, &layouts);
+    prepare_bodies(&mut bodies, &mut externs, &layouts);
 
     let target = paco_mir::Target { triple: Some(triple.clone()), profile };
-    let object_paths = write_object_files(backend, externs, &layouts, &sources, &bodies, &target, output)?;
+    let objects = write_object_files(backend, externs, &layouts, &sources, &bodies, &target, output)?;
 
     let link_request = collect_link_request(&modules, search_dirs);
     let link_result = paco_link::link_program(&paco_link::LinkRequest {
-        objects: &object_paths,
+        objects: &objects.all,
         extra_objects: &extra_objects,
         output,
         mode: link_mode,
@@ -2275,7 +2274,7 @@ fn compile_parsed_module(
         },
     })
     .map_err(|error| if error.starts_with("error[") { error } else { format!("link error: {error}") });
-    for path in &object_paths {
+    for path in &objects.temporary {
         let _ = fs::remove_file(path);
     }
     link_result?;
@@ -2288,6 +2287,17 @@ fn compile_parsed_module(
     // would ever surface a warning that did not also fail the build.
     let stderr = if reporter.diagnostics().is_empty() { comptime_output.stderr } else { emit(&reporter, &sources) };
     Ok(Compilation { stdout: comptime_output.stdout, stderr, inputs })
+}
+
+/// The passes over the whole program before its code is generated.
+fn prepare_bodies(
+    bodies: &mut [(String, paco_mir::Body)],
+    externs: &mut [paco_codegen_cranelift::Extern],
+    layouts: &paco_mir::TypeLayouts<'_>,
+) {
+    paco_mir::lower_c_abi(bodies, externs, layouts);
+    paco_mir::share_exits(bodies, layouts);
+    paco_mir::name_outlined(bodies);
 }
 
 fn resolve_link_target(
@@ -2322,6 +2332,23 @@ fn resolve_link_target(
     Ok((link_mode, triple))
 }
 
+/// The object files of a program, in the order they are linked in.
+#[derive(Default)]
+struct ObjectFiles {
+    all: Vec<PathBuf>,
+    /// The ones that aren't in the cache, to remove after linking.
+    temporary: Vec<PathBuf>,
+}
+
+impl ObjectFiles {
+    fn write(&mut self, path: PathBuf, bytes: &[u8]) -> Result<(), String> {
+        fs::write(&path, bytes).map_err(|error| format!("failed to write object file: {error}"))?;
+        self.all.push(path.clone());
+        self.temporary.push(path);
+        Ok(())
+    }
+}
+
 fn write_object_files(
     backend: BackendChoice,
     externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
@@ -2330,25 +2357,75 @@ fn write_object_files(
     bodies: &[(String, paco_mir::Body)],
     target: &paco_mir::Target,
     output: &std::path::Path,
-) -> Result<Vec<PathBuf>, String> {
-    let object = match backend {
-        BackendChoice::Cranelift => {
-            let backend = paco_codegen_cranelift::CraneliftBackend::new(externs, layouts).with_sources(sources);
-            emit_object(backend, bodies, target)
-        }
-        BackendChoice::Llvm => {
-            llvm_backend(externs, layouts, sources).and_then(|backend| emit_object(backend, bodies, target))
-        }
-    };
-    let objects = vec![(output.with_extension("o"), object)];
-    OBJECTS.with(|count| count.set(objects.len()));
-    let mut object_paths = Vec::new();
-    for (path, object) in objects {
-        let bytes = object.map_err(|error| format!("codegen error: {error}"))?;
-        fs::write(&path, &bytes).map_err(|error| format!("failed to write object file: {error}"))?;
-        object_paths.push(path);
+) -> Result<ObjectFiles, String> {
+    if backend == BackendChoice::Cranelift {
+        return write_groups(&externs, layouts, sources, bodies, target, output);
     }
-    Ok(object_paths)
+    let object = llvm_object(externs, layouts, sources, bodies, target);
+    let mut files = ObjectFiles::default();
+    files.write(output.with_extension("o"), &object.map_err(|error| format!("codegen error: {error}"))?)?;
+    Ok(files)
+}
+
+/// Generates the groups of the program that aren't in the cache, and the
+/// object with the positions of all of them.
+fn write_groups(
+    externs: &[paco_codegen_cranelift::Extern],
+    layouts: &paco_mir::TypeLayouts<'_>,
+    sources: &SourceMap,
+    bodies: &[(String, paco_mir::Body)],
+    target: &paco_mir::Target,
+    output: &std::path::Path,
+) -> Result<ObjectFiles, String> {
+    let failed = |error: String| format!("codegen error: {error}");
+    let cache = cache::Cache::open_existing(cache::cache_dir(|name| std::env::var_os(name)), cache::Policy::default());
+    let verify = std::env::var_os("PACO_CACHE_VERIFY").is_some_and(|value| value == "1");
+    let groups = paco_codegen_cranelift::Groups::new(bodies, externs, layouts, sources, target, &compiler_identity())
+        .map_err(failed)?;
+    let mut files = ObjectFiles::default();
+    let mut functions = Vec::with_capacity(groups.len());
+    let mut generated = 0;
+    for group in 0..groups.len() {
+        let key = groups.key(group);
+        let cached = cache.as_ref().and_then(|cache| {
+            let object = cache.object(key)?;
+            let functions = paco_codegen_cranelift::FunctionCode::decode(&object.info)?;
+            (functions.len() == groups.functions(group).len()).then_some((object, functions))
+        });
+        if let Some((object, code)) = &cached
+            && !verify
+        {
+            files.all.push(object.path.clone());
+            functions.push(code.clone());
+            continue;
+        }
+        let code = groups.generate(group).map_err(failed)?;
+        generated += 1;
+        if let Some((object, functions)) = cached
+            && (object.bytes != code.object || functions != code.functions)
+        {
+            let names: Vec<_> = groups.functions(group).collect();
+            return Err(format!(
+                "the build cache has other code than a clean build for one of these functions: {}\n\
+                 this is a bug in paco; `paco clean --cache` removes the wrong code",
+                names.join(", ")
+            ));
+        }
+        let info = paco_codegen_cranelift::FunctionCode::encode(&code.functions);
+        match cache.as_ref().and_then(|cache| cache.store_object(key, &code.object, &info).ok()) {
+            Some(path) => files.all.push(path),
+            None => files.write(output.with_extension(format!("{group}.o")), &code.object)?,
+        }
+        functions.push(code.functions);
+    }
+    GENERATED.with(|count| count.set(generated));
+    files.write(output.with_extension("o"), &groups.positions(&functions).map_err(failed)?)?;
+    if let Some(cache) = &cache
+        && generated > 0
+    {
+        cache.prune_if_due();
+    }
+    Ok(files)
 }
 
 /// Gives every dimension name the `file:line` a run-time `DimError` names.
@@ -2444,24 +2521,20 @@ fn share_impls(contexts: &mut [ModuleContext<'_>]) {
     }
 }
 
-fn emit_object(
-    mut backend: impl paco_mir::Backend,
+#[cfg(feature = "llvm")]
+fn llvm_object(
+    externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
+    layouts: &paco_mir::TypeLayouts<'_>,
+    sources: &SourceMap,
     bodies: &[(String, paco_mir::Body)],
     target: &paco_mir::Target,
 ) -> Result<paco_mir::ObjectFile, String> {
+    use paco_mir::Backend;
+    let mut backend = paco_codegen_llvm::LlvmBackend::new(externs, layouts).with_sources(sources);
     for (name, body) in bodies {
         backend.lower_body(name, body)?;
     }
     backend.finish(target)
-}
-
-#[cfg(feature = "llvm")]
-fn llvm_backend<'a>(
-    externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
-    layouts: &'a paco_mir::TypeLayouts<'a>,
-    sources: &'a SourceMap,
-) -> Result<paco_codegen_llvm::LlvmBackend<'a>, String> {
-    Ok(paco_codegen_llvm::LlvmBackend::new(externs, layouts).with_sources(sources))
 }
 
 /// What `paco build --release` prints on stderr in a paco built without the
@@ -2470,11 +2543,13 @@ pub const CRANELIFT_RELEASE_NOTE: &str =
     "note: this paco has no LLVM backend; the release binary is built with Cranelift\n";
 
 #[cfg(not(feature = "llvm"))]
-fn llvm_backend<'a>(
+fn llvm_object(
     _externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
-    _layouts: &'a paco_mir::TypeLayouts<'a>,
-    _sources: &'a SourceMap,
-) -> Result<paco_codegen_cranelift::CraneliftBackend<'a>, String> {
+    _layouts: &paco_mir::TypeLayouts<'_>,
+    _sources: &SourceMap,
+    _bodies: &[(String, paco_mir::Body)],
+    _target: &paco_mir::Target,
+) -> Result<paco_mir::ObjectFile, String> {
     Err("the LLVM backend (`paco build --release`) is not built in; `paco build --release --backend cranelift` \
          builds the release profile with Cranelift, without LLVM's optimizations, and a paco built from source with \
          LLVM 18.1 has the LLVM backend"

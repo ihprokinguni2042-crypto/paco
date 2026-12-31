@@ -4,6 +4,7 @@ mod c_struct;
 mod debug;
 mod drop;
 mod generator;
+mod groups;
 mod memory;
 
 use std::collections::{HashMap, HashSet};
@@ -11,8 +12,8 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, AtomicRmwOp, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, SourceLoc, StackSlot,
-    StackSlotData, StackSlotKind, TrapCode, UserFuncName, Value, types,
+    AbiParam, AtomicRmwOp, ExternalName, FuncRef, GlobalValue, GlobalValueData, InstBuilder, MemFlagsData, Signature,
+    SourceLoc, StackSlot, StackSlotData, StackSlotKind, TrapCode, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{TargetFrontendConfig, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -21,6 +22,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 
 use drop::Glue;
 use generator::Suspended;
+pub use groups::{Code, FunctionCode, Groups};
 use paco_mir::generator::GeneratorFrame;
 use paco_mir::glue::{
     CELL_COUNT_OFFSET, CELL_LOCK, CELL_LOCK_OFFSET, CELL_POISONED_BIT, CELL_UNLOCK, CELL_VALUE_OFFSET, CELL_WRITER,
@@ -29,8 +31,8 @@ use paco_mir::glue::{
 };
 
 use paco_mir::{
-    ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, MathOp, Operand, Place, Profile, Rvalue, SigAbi, Statement,
-    Terminator, TypeLayouts, UnOp,
+    ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, MathOp, Operand, Place, Positions, Profile, Rvalue, SigAbi,
+    Statement, Terminator, TypeLayouts, UnOp,
 };
 use paco_types::{FloatWidth, IntWidth, Type};
 
@@ -47,6 +49,9 @@ fn target_isa_with(triple: Option<&str>, frame_pointers: bool, opt_level: &str) 
     let mut flag_builder = settings::builder();
     flag_builder.set("is_pic", "true").map_err(|error| error.to_string())?;
     flag_builder.set("opt_level", opt_level).map_err(|error| error.to_string())?;
+    // It checks this backend, not the program, and takes a quarter of the time.
+    let verify = if cfg!(debug_assertions) { "true" } else { "false" };
+    flag_builder.set("enable_verifier", verify).map_err(|error| error.to_string())?;
     // A frame larger than the guard page below the stack must not step over it.
     flag_builder.set("enable_probestack", "true").map_err(|error| error.to_string())?;
     flag_builder.set("probestack_strategy", "inline").map_err(|error| error.to_string())?;
@@ -65,61 +70,9 @@ fn target_isa_with(triple: Option<&str>, frame_pointers: bool, opt_level: &str) 
     isa_builder.finish(settings::Flags::new(flag_builder)).map_err(|error| error.to_string())
 }
 
-/// Buffers bodies, then declares and defines them all in one object file.
-pub struct CraneliftBackend<'a> {
-    bodies: Vec<(String, Body)>,
-    imports: Vec<(String, Body)>,
-    externs: Vec<(String, Vec<Type>, Type)>,
-    layouts: &'a TypeLayouts<'a>,
-    sources: Option<&'a paco_span::SourceMap>,
-}
-
-impl<'a> CraneliftBackend<'a> {
-    pub fn new(externs: Vec<(String, Vec<Type>, Type)>, layouts: &'a TypeLayouts<'a>) -> Self {
-        Self { bodies: Vec::new(), imports: Vec::new(), externs, layouts, sources: None }
-    }
-
-    /// Resolves panic locations against `sources`.
-    pub fn with_sources(mut self, sources: &'a paco_span::SourceMap) -> Self {
-        self.sources = Some(sources);
-        self
-    }
-}
-
-impl paco_mir::Backend for CraneliftBackend<'_> {
-    fn lower_body(&mut self, name: &str, body: &Body) -> Result<(), String> {
-        self.bodies.push((name.to_string(), body.clone()));
-        Ok(())
-    }
-
-    fn declare_body(&mut self, name: &str, body: &Body) -> Result<(), String> {
-        self.imports.push((name.to_string(), body.clone()));
-        Ok(())
-    }
-
-    fn finish(self, target: &paco_mir::Target) -> Result<paco_mir::ObjectFile, String> {
-        let debug = target.profile == Profile::Debug;
-        let isa = target_isa_with(target.triple.as_deref(), debug, if debug { "none" } else { "speed" })?;
-        // A section per function lets `--gc-sections` drop the ones nothing
-        // calls, and the parts of the runtime only they use.
-        let elf = isa.triple().binary_format == target_lexicon::BinaryFormat::Elf;
-        let mut builder = cranelift_object::ObjectBuilder::new(isa, "paco", cranelift_module::default_libcall_names())
-            .map_err(|error| error.to_string())?;
-        builder.per_function_section(elf);
-        let mut module = cranelift_object::ObjectModule::new(builder);
-        let locator = self.sources.map(paco_mir::SourceLocator::new);
-        let mut panic_data = PanicData { locator: locator.as_ref(), debug, ..PanicData::default() };
-        define_all(&mut module, &self.bodies, &self.imports, &self.externs, self.layouts, &mut panic_data)?;
-        let mut product = module.finish();
-        debug::emit(&mut product, &panic_data.functions, &panic_data.locations)?;
-        let macho = product.object.format() == cranelift_object::object::BinaryFormat::MachO;
-        let mut bytes = product.emit().map_err(|error| error.to_string())?;
-        if macho && !panic_data.functions.is_empty() {
-            debug::place_macho_debug_addresses(&mut bytes)?;
-        }
-        Ok(bytes)
-    }
-}
+/// A C function the program declares: its name, its parameters and what it
+/// returns.
+pub type Extern = (String, Vec<Type>, Type);
 
 /// Declares `runtime/paco-runtime-ffi`'s entry points as external
 /// (`Linkage::Import`) functions — resolved at link time against
@@ -178,7 +131,7 @@ fn declare_ffi_functions<M: Module>(module: &mut M) -> HashMap<String, FuncId> {
 
 fn declare_extern_functions<M: Module>(
     module: &mut M,
-    externs: &[(String, Vec<Type>, Type)],
+    externs: &[&Extern],
     c_abis: &HashMap<String, SigAbi>,
 ) -> HashMap<String, FuncId> {
     let mut func_ids = HashMap::new();
@@ -201,35 +154,30 @@ fn declare_extern_functions<M: Module>(
 pub fn declare_and_define<M: Module>(
     module: &mut M,
     bodies: &[(String, Body)],
-    externs: &[(String, Vec<Type>, Type)],
+    externs: &[Extern],
     layouts: &TypeLayouts<'_>,
 ) -> Result<HashMap<String, FuncId>, String> {
-    declare_and_define_with_imports(module, bodies, &[], externs, layouts)
+    let bodies: Vec<_> = bodies.iter().map(|(name, body)| (name.as_str(), body)).collect();
+    let externs: Vec<_> = externs.iter().collect();
+    define_all(module, &bodies, &[], &externs, layouts, None, &mut PanicData::default())
 }
 
-/// Like [`declare_and_define`], with `imports` declared but defined elsewhere.
-pub fn declare_and_define_with_imports<M: Module>(
-    module: &mut M,
-    bodies: &[(String, Body)],
-    imports: &[(String, Body)],
-    externs: &[(String, Vec<Type>, Type)],
-    layouts: &TypeLayouts<'_>,
-) -> Result<HashMap<String, FuncId>, String> {
-    define_all(module, bodies, imports, externs, layouts, &mut PanicData::default())
-}
-
+/// Defines `bodies`, which may use `imports`, defined elsewhere. `user_drops`
+/// has the program's `drop` functions by canonical type; without it they are
+/// looked for in `bodies`.
 fn define_all<M: Module>(
     module: &mut M,
-    bodies: &[(String, Body)],
-    imports: &[(String, Body)],
-    externs: &[(String, Vec<Type>, Type)],
+    bodies: &[(&str, &Body)],
+    imports: &[(&str, &Body)],
+    externs: &[&Extern],
     layouts: &TypeLayouts<'_>,
+    user_drops: Option<&HashMap<Type, &str>>,
     panic_data: &mut PanicData<'_>,
 ) -> Result<HashMap<String, FuncId>, String> {
     let mut func_ids = declare_ffi_functions(module);
-    let c_abis = c_struct::signatures(module, bodies.iter().chain(imports), externs, layouts);
+    let c_abis = c_struct::signatures(module, bodies.iter().chain(imports).copied(), externs, layouts);
     func_ids.extend(declare_extern_functions(module, externs, &c_abis));
-    if let Some((_, entry)) = bodies.iter().find(|(name, _)| name == paco_mir::ENTRY_SYMBOL) {
+    if let Some((_, entry)) = bodies.iter().find(|(name, _)| *name == paco_mir::ENTRY_SYMBOL) {
         let data_id = module
             .declare_data(paco_mir::ENTRY_RETURNS_VALUE_SYMBOL, Linkage::Export, false, false)
             .map_err(|error| error.to_string())?;
@@ -238,45 +186,51 @@ fn define_all<M: Module>(
         module.define_data(data_id, &description).map_err(|error| error.to_string())?;
     }
     for (name, body) in imports {
-        let sig = make_signature(module, body, layouts, c_abis.get(name));
+        let sig = make_signature(module, body, layouts, c_abis.get(*name));
         let func_id = module
             .declare_function(name, Linkage::Import, &sig)
             .map_err(|error| format!("failed to declare `{name}`: {error}"))?;
-        func_ids.insert(name.clone(), func_id);
+        func_ids.insert(name.to_string(), func_id);
     }
     for (name, body) in bodies {
-        let sig = make_signature(module, body, layouts, c_abis.get(name));
+        let sig = make_signature(module, body, layouts, c_abis.get(*name));
         let func_id = module
             .declare_function(name, Linkage::Export, &sig)
             .map_err(|error| format!("failed to declare `{name}`: {error}"))?;
-        func_ids.insert(name.clone(), func_id);
+        func_ids.insert(name.to_string(), func_id);
     }
 
     let params = bodies
         .iter()
         .chain(imports)
         .map(|(name, body)| {
-            (name.clone(), body.locals[..body.param_count].iter().map(|local| local.ty.clone()).collect())
+            (name.to_string(), body.locals[..body.param_count].iter().map(|local| local.ty.clone()).collect())
         })
         .collect();
-    let all_bodies: Vec<(String, Body)> = bodies.iter().chain(imports).cloned().collect();
-    let user_drops: HashMap<Type, FuncId> = paco_mir::glue::user_drop_fns(&all_bodies, layouts)
-        .into_iter()
-        .map(|(ty, name)| (ty, func_ids[&name]))
-        .collect();
-    let glue = drop::build_glue(module, bodies, layouts, &user_drops)?;
+    let user_drops: HashMap<Type, FuncId> = match user_drops {
+        Some(known) => known.iter().map(|(ty, name)| (ty.clone(), func_ids[*name])).collect(),
+        None => paco_mir::glue::user_drop_fns(bodies.iter().copied(), layouts)
+            .into_iter()
+            .map(|(ty, name)| (ty, func_ids[&name]))
+            .collect(),
+    };
+    let suspended = || imports.iter().filter(|(_, body)| body.generator_params.is_some());
+    let near = Near(imports.iter().map(|(name, _)| func_ids[*name]).collect());
+    let glue_bodies = bodies.iter().chain(suspended()).map(|(_, body)| *body);
+    let glue = drop::build_glue(module, glue_bodies, layouts, &user_drops, &near)?;
     let frames = bodies
         .iter()
+        .chain(suspended())
         .filter(|(_, body)| body.generator_params.is_some())
-        .map(|(name, body)| (name.clone(), GeneratorFrame::of(body, layouts, |ty| glue.needs_drop(ty))))
+        .map(|(name, body)| (name.to_string(), GeneratorFrame::of(body, layouts, |ty| glue.needs_drop(ty))))
         .collect();
     let callees = Callees { params, c_abis, frames };
 
     let mut ctx = module.make_context();
     let mut fb_ctx = FunctionBuilderContext::new();
     for (name, body) in bodies {
-        let func_id = func_ids[name];
-        ctx.func.signature = make_signature(module, body, layouts, callees.c_abis.get(name));
+        let func_id = func_ids[*name];
+        ctx.func.signature = make_signature(module, body, layouts, callees.c_abis.get(*name));
         ctx.func.name = UserFuncName::user(0, func_id.as_u32());
         compile_function_with(
             module,
@@ -287,27 +241,44 @@ fn define_all<M: Module>(
             layouts,
             &glue,
             &callees,
-            callees.frames.get(name),
+            callees.frames.get(*name),
             panic_data,
             Some((name, func_id)),
         );
+        near.mark(&mut ctx.func);
         module.define_function(func_id, &mut ctx).map_err(|error| format!("failed to define `{name}`: {error}"))?;
+        let mut code = FunctionCode { panics: std::mem::take(&mut panic_data.panics), ..Default::default() };
         if panic_data.debug
-            && let Some(code) = ctx.compiled_code()
+            && let Some(compiled) = ctx.compiled_code()
         {
-            let rows = code
-                .buffer
-                .get_srclocs_sorted()
-                .iter()
-                .filter(|range| !range.loc.is_default())
-                .map(|range| (range.start, range.loc.bits()))
-                .collect();
-            panic_data.functions.push(debug::DebugFunction { id: func_id, size: code.buffer.total_size(), rows });
+            code.size = compiled.buffer.total_size();
+            let rows = compiled.buffer.get_srclocs_sorted().iter().filter(|range| !range.loc.is_default());
+            code.rows = rows.map(|range| (range.start, range.loc.bits())).collect();
         }
+        panic_data.functions.push((func_id, code));
         module.clear_context(&mut ctx);
     }
 
     Ok(func_ids)
+}
+
+/// Functions of the program that another of its objects defines. They are in
+/// the same binary, so a call to one doesn't go through a table of addresses.
+struct Near(HashSet<FuncId>);
+
+impl Near {
+    fn mark(&self, func: &mut cranelift_codegen::ir::Function) {
+        let names = &func.params.user_named_funcs();
+        let is_near = |name: &ExternalName| {
+            matches!(name, ExternalName::User(name)
+                if names[*name].namespace == 0 && self.0.contains(&FuncId::from_u32(names[*name].index)))
+        };
+        let near: Vec<FuncRef> =
+            func.dfg.ext_funcs.iter().filter(|(_, data)| is_near(&data.name)).map(|(func, _)| func).collect();
+        for reference in near {
+            func.dfg.ext_funcs[reference].colocated = true;
+        }
+    }
 }
 
 fn clif_type(ty: &Type) -> Option<types::Type> {
@@ -751,19 +722,18 @@ const RUNTIME_INTRINSICS: [&str; 78] = [
     "rt_os_error_message",
 ];
 
-/// Module-wide data behind panic reports: NUL-terminated file names and
-/// messages, declared once.
+/// Module-wide data behind panic reports: NUL-terminated messages, declared
+/// once.
 #[derive(Default)]
 struct PanicData<'a> {
     locator: Option<&'a paco_mir::SourceLocator<'a>>,
     /// Debug builds keep frame pointers, pass them to panic reports and
     /// emit line tables.
     debug: bool,
-    files: HashMap<String, cranelift_module::DataId>,
     messages: HashMap<&'static str, cranelift_module::DataId>,
-    locations: Vec<(String, u32, u32)>,
-    location_ids: HashMap<(String, u32, u32), u32>,
-    functions: Vec<debug::DebugFunction>,
+    /// The places the function just compiled can panic at.
+    panics: Vec<u32>,
+    functions: Vec<(FuncId, FunctionCode)>,
 }
 
 impl PanicData<'_> {
@@ -786,7 +756,7 @@ impl PanicData<'_> {
         module: &mut M,
         builder: &mut FunctionBuilder,
         body: &Body,
-        own: Option<FuncId>,
+        own: Option<(&str, FuncId)>,
     ) -> PanicSites {
         let sig = |params: &[types::Type]| {
             let mut sig = module.make_signature();
@@ -812,23 +782,10 @@ impl PanicData<'_> {
             messages.insert(message, module.declare_data_in_func(data_id, builder.func));
         }
         let debug = self.debug && body.profile == Profile::Debug;
+        let mut positions = Positions::default();
         let mut locate = |span: paco_span::Span| -> Location {
-            let Some((file, line, column)) = self.locator.and_then(|locator| locator.locate(span)) else {
-                return (None, 0, 0, SourceLoc::default());
-            };
-            let name = *self.files.entry(file.to_string()).or_insert_with(|| Self::c_string(module, file));
-            let srcloc = if debug {
-                let key = (file.to_string(), line, column);
-                let next = self.locations.len() as u32;
-                let id = *self.location_ids.entry(key.clone()).or_insert(next);
-                if id == next {
-                    self.locations.push(key);
-                }
-                SourceLoc::new(id)
-            } else {
-                SourceLoc::default()
-            };
-            (Some(name), line, column, srcloc)
+            let position = positions.number(span);
+            self.locator.and_then(|locator| locator.locate(span)).map(|_| position)
         };
         let start = locate(body.span);
         let blocks = body
@@ -848,7 +805,8 @@ impl PanicData<'_> {
             panic_range,
             messages,
             blocks,
-            function: own.filter(|_| debug).map(|id| module.declare_func_in_func(id, builder.func)),
+            table_symbol: own.map(|(name, _)| groups::table_symbol(name)),
+            function: own.filter(|_| debug).map(|(_, id)| module.declare_func_in_func(id, builder.func)),
             frame_pointers: debug,
             here: std::cell::Cell::new(start),
             table: Default::default(),
@@ -915,7 +873,8 @@ impl Unwinding {
     }
 }
 
-type Location = (Option<cranelift_module::DataId>, u32, u32, SourceLoc);
+/// The number of a place in the function's `Positions`, when it is known.
+type Location = Option<u32>;
 
 struct PanicSites {
     panic: FuncRef,
@@ -927,8 +886,9 @@ struct PanicSites {
     function: Option<FuncRef>,
     frame_pointers: bool,
     here: std::cell::Cell<Location>,
-    table: std::cell::RefCell<paco_mir::LocationTable<cranelift_module::DataId>>,
-    /// Stands for `table` in the code until `define_table` writes it.
+    table: std::cell::RefCell<Vec<u32>>,
+    table_symbol: Option<String>,
+    /// Stands for the table of positions in the code until `use_table` names it.
     table_address: std::cell::Cell<Option<GlobalValue>>,
     unwinding: Unwinding,
     /// Runs the drops the function owes and returns, for a task unwinding.
@@ -939,6 +899,11 @@ struct PanicSites {
 }
 
 impl PanicSites {
+    /// The current location, for the line table of a debug build.
+    fn source_loc(&self) -> SourceLoc {
+        self.here.get().filter(|_| self.frame_pointers).map(SourceLoc::new).unwrap_or_default()
+    }
+
     /// Leaves for the unwind block if the task is unwinding.
     fn check_unwinding(&self, builder: &mut FunctionBuilder) {
         if self.cleaning.get() {
@@ -953,17 +918,19 @@ impl PanicSites {
     /// Calls `entry` with `leading` and the current location, then unwinds.
     fn call(&self, builder: &mut FunctionBuilder, entry: FuncRef, leading: &[Value]) {
         let location = match self.here.get() {
-            (Some(file), line, column, _) => {
-                let index = self.table.borrow_mut().index(file, line, column);
-                let table = self
-                    .table_address
-                    .get()
-                    .unwrap_or_else(|| builder.create_global_value(cranelift_codegen::ir::GlobalValueData::VMContext));
+            Some(position) => {
+                let mut entries = self.table.borrow_mut();
+                let index = entries.iter().position(|entry| *entry == position).unwrap_or_else(|| {
+                    entries.push(position);
+                    entries.len() - 1
+                });
+                let table =
+                    self.table_address.get().unwrap_or_else(|| builder.create_global_value(GlobalValueData::VMContext));
                 self.table_address.set(Some(table));
                 let table = builder.ins().symbol_value(types::I64, table);
                 builder.ins().iadd_imm_s(table, (index * paco_mir::LOCATION_SIZE) as i64)
             }
-            (None, ..) => builder.ins().iconst(types::I64, 0),
+            None => builder.ins().iconst(types::I64, 0),
         };
         let frame = if self.frame_pointers {
             builder.ins().get_frame_pointer(types::I64)
@@ -981,29 +948,21 @@ impl PanicSites {
         builder.ins().jump(self.unwind, &[]);
     }
 
-    /// Writes the locations the function used as a data object of its own.
-    fn define_table<M: Module>(&self, module: &mut M, builder: &mut FunctionBuilder) {
-        let Some(address) = self.table_address.get() else { return };
-        let table = self.table.borrow();
-        let data_id = module
-            .declare_anonymous_data(false, false)
-            .unwrap_or_else(|error| panic!("failed to declare a location table: {error}"));
-        let mut description = DataDescription::new();
-        let mut bytes = Vec::with_capacity(table.entries().len() * paco_mir::LOCATION_SIZE);
-        for (file, line, column) in table.entries() {
-            let name = module.declare_data_in_data(*file, &mut description);
-            description.write_data_addr(bytes.len() as u32, name, 0);
-            bytes.extend([0; 8]);
-            bytes.extend(line.to_le_bytes());
-            bytes.extend(column.to_le_bytes());
+    /// Refers to the function's table, which `Groups::positions` writes, and
+    /// returns its entries.
+    fn use_table<M: Module>(&self, module: &mut M, builder: &mut FunctionBuilder) -> Vec<u32> {
+        if let (Some(address), Some(symbol)) = (self.table_address.get(), &self.table_symbol) {
+            let table = module
+                .declare_data(symbol, Linkage::Import, false, false)
+                .unwrap_or_else(|error| panic!("failed to declare a location table: {error}"));
+            let table = module.declare_data_in_func(table, builder.func);
+            let mut data = builder.func.global_values[table].clone();
+            if let GlobalValueData::Symbol { colocated, .. } = &mut data {
+                *colocated = true;
+            }
+            builder.func.global_values[address] = data;
         }
-        description.define(bytes.into_boxed_slice());
-        description.set_align(8);
-        module
-            .define_data(data_id, &description)
-            .unwrap_or_else(|error| panic!("failed to define a location table: {error}"));
-        let defined = module.declare_data_in_func(data_id, builder.func);
-        builder.func.global_values[address] = builder.func.global_values[defined].clone();
+        self.table.take()
     }
 
     /// Panics with `message` when `condition` is non-zero.
@@ -1045,8 +1004,8 @@ fn compile_function_with<M: Module>(
     own: Option<(&str, FuncId)>,
 ) {
     let mut builder = FunctionBuilder::new(&mut ctx.func, fb_ctx);
-    let panics = panic_data.sites(module, &mut builder, body, own.map(|(_, id)| id));
-    builder.set_srcloc(panics.here.get().3);
+    let panics = panic_data.sites(module, &mut builder, body, own);
+    builder.set_srcloc(panics.source_loc());
 
     let clif_blocks: Vec<_> = body.blocks.iter().map(|_| builder.create_block()).collect();
 
@@ -1123,12 +1082,12 @@ fn compile_function_with<M: Module>(
             let here = cx.panics.blocks[index].0[statement_index];
             cx.panics.here.set(here);
             cx.position.set((index, statement_index));
-            builder.set_srcloc(here.3);
+            builder.set_srcloc(cx.panics.source_loc());
             compile_statement(module, &mut builder, statement, &cx, func_ids, body.profile);
         }
         let here = cx.panics.blocks[index].1;
         cx.panics.here.set(here);
-        builder.set_srcloc(here.3);
+        builder.set_srcloc(cx.panics.source_loc());
         compile_terminator(
             module,
             &mut builder,
@@ -1142,7 +1101,7 @@ fn compile_function_with<M: Module>(
     if cx.panics.unwind_used.get() {
         compile_unwind_block(&mut builder, &cx);
     }
-    cx.panics.define_table(module, &mut builder);
+    panic_data.panics = cx.panics.use_table(module, &mut builder);
 
     builder.seal_all_blocks();
     builder.finalize(module.target_config());

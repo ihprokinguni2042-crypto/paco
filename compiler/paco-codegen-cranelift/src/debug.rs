@@ -6,12 +6,11 @@ use cranelift_object::object::{BinaryFormat, RelocationEncoding, RelocationFlags
 use gimli::write::{Address, AttributeValue, DwarfUnit, EndianVec, LineProgram, LineString, Sections, Writer};
 use gimli::{Encoding, Format, LineEncoding, RunTimeEndian};
 
-/// One defined function's code size and `(code offset, location index)`
-/// rows, in address order.
-pub(crate) struct DebugFunction {
-    pub(crate) id: FuncId,
+/// One function's code size, and the file, line and column of the code from
+/// each offset on, in address order.
+pub(crate) struct FunctionLines<'a> {
     pub(crate) size: u32,
-    pub(crate) rows: Vec<(u32, u32)>,
+    pub(crate) rows: Vec<(u32, (&'a str, u32, u32))>,
 }
 
 pub(crate) const PRODUCER: &[u8] = b"paco";
@@ -83,29 +82,25 @@ impl Writer for RelocWriter {
     }
 }
 
-/// Adds `.debug_info` and `.debug_line` sections describing `functions`
-/// (a line table from each row's `locations` entry) to `product`.
-pub(crate) fn emit(
-    product: &mut ObjectProduct,
-    functions: &[DebugFunction],
-    locations: &[(String, u32, u32)],
-) -> Result<(), String> {
+/// Adds `.debug_info` and `.debug_line` sections describing `functions`,
+/// which `product` declares, to `product`.
+pub(crate) fn emit(product: &mut ObjectProduct, functions: &[(FuncId, FunctionLines<'_>)]) -> Result<(), String> {
     if functions.is_empty() {
         return Ok(());
     }
     let endian = RunTimeEndian::Little;
     let encoding = Encoding { format: Format::Dwarf32, version: 4, address_size: 8 };
     let mut dwarf = DwarfUnit::new(encoding);
-    let symbols: Vec<SymbolId> = functions.iter().map(|function| product.function_symbol(function.id)).collect();
-    dwarf.unit.line_program = line_program(encoding, functions, locations);
+    let symbols: Vec<SymbolId> = functions.iter().map(|(id, _)| product.function_symbol(*id)).collect();
+    dwarf.unit.line_program = line_program(encoding, functions);
     let root = dwarf.unit.root();
     let entry = dwarf.unit.get_mut(root);
     entry.set(gimli::DW_AT_producer, AttributeValue::String(PRODUCER.to_vec()));
     entry.set(gimli::DW_AT_language, AttributeValue::Language(gimli::DW_LANG_C));
-    let name = locations.first().map_or("paco", |(file, ..)| file.as_str());
+    let name = functions.iter().find_map(|(_, function)| function.rows.first()).map_or("paco", |(_, (file, ..))| file);
     entry.set(gimli::DW_AT_name, AttributeValue::String(name.as_bytes().to_vec()));
     entry.set(gimli::DW_AT_comp_dir, AttributeValue::String(b".".to_vec()));
-    for (index, function) in functions.iter().enumerate() {
+    for (index, (_, function)) in functions.iter().enumerate() {
         let id = dwarf.unit.add(root, gimli::DW_TAG_subprogram);
         let subprogram = dwarf.unit.get_mut(id);
         subprogram.set(gimli::DW_AT_low_pc, AttributeValue::Address(Address::Symbol { symbol: index, addend: 0 }));
@@ -180,7 +175,7 @@ pub(crate) fn emit(
 
 /// The line table: one sequence per function, addressed through its
 /// symbol's index in `functions`, one row per `(offset, location)`.
-fn line_program(encoding: Encoding, functions: &[DebugFunction], locations: &[(String, u32, u32)]) -> LineProgram {
+fn line_program(encoding: Encoding, functions: &[(FuncId, FunctionLines<'_>)]) -> LineProgram {
     let mut program = LineProgram::new(
         encoding,
         LineEncoding::default(),
@@ -190,16 +185,15 @@ fn line_program(encoding: Encoding, functions: &[DebugFunction], locations: &[(S
         None,
     );
     let directory = program.default_directory();
-    for (index, function) in functions.iter().enumerate() {
+    for (index, (_, function)) in functions.iter().enumerate() {
         program.begin_sequence(Some(Address::Symbol { symbol: index, addend: 0 }));
-        for &(offset, location) in &function.rows {
-            let (file, line, column) = &locations[location as usize];
+        for &(offset, (file, line, column)) in &function.rows {
             let file = program.add_file(LineString::String(file.as_bytes().to_vec()), directory, None);
             let row = program.row();
             row.address_offset = u64::from(offset);
             row.file = file;
-            row.line = u64::from(*line);
-            row.column = u64::from(*column);
+            row.line = u64::from(line);
+            row.column = u64::from(column);
             program.generate_row();
         }
         program.end_sequence(u64::from(function.size));

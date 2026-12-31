@@ -2874,7 +2874,9 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   refuses to write output whose re-lexed comments differ from the input's.
 - `paco test` — built-in test runner; `paco test --bench` runs the benchmarks.
 - `paco build` — single binary; `--release` optimizes it and drops its symbols,
-  which `--symbols` keeps (§11).
+  which `--symbols` keeps (§11). A development build reuses the machine code of
+  what didn't change from the cache of `paco run`, and gives the same binary as a
+  build without it.
 - `paco run [file] [-- args]` — build (cached) and run; same binary as
   `paco build`. The cache is `PACO_CACHE`, else
   `$XDG_CACHE_HOME/paco`, else `~/.cache/paco`.

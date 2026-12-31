@@ -884,6 +884,7 @@ dependencies = [
  "paco-span",
  "paco-syntax",
  "paco-types",
+ "twox-hash",
 ]
 
 [[package]]

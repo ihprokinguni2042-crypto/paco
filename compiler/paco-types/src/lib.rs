@@ -65,7 +65,7 @@ pub enum IntWidth {
 }
 
 impl IntWidth {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             IntWidth::I8 => "i8",
             IntWidth::I16 => "i16",

@@ -830,8 +830,8 @@ mitigation — a shared conformance suite — is operationalized in §19.
 ## 16. Linking and the runtime ABI (`paco-link`)
 
 `paco build` needs no C compiler, linker driver or distribution package. The
-code generators emit one object per backend; `paco-link` builds the whole
-`ld.lld` command line itself and runs `rust-lld -flavor gnu`. The linker is
+build's code generator emits the objects (LLVM one, Cranelift one for each group
+of §18.2); `paco-link` builds the whole `ld.lld` command line itself and runs `rust-lld -flavor gnu`. The linker is
 looked up in the distribution (`lib/paco/bin/rust-lld`), then in the rustup
 toolchain that built `paco`, then as `ld.lld` on `PATH`.
 
@@ -1127,9 +1127,9 @@ written and read back. Paco's dependencies can be stated in advance, because a
 body depends on the signatures it names, and hashes of content need no
 invalidation.
 
-This is built in the Paco compiler, from stage 2 of the self-hosting
-([#440](https://github.com/pacolang/paco/issues/440)). The compiler in Rust has
-the data structures that the rules need, and the cache of §18.1:
+[#440](https://github.com/pacolang/paco/issues/440) builds this in both compilers:
+in the one in Paco from stage 2 of the self-hosting, and in the one in Rust in
+steps. So far the compiler in Rust has:
 
 | In the Rust compiler | Rules |
 |---|---|
@@ -1137,6 +1137,7 @@ the data structures that the rules need, and the cache of §18.1:
 | `NodeMap` for every result about a node (§6) | 2 |
 | A table of panic positions for each function (§16) | 9 |
 | The cache of whole programs, for `paco run` and `paco test` (§18.1) | 16 |
+| The machine code of a development build, in groups (§18.2) | 9, 10, 11, 16, 17 |
 
 **Units and keys**
 
@@ -1173,8 +1174,8 @@ the data structures that the rules need, and the cache of §18.1:
    that produced them, so a cached warning is printed again.
 9. Machine code never contains a line number. A place that can panic refers to an
    entry of a table, which has the file, the line and the column.
-10. A development build groups machine code into 64 object files by the hash of
-    the definition's path, and compiles only the groups with a change. A release
+10. A development build groups machine code into up to 64 object files by the hash
+    of the definition's path, and compiles only the groups with a change. A release
     build reuses everything up to MIR, and LLVM runs on the whole program.
 11. An incremental build gives the same bytes as a clean one: the same binary, and
     the same diagnostics in the same order.
@@ -1245,7 +1246,49 @@ medians; `compiler/paco-driver/tests/run_latency.rs` and
 | medium program, cache hit | 6.4 ms | `cargo run` 37.4 ms |
 | medium program, miss | 71.9 ms | `rustc` + run 326.2 ms, fresh `cargo run` 446.7 ms |
 
-This cache is all or nothing: one changed byte builds the whole program again.
+This cache is all or nothing: one changed byte compiles the whole program again,
+with the code of §18.2 as the only part it can reuse.
+
+### 18.2 The code of a development build
+
+Cranelift generates the functions of a program in groups, one object file each,
+and a group stays in the cache as `objects/<key>.o`. `paco build`, `paco run` and
+`paco test` share them.
+
+- **Groups** (`paco-codegen-cranelift/src/groups.rs`). The hash of a function's
+  symbol chooses its group, so an edit moves no other function to another one.
+  There is one group for every 32 to 64 functions, up to 64 groups. A group has its own
+  drop glue and its own constants.
+- **Names.** The symbol of a closure, a task or another function that lowering
+  outlines comes from the function it was in and its order there
+  (`name_outlined`), not from a counter of the program.
+- **Keys** (`paco-mir/src/fingerprint.rs`). The key of a group is the hash of the
+  compiler, the target and Cranelift's settings; the MIR of its functions; the
+  signature of each function of another group that they name, or all of its MIR for
+  a generator, whose caller lays out its state; and for each type they reach, its
+  layout and its `drop`. The code that hashes MIR matches every variant and every
+  field, so a new one doesn't compile until it is part of the key.
+- **Positions.** The MIR refers to source positions by span. The key and the code
+  have the number of the span in its function, in order of appearance, so neither
+  changes when code moves or is formatted. With each object the cache has, for
+  each function, its size, the span of each range of code, and the spans it can
+  panic at. Every build writes one more object from that: the location tables
+  (§16) and the DWARF of all the groups. On macOS `dsymutil` reads the DWARF of
+  the object that has the code, so there each group has its own, and its key has
+  the lines: an edit that adds a line generates each group with a function below it
+  ([#670](https://github.com/pacolang/paco/issues/670)).
+- **A clean build** makes the same groups in the same order, so its binary is the
+  same byte for byte. On macOS that needs the cache at the same path, which the
+  binary has. `paco-driver/tests/incremental.rs` makes random edits to
+  programs and compares each build with a clean one; `PACO_RANDOM_EDITS=1000` sets
+  how many. `PACO_CACHE_VERIFY=1` generates every group again and fails, naming its
+  functions, when the cache has something else.
+
+An entry has a hash of its content, and a damaged one is a miss. Without a cache
+directory the objects go next to the binary and are removed after the link.
+
+Cranelift's verifier checks the code generator, not the program, so only a `paco`
+built with debug assertions, like the one the tests use, runs it.
 
 ### 18.2 Analysis for editors
 
