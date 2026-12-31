@@ -1,0 +1,358 @@
+module matching;
+
+use pacoc/ast;
+use pacoc/text;
+use stdlib::string;
+
+/// A pattern lowered against the type it is matched with.
+#[derive(Clone)]
+enum Pt {
+    Wild,
+    /// A constructor of a closed type: a variant, `true`/`false`, a tuple. The
+    /// fields' names are empty when they have none.
+    Con { name: string, fields: Vec<Pt>, names: Vec<string> },
+    /// A literal of an open type that has no ranges, by its key.
+    Value(string),
+    /// Integers or characters; a literal is a range of one.
+    Range(ScalarRange),
+    Or(Vec<Pt>),
+}
+
+fn is_wild(pattern: &Pt) -> bool {
+    match pattern {
+        Pt::Wild => true,
+        _ => false,
+    }
+}
+
+fn wilds(count: i64) -> Vec<Pt> {
+    let mut patterns: Vec<Pt> = Vec::new();
+    for _ in 0..count {
+        patterns.push(Pt::Wild);
+    }
+    patterns
+}
+
+fn row_of(pattern: &Pt) -> Vec<Pt> {
+    let mut row: Vec<Pt> = Vec::new();
+    row.push(pattern.clone());
+    row
+}
+
+fn with_head(head: Pt, rest: Vec<Pt>) -> Vec<Pt> {
+    let mut row: Vec<Pt> = Vec::new();
+    row.push(head);
+    row.extend(rest);
+    row
+}
+
+fn rest_of(row: &Vec<Pt>) -> Vec<Pt> {
+    joined(&Vec::new(), row)
+}
+
+/// `fields` in place of the first column of `row`.
+fn joined(fields: &Vec<Pt>, row: &Vec<Pt>) -> Vec<Pt> {
+    let mut columns = fields.clone();
+    for index in 1..row.len() {
+        columns.push(row[index].clone());
+    }
+    columns
+}
+
+fn is_present(rows: &Vec<Vec<Pt>>, constructor: &string) -> bool {
+    for row in rows {
+        if let Pt::Con { name, .. } = &row[0] {
+            if *name == *constructor {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Replaces every row whose first pattern is an or-pattern by one row per
+/// alternative.
+fn expand_or(rows: &Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    let mut expanded: Vec<Vec<Pt>> = Vec::new();
+    for row in rows {
+        push_expanded(row.clone(), &mut expanded);
+    }
+    expanded
+}
+
+fn push_expanded(row: Vec<Pt>, expanded: &mut Vec<Vec<Pt>>) {
+    if let Pt::Or(alternatives) = &row[0] {
+        for alternative in alternatives {
+            push_expanded(joined(&row_of(alternative), &row), expanded);
+        }
+        return;
+    }
+    expanded.push(row);
+}
+
+/// The rows that can match a value built by constructor `name`, with its
+/// fields in place of their first column.
+fn specialize(rows: &Vec<Vec<Pt>>, name: &string, arity: i64) -> Vec<Vec<Pt>> {
+    let mut specialized: Vec<Vec<Pt>> = Vec::new();
+    for row in rows {
+        match &row[0] {
+            Pt::Wild => specialized.push(joined(&wilds(arity), row)),
+            Pt::Con { name: head, fields, .. } if *head == *name => specialized.push(joined(fields, row)),
+            _ => {}
+        }
+    }
+    specialized
+}
+
+/// The rows that match whatever the first column holds, without it.
+fn default_rows(rows: &Vec<Vec<Pt>>) -> Vec<Vec<Pt>> {
+    let mut kept: Vec<Vec<Pt>> = Vec::new();
+    for row in rows {
+        if is_wild(&row[0]) {
+            kept.push(rest_of(row));
+        }
+    }
+    kept
+}
+
+/// Whether a row whose first pattern is `row_head` matches every value that
+/// `pattern` does, for a literal of a type without an order.
+fn covers(row_head: &Pt, pattern: &Pt) -> bool {
+    match row_head {
+        Pt::Wild => true,
+        Pt::Value(covering) => match pattern {
+            Pt::Value(covered) => *covering == *covered,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn render(pattern: &Pt) -> string {
+    match pattern {
+        Pt::Wild => "_",
+        Pt::Con { name, fields, names } => {
+            if fields.is_empty() && *name != "" {
+                name.clone()
+            } else if names.is_empty() {
+                name.clone() + "(" + render_list(fields, ", ") + ")"
+            } else {
+                render_named(name, fields, names)
+            }
+        }
+        Pt::Value(key) => key.clone(),
+        Pt::Range(range) => range.text(),
+        Pt::Or(alternatives) => render_list(alternatives, " | "),
+    }
+}
+
+fn render_named(name: &string, fields: &Vec<Pt>, names: &Vec<string>) -> string {
+    // A field that may hold anything says nothing about the witness.
+    let mut shown: Vec<string> = Vec::new();
+    for index in 0..names.len() {
+        if !is_wild(&fields[index]) {
+            shown.push(names[index].clone() + ": " + render(&fields[index]));
+        }
+    }
+    if shown.len() < names.len() {
+        shown.push("..");
+    }
+    name.clone() + " { " + shown.join(&", ") + " }"
+}
+
+fn render_list(patterns: &Vec<Pt>, separator: string) -> string {
+    let mut texts: Vec<string> = Vec::new();
+    for pattern in patterns {
+        texts.push(render(pattern));
+    }
+    texts.join(&separator)
+}
+
+/// Reads `pattern` as a pattern for a value of type `ty`, or `None` when it is
+/// refutable in a way the analysis cannot follow (it then covers nothing).
+fn lower<S: Signature>(pattern: &ast::Pat, ty: &S::Ty, signature: &S) -> Option<Pt> {
+    match pattern {
+        ast::Pat::Wildcard(_) => Some(Pt::Wild),
+        // A bare name is a unit variant when the type has one by that name,
+        // and a binding otherwise -- the same rule the type checker binds by.
+        ast::Pat::Ident(name, _) => {
+            if let Shape::Closed(constructors) = signature.shape(ty) {
+                for constructor in &constructors {
+                    if constructor.fields.is_empty() && short_name(&constructor.name) == *name {
+                        return Some(constructor.applied_to(Vec::new()));
+                    }
+                }
+            }
+            Some(Pt::Wild)
+        }
+        ast::Pat::Binding { pattern, .. } => lower(pattern, ty, signature),
+        ast::Pat::Reference { pattern, .. } => lower(pattern, ty, signature),
+        ast::Pat::Literal(literal, _) => lower_literal(literal, signature.shape(ty)),
+        // Only a `quote` template holds one, and substitution replaces it.
+        ast::Pat::Splice(_, _) => None,
+        ast::Pat::Range { start, end, inclusive, .. } => match signature.shape(ty) {
+            Shape::Ints { .. } | Shape::Chars => match scalar_range(start, end, *inclusive) {
+                Some(range) => Some(Pt::Range(range)),
+                None => None,
+            },
+            _ => None,
+        },
+        ast::Pat::Enum { path, fields, .. } => {
+            if let Shape::Closed(constructors) = signature.shape(ty) {
+                let index = position_of(&constructors, path);
+                if index >= 0 {
+                    return lower_fields(fields, &constructors[index], signature);
+                }
+            }
+            None
+        }
+        ast::Pat::Tuple(elements, _) => {
+            if let Shape::Closed(constructors) = signature.shape(ty) {
+                if constructors.len() == 1 {
+                    return lower_fields(elements, &constructors[0], signature);
+                }
+            }
+            None
+        }
+        ast::Pat::Or(alternatives, _) => {
+            let mut lowered: Vec<Pt> = Vec::new();
+            for alternative in alternatives {
+                match lower(alternative, ty, signature) {
+                    Some(alternative) => lowered.push(alternative),
+                    None => { return None; }
+                }
+            }
+            Some(Pt::Or(lowered))
+        }
+        ast::Pat::Struct { path, fields, .. } => {
+            if let Shape::Closed(constructors) = signature.shape(ty) {
+                let index = position_of(&constructors, path);
+                if index >= 0 {
+                    return lower_named(fields, &constructors[index], signature);
+                }
+            }
+            if is_irrefutable_pattern(pattern) { Some(Pt::Wild) } else { None }
+        }
+    }
+}
+
+fn lower_literal<T>(literal: &ast::Literal, shape: Shape<T>) -> Option<Pt> {
+    match shape {
+        Shape::Closed(constructors) => {
+            let key = literal_key(literal);
+            for constructor in &constructors {
+                if constructor.name == key && constructor.fields.is_empty() {
+                    return Some(Pt::Con { name: key, fields: Vec::new(), names: Vec::new() });
+                }
+            }
+            None
+        }
+        Shape::Ints { .. } | Shape::Chars => match scalar_of(literal) {
+            Some(value) => Some(Pt::Range(ScalarRange { start: value, end: value, inclusive: true })),
+            None => None,
+        },
+        Shape::Open => Some(Pt::Value(literal_key(literal))),
+        Shape::Unknown => None,
+    }
+}
+
+/// The index of the constructor `path` ends in the name of, or -1.
+fn position_of<T>(constructors: &Vec<Constructor<T>>, path: &Vec<string>) -> i64 {
+    if path.is_empty() {
+        return -1;
+    }
+    let name = &path[path.len() - 1];
+    for index in 0..constructors.len() {
+        if short_name(&constructors[index].name) == *name {
+            return index;
+        }
+    }
+    -1
+}
+
+/// `constructor` applied to `patterns`, if there is one per field.
+fn lower_fields<S: Signature>(
+    patterns: &Vec<ast::Pat>,
+    constructor: &Constructor<S::Ty>,
+    signature: &S,
+) -> Option<Pt> {
+    if patterns.len() != constructor.fields.len() {
+        return None;
+    }
+    let mut fields: Vec<Pt> = Vec::new();
+    for index in 0..patterns.len() {
+        match lower(&patterns[index], &constructor.fields[index], signature) {
+            Some(field) => fields.push(field),
+            None => { return None; }
+        }
+    }
+    Some(constructor.applied_to(fields))
+}
+
+/// `constructor` applied to the patterns of the fields it names. A field the
+/// pattern leaves out (`..`) matches anything.
+fn lower_named<S: Signature>(
+    patterns: &Vec<(string, ast::Pat)>,
+    constructor: &Constructor<S::Ty>,
+    signature: &S,
+) -> Option<Pt> {
+    // The fields of `Line(i64)` have no names for `Line { x }` to give.
+    if constructor.names.len() != constructor.fields.len() {
+        return None;
+    }
+    let mut fields: Vec<Pt> = Vec::new();
+    for index in 0..constructor.names.len() {
+        let mut lowered = Some(Pt::Wild);
+        for (name, pattern) in patterns {
+            if *name == constructor.names[index] {
+                lowered = lower(pattern, &constructor.fields[index], signature);
+                break;
+            }
+        }
+        match lowered {
+            Some(field) => fields.push(field),
+            None => { return None; }
+        }
+    }
+    Some(constructor.applied_to(fields))
+}
+
+/// The last segment of a qualified name.
+fn short_name(name: &string) -> string {
+    text::after_last(name, &"::")
+}
+
+fn is_irrefutable_pattern(pattern: &ast::Pat) -> bool {
+    match pattern {
+        ast::Pat::Wildcard(_) | ast::Pat::Ident(_, _) => true,
+        ast::Pat::Binding { pattern, .. } => is_irrefutable_pattern(pattern),
+        ast::Pat::Reference { pattern, .. } => is_irrefutable_pattern(pattern),
+        ast::Pat::Or(patterns, _) => {
+            for pattern in patterns {
+                if is_irrefutable_pattern(pattern) {
+                    return true;
+                }
+            }
+            false
+        }
+        ast::Pat::Struct { fields, .. } => {
+            for (_, field) in fields {
+                if !is_irrefutable_pattern(field) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn literal_key(literal: &ast::Literal) -> string {
+    match literal {
+        ast::Literal::Bool(value) => value.to_string(),
+        ast::Literal::Int { negative, magnitude } => Position::new(*negative, *magnitude).text(),
+        ast::Literal::Float(value) => float_to_string(*value),
+        ast::Literal::String(value) => text::quoted(value, '"'),
+        ast::Literal::Char(value) => text::quoted(&value.to_string(), '\''),
+    }
+}

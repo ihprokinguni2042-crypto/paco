@@ -445,10 +445,13 @@ struct Lexer {
 A function used as a value has one of two types, `fn(A) -> R` and
 `move fn(A) -> R`: see "Closures" below.
 
-A call can store one argument in another. When it passes a `&mut H` and `H` can
-hold a borrow, every borrow in the other arguments counts as held by the `H`
-afterwards, so `register(&mut handlers, || *r + 1)` keeps what `r` points at
-borrowed for as long as `handlers` is used (`PACO-E0602`).
+A call can store one argument in another. When it passes a `&mut H` and `H` has
+room for a borrow of what another argument is, holds or points to, the borrows in
+that argument count as held by the `H` afterwards, so
+`register(&mut handlers, || *r + 1)` keeps what `r` points at borrowed for as long
+as `handlers` is used (`PACO-E0602`). The types tell what there is room for: a
+struct whose only borrow is a `&string` never keeps a `&mut i64`. One that holds a
+function value, a `&dyn Trait` or a raw pointer has room for any borrow.
 
 ### Lifetime inference
 
@@ -621,8 +624,11 @@ Calls:
       in a captured variable or through another parameter;
     - where a function's parameter has the type `fn(&A) -> R` or
       `fn(&mut A) -> R`, with `R` a type parameter of that function, a call cannot
-      instantiate `R` with a type that holds a borrow. `fn(A) -> R` is not
-      affected: there the callee passes on a value it was given.
+      instantiate `R` with a type that holds a borrow, also when the callback
+      reaches it through other generic code, which is checked once the types are
+      known. `fn(A) -> R` is not affected: there the callee passes on a value it
+      was given. So the function may change what it lent while it still holds the
+      result: `let r = f(&mut self); self.depth -= 1; r`.
 
 Tasks:
 
@@ -2874,7 +2880,11 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   refuses to write output whose re-lexed comments differ from the input's.
 - `paco test` — built-in test runner; `paco test --bench` runs the benchmarks.
 - `paco build` — single binary; `--release` optimizes it and drops its symbols,
-  which `--symbols` keeps (§11).
+  which `--symbols` keeps (§11). A development build reuses the machine code of
+  what didn't change from the cache of `paco run`, and gives the same binary as a
+  build without it.
+- `paco check` and `paco build` print what they printed before, and do nothing else,
+  while no file they read or wrote changed. `--no-cache` does the work again.
 - `paco run [file] [-- args]` — build (cached) and run; same binary as
   `paco build`. The cache is `PACO_CACHE`, else
   `$XDG_CACHE_HOME/paco`, else `~/.cache/paco`.
@@ -2884,7 +2894,26 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   or one topic. The text (`docs/guide/`) is part of the compiler, so it always
   describes the version that prints it. `paco new` writes an `AGENTS.md` that points
   to it, and never replaces one.
-- `--json` — every command except `paco run` prints JSON Lines for tools: a
+- `paco lsp` — a language server over standard input and output, for any editor with
+  the Language Server Protocol. It reports what `paco check` reports, for the text in
+  the editor instead of the file on disk, and answers completion, hover, definition,
+  references, rename, document symbols, formatting and quick fixes. A file with a
+  syntax error still answers for the rest of its code. Completion offers only what the
+  program may name there: never a private item of another module, in a `match` the
+  variants no arm covers yet, in a struct literal the missing fields, and for a module
+  that isn't imported also the edit that adds its `use`. A rename that would change
+  what a name means, or stop the program from compiling, is refused. The server writes
+  no file.
+- `paco query` — one question about a program, answered in the JSON of `--json` from the
+  analysis `paco lsp` uses: `type <position>`, `def`, `refs`, `sig` and `doc` of a
+  symbol, and `outline <file>`. A position is `<file>:<line>:<column>`, as diagnostics
+  print it; a symbol is a position or a path (`geo/shape::area`, `Vec::push`,
+  `stdlib::string::trim`). A program with errors still answers, and the result has how
+  many errors there are.
+- `paco rename <symbol> <new-name>` — the edits that rename a definition in the whole
+  project, in the same JSON, with the same refusals as the editor's rename. It changes
+  no file without `--write`.
+- `--json` — every command except `paco run` and `paco lsp` prints JSON Lines for tools: a
   header, one object per diagnostic, test or other result, and a final `result`.
   The schema is versioned; `docs/compiler/architecture.md` §17.3 describes it.
 - `--deny-warnings` — `paco check`, `build`, `run` and `test` print the warnings and

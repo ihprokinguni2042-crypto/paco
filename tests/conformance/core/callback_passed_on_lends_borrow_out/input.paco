@@ -1,0 +1,23 @@
+// The callback returns a borrow of what `lend` lends it. The call of `lend`
+// doesn't say so: `T` is the parameter of the struct that passes it on.
+struct Named {
+    name: string,
+}
+
+fn lend<T>(f: fn(&Named) -> T) -> T {
+    let named = Named { name: "a" + "b" };
+    f(&named)
+}
+
+struct Of<T> {
+    value: Option<T>,
+
+    fn lend(&self, f: fn(&Named) -> T) -> T {
+        lend(f)
+    }
+}
+
+fn main() {
+    let of: Of<&string> = Of { value: None };
+    print(*of.lend(|named: &Named| &named.name));
+}

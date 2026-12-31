@@ -9,6 +9,9 @@ license.workspace = true
 paco-span.workspace = true
 paco-syntax.workspace = true
 
+[dev-dependencies]
+paco-diag.workspace = true
+
 [lib]
 path = "src/lib.rs"
 

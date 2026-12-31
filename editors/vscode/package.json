@@ -1,0 +1,79 @@
+{
+  "name": "paco",
+  "displayName": "Paco",
+  "description": "Errors while you type, hover, go to definition, references, rename and formatting for the Paco language",
+  "version": "0.1.0",
+  "publisher": "pacolang",
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pacolang/paco.git",
+    "directory": "editors/vscode"
+  },
+  "homepage": "https://pacolang.org",
+  "bugs": "https://github.com/pacolang/paco/issues",
+  "categories": ["Programming Languages", "Formatters", "Linters"],
+  "keywords": ["paco", "pacolang"],
+  "engines": { "vscode": "^1.91.0" },
+  "main": "./extension.js",
+  "activationEvents": ["workspaceContains:paco.mod"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The language server starts only in a trusted workspace, because `paco.path` says which program runs."
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "paco",
+        "aliases": ["Paco"],
+        "extensions": [".paco"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "paco", "scopeName": "source.paco", "path": "./syntaxes/paco.tmLanguage.json" },
+      {
+        "scopeName": "markdown.paco.codeblock",
+        "path": "./syntaxes/markdown.tmLanguage.json",
+        "injectTo": ["text.html.markdown"],
+        "embeddedLanguages": { "meta.embedded.block.paco": "paco" }
+      }
+    ],
+    "commands": [
+      { "command": "paco.restartServer", "title": "Restart Language Server", "category": "Paco" }
+    ],
+    "configuration": {
+      "title": "Paco",
+      "properties": {
+        "paco.path": {
+          "type": "string",
+          "default": "paco",
+          "scope": "machine-overridable",
+          "description": "The paco program that runs the language server: a name in PATH, or a path."
+        },
+        "paco.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "scope": "window",
+          "description": "What to log of the messages between the editor and the language server."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[paco]": { "editor.formatOnSave": true, "editor.tabSize": 4, "editor.insertSpaces": true }
+    }
+  },
+  "scripts": {
+    "test": "node test/grammar.js",
+    "package": "npx --yes @vscode/vsce@4 package"
+  },
+  "dependencies": { "vscode-languageclient": "^12.0.0" },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  }
+}

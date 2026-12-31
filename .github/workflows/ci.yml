@@ -171,6 +171,20 @@ jobs:
           cargo test -p paco-driver --test main --
           leak_check:: backend_parity::aarch64_conformance
 
+      # Fills a build cache, then generates everything again and compares: the
+      # cache must hold what a clean build makes. All of the programs take 20
+      # minutes each time; these have generics, `dyn`, `drop` and iterators.
+      - name: Check the build cache (conformance)
+        if: ${{ !cancelled() && matrix.leaks }}
+        env:
+          PACO_CONFORMANCE_FILTER: conformance/traits/
+          PACO_CACHE: ${{ runner.temp }}/conformance-cache
+        run: |
+          for verify in 0 1; do
+            PACO_CACHE_VERIFY=$verify cargo test -p paco-driver --test main -- conformance::conformance_tests
+            rm -rf "$PACO_CACHE/bin"
+          done
+
       - name: Runtime tests
         if: ${{ !cancelled() && !matrix.leaks }}
         working-directory: runtime
@@ -248,6 +262,9 @@ jobs:
         run: python3 scripts/check_std_scope.py
       - name: Compiler and runtime name hygiene
         run: python3 scripts/check_compiler_names.py
+      - name: VS Code grammar
+        working-directory: editors/vscode
+        run: npm ci --ignore-scripts && npm test
 
   fmt:
     name: Formatting

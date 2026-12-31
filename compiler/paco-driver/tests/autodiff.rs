@@ -1,5 +1,5 @@
-//! Gradients end to end: `grad` sites expanded before code generation, one
-//! backend per build, the example and the diagnostics of every
+//! Gradients end to end: `grad` sites expanded before code generation, the
+//! example and the diagnostics of every
 //! non-differentiable construct under `paco check`, `paco run` and
 //! `paco build`.
 
@@ -30,7 +30,6 @@ fn a_grad_site_calls_the_generated_primal_and_pullback_not_the_stub() {
     let dir = scratch(&conformance("scalar_gradient"));
     let input = dir.path().join("input.paco");
     run(Cli::try_parse_from(["paco", "build", input.to_str().unwrap()]).unwrap()).unwrap();
-    assert_eq!(paco_driver::last_object_count(), 1, "a dev build links only the Cranelift object");
     let data = fs::read(input.with_extension(std::env::consts::EXE_EXTENSION)).unwrap();
     let binary = object::File::parse(&*data).unwrap();
     let prefix = if binary.format() == object::BinaryFormat::MachO { "_" } else { "" };

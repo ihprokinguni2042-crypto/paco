@@ -45,6 +45,8 @@ pub(crate) struct Session<'s, 'm> {
     /// itself defaults the same way).
     source_text: HashMap<Span, String>,
     layouts: &'s paco_mir::TypeLayouts<'m>,
+    /// What `check_callbacks` found.
+    lent: RefCell<Vec<Diagnostic>>,
 }
 
 /// A generic item's declaration, its module, its bindings and its hidden
@@ -80,6 +82,7 @@ impl<'s, 'm> Session<'s, 'm> {
             dropped: RefCell::new(HashSet::new()),
             source_text,
             layouts,
+            lent: RefCell::default(),
         }
     }
 
@@ -137,7 +140,8 @@ impl<'s, 'm> Session<'s, 'm> {
         let mut seen = HashSet::new();
         let mut from = 0;
         while from < bodies.len() {
-            let types = paco_mir::glue::reachable_types(&bodies[from..], self.layouts, &mut seen);
+            let types =
+                paco_mir::glue::reachable_types(bodies[from..].iter().map(|(_, body)| body), self.layouts, &mut seen);
             from = bodies.len();
             self.record_drops(&types);
             bodies.extend(self.drain());
@@ -183,9 +187,30 @@ impl<'s, 'm> Session<'s, 'm> {
                 let Some((function, context, substitutions, hidden)) = self.instance(&method_name, &type_args) else {
                     continue;
                 };
+                self.check_callbacks(function, context, &substitutions);
                 let (body, outlined) = self.lower(function, context, &substitutions, &hidden);
                 bodies.push((paco_mir::mangled_name(&method_name, &type_args), body));
                 bodies.extend(outlined);
+            }
+        }
+    }
+
+    /// Refuses an instance whose callback would return a borrow of what it was
+    /// lent. The type checker refuses the calls that say so; this one was
+    /// reached through a generic caller, which passed on a callback it holds.
+    fn check_callbacks(&self, function: &FnDecl, context: &ModuleContext<'m>, substitutions: &HashMap<String, Type>) {
+        for (param, result) in context.typed.lending_callbacks(function) {
+            let result = paco_types::substitute_generics(result, substitutions);
+            // Each module knows what the types it sees hold.
+            if self.contexts.iter().any(|context| context.typed.task_types().holds_borrow_or_fn(&result)) {
+                let (name, result) = (&function.name, result.name());
+                let message =
+                    format!("a callback of `{name}` returns `{result}` here, which would outlive what it borrows");
+                let note = format!(
+                    "`{name}` lends the argument only for the call, and a generic function that calls it passes on a \
+                     callback that returns `{result}`"
+                );
+                self.lent.borrow_mut().push(Diagnostic::error("PACO-E0602", param.span, message).with_note(note));
             }
         }
     }
@@ -445,7 +470,7 @@ pub(crate) fn lower_evaluating_comptime(
             finish(&session, lowered, layouts, externs, reporter)
         };
     }
-    report_arrays(&first.bodies, layouts, reporter)?;
+    report_instances(&evaluation, &first.bodies, layouts, reporter)?;
     let (structs, enums) = type_decls(modules);
     let names = externs.iter().map(|(name, ..)| name.clone()).collect();
     let program = paco_comptime::Program { layouts, externs: names, structs, enums };
@@ -456,14 +481,16 @@ pub(crate) fn lower_evaluating_comptime(
     finish(&session, lowered, layouts, externs, reporter)
 }
 
-/// Reports each array whose length no instance can have, before anything
-/// reads its size.
-fn report_arrays(
+/// Reports each callback that an instance can't have, and each array whose
+/// length it can't, before anything runs the bodies or reads a size.
+fn report_instances(
+    session: &Session<'_, '_>,
     bodies: &[(String, Body)],
     layouts: &paco_mir::TypeLayouts<'_>,
     reporter: &mut Reporter,
 ) -> Result<(), ()> {
-    let errors = paco_mir::arrays::check(bodies, layouts);
+    let mut errors = session.lent.take();
+    errors.extend(paco_mir::arrays::check(bodies, layouts));
     let failed = !errors.is_empty();
     errors.into_iter().for_each(|error| reporter.push(error));
     if failed { Err(()) } else { Ok(()) }
@@ -478,7 +505,7 @@ fn finish(
     externs: &[(String, Vec<Type>, Type)],
     reporter: &mut Reporter,
 ) -> Result<Lowered, ()> {
-    report_arrays(&lowered.bodies, layouts, reporter)?;
+    report_instances(session, &lowered.bodies, layouts, reporter)?;
     let mut errors = paco_mir::views::check_replacements(&lowered.bodies, layouts);
     for error in session
         .instantiations

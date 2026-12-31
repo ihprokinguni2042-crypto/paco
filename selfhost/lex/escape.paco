@@ -125,7 +125,7 @@ pub fn text_between(text: &[]u8, start: i64, end: i64) -> string {
 
 /// The character with the code point `code`, or `None` for a surrogate or a
 /// value past U+10FFFF.
-fn char_from_code(code: i64) -> Option<char> {
+pub fn char_from_code(code: i64) -> Option<char> {
     let mut bytes = "\u{10000}".to_bytes();
     let mut len = 0;
     if code < 128 {

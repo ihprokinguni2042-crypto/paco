@@ -450,6 +450,9 @@ fn link_coff(toolchain: &Toolchain, request: &LinkRequest<'_>) -> Result<(), Str
         "/entry:mainCRTStartup",
         "/alternatename:main=paco_rt_main",
         "/include:paco_rt_main",
+        // A hash of the program where the header has the time of the link, so
+        // that the same objects make the same binary.
+        "/Brepro",
     ]);
     if request.debug {
         command.arg("/debug:dwarf");

@@ -10,6 +10,13 @@ prints it.
 
 ### Changed
 
+- `paco check` and `paco build` do nothing when no file changed, and print what they
+  printed before, errors and warnings included. A build checks the types and borrows of
+  the main module once, not twice ([#646](https://github.com/pacolang/paco/issues/646)).
+- After an edit, `paco build`, `paco run` and `paco test` generate machine code only for
+  the functions near the change and take the rest from the build cache. The binary is the
+  same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
+  ([#645](https://github.com/pacolang/paco/issues/645)).
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
@@ -21,9 +28,31 @@ prints it.
   ([#538](https://github.com/pacolang/paco/issues/538)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
+- `paco check` takes a third less time and `paco build` less too: the compiler uses the
+  allocator that Paco programs use ([#667](https://github.com/pacolang/paco/issues/667)).
+- A struct or an enum that is returned, passed on or matched is copied less: a call
+  writes its result where it is needed, and an argument that owns something is used
+  where the caller has it. The parser in `selfhost/` takes a quarter less time
+  ([#540](https://github.com/pacolang/paco/issues/540)).
 
 ### Added
 
+- `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
+  ([#646](https://github.com/pacolang/paco/issues/646)).
+- `paco lsp` is a language server for any editor: errors while you type, also in a file
+  with a syntax error, types and documentation on hover, go to definition, references,
+  rename across the project, document symbols, formatting and quick fixes. The VS Code
+  extension is in `editors/vscode`
+  ([#438](https://github.com/pacolang/paco/issues/438)).
+- `paco lsp` completes code while it is being written: the fields and methods of a value,
+  the items of a module or type, what is in scope, the variants a `match` still lacks,
+  the missing fields of a struct, and modules with the `use` they need
+  ([#639](https://github.com/pacolang/paco/issues/639)).
+- `paco query` answers one question about a program in JSON: the type of an expression,
+  a definition, its uses, a signature with what a call does to each argument, the
+  documentation, and what a file declares. `paco rename` renames a definition in the
+  whole project, and refuses when the program would mean something else
+  ([#281](https://github.com/pacolang/paco/issues/281)).
 - `net::NetError` has `display()`, as `io::IoError` does
   ([#632](https://github.com/pacolang/paco/issues/632)).
 - `paco guide modules` lists the official libraries, with their addresses
@@ -31,6 +60,13 @@ prints it.
 
 ### Fixed
 
+- A struct that holds a borrow can lend a local to its methods, when its type has no room
+  for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
+  caller ([#531](https://github.com/pacolang/paco/issues/531)).
+- A generic function can change what it lent to a callback once the callback returns
+  ([#643](https://github.com/pacolang/paco/issues/643)).
+- A generic function that returns its type parameter can give the `Result` its caller
+  expects ([#669](https://github.com/pacolang/paco/issues/669)).
 - A `&mut` that an `if`, a `match` or a block gives as an argument or a receiver stays
   borrowed while the result of the call is used. Safe code could read freed memory
   ([#653](https://github.com/pacolang/paco/issues/653)).

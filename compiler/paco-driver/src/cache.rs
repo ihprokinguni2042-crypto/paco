@@ -4,6 +4,12 @@
 //! `index/<index key>` is the manifest of the last build of one entry file
 //! (the files it read with their hashes, and its output key); the binary is
 //! `bin/<output key>`. Writes go to `tmp/` first and are renamed into place.
+//!
+//! `index/<index key>` can also be a report: everything `paco check` said about
+//! an entry file, or `paco build` when it succeeded, with the files it read.
+//!
+//! `objects/<key>.o` is the code of a group of functions, whichever programs
+//! have it, and `objects/<key>.info` is what a build needs to know about it.
 
 use std::ffi::OsString;
 use std::fs;
@@ -77,6 +83,12 @@ impl Input {
         Self { path, directory: false, hash: Hasher::oneshot(contents) }
     }
 
+    /// The file at `path`, which may not be there.
+    pub fn optional_file(path: PathBuf) -> Self {
+        let hash = fs::read(&path).map_or(ABSENT, |contents| Hasher::oneshot(&contents));
+        Self { path, directory: false, hash }
+    }
+
     /// The names of the `.paco` and project files directly in `path`.
     pub fn directory(path: PathBuf) -> Self {
         let hash = listing_hash(&path).unwrap_or(0);
@@ -87,19 +99,33 @@ impl Input {
         if self.directory {
             listing_hash(&self.path)
         } else {
-            fs::read(&self.path).ok().map(|bytes| Hasher::oneshot(&bytes))
+            match fs::read(&self.path) {
+                Ok(bytes) => Some(Hasher::oneshot(&bytes)),
+                Err(error) => (error.kind() == std::io::ErrorKind::NotFound).then_some(ABSENT),
+            }
         }
     }
 }
 
-/// The project files that exist in `dir`.
+/// The hash of a file that isn't there.
+const ABSENT: u128 = 0;
+
+/// The project files of a source in `dir`: each place where one was looked
+/// for, up to the directory that has a `paco.mod`.
 pub fn project_inputs(dir: &Path) -> Vec<Input> {
-    let input = |name| {
-        let path = fs::canonicalize(dir.join(name)).ok()?;
-        let contents = fs::read(&path).ok()?;
-        Some(Input::file(path, &contents))
-    };
-    PROJECT_FILES.into_iter().filter_map(input).collect()
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut inputs = Vec::new();
+    for dir in dir.ancestors() {
+        let [manifest, lock] = PROJECT_FILES.map(|name| Input::optional_file(dir.join(name)));
+        let is_root = manifest.hash != ABSENT;
+        inputs.push(manifest);
+        if is_root {
+            inputs.push(lock);
+            break;
+        }
+    }
+    inputs
 }
 
 fn listing_hash(path: &Path) -> Option<u128> {
@@ -149,6 +175,79 @@ pub struct Entry {
     pub stderr: String,
 }
 
+/// The code of a group of functions.
+pub struct Object {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub info: Vec<u8>,
+}
+
+fn object_hash(bytes: &[u8], info: &[u8]) -> u128 {
+    let mut hasher = Hasher::new();
+    hasher.write(&(bytes.len() as u64).to_le_bytes());
+    hasher.write(bytes);
+    hasher.write(info);
+    hasher.finish_128()
+}
+
+/// What a command said, to say it again while its inputs are the same.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Report {
+    /// Whether the command succeeded.
+    pub ok: bool,
+    pub stdout: String,
+    /// The warnings and compile-time output, or the errors of one that failed.
+    pub stderr: String,
+    /// The lines of `--json`, with their count of errors and warnings.
+    pub lines: Vec<String>,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+impl Report {
+    fn render(&self) -> String {
+        let Self { ok, stdout, stderr, lines, errors, warnings } = self;
+        serde_json::json!([ok, stdout, stderr, lines, errors, warnings]).to_string()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let [ok, stdout, stderr, lines, errors, warnings] = value.as_array()?.as_slice() else { return None };
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+        let count = |value: &serde_json::Value| usize::try_from(value.as_u64()?).ok();
+        Some(Self {
+            ok: ok.as_bool()?,
+            stdout: text(stdout)?,
+            stderr: text(stderr)?,
+            lines: lines.as_array()?.iter().map(text).collect::<Option<_>>()?,
+            errors: count(errors)?,
+            warnings: count(warnings)?,
+        })
+    }
+}
+
+/// The first line of a report, which is no [`Manifest`].
+const REPORT: &str = "paco-report 1";
+
+fn render_inputs(inputs: &[Input]) -> String {
+    let render = |input: &Input| {
+        let kind = if input.directory { "dir" } else { "file" };
+        format!("{kind} {} {}\n", hex(input.hash), input.path.display())
+    };
+    inputs.iter().map(render).collect()
+}
+
+fn parse_input(line: &str) -> Option<Input> {
+    let (kind, rest) = line.split_once(' ')?;
+    let (hash, path) = rest.split_once(' ')?;
+    let directory = match kind {
+        "dir" => true,
+        "file" => false,
+        _ => return None,
+    };
+    Some(Input { path: PathBuf::from(path), directory, hash: u128::from_str_radix(hash, 16).ok()? })
+}
+
 struct Manifest {
     output: String,
     inputs: Vec<Input>,
@@ -159,10 +258,7 @@ struct Manifest {
 impl Manifest {
     fn render(&self) -> String {
         let mut text = format!("paco-cache 1\noutput {}\n", self.output);
-        for input in &self.inputs {
-            let kind = if input.directory { "dir" } else { "file" };
-            text.push_str(&format!("{kind} {} {}\n", hex(input.hash), input.path.display()));
-        }
+        text.push_str(&render_inputs(&self.inputs));
         text.push_str(&format!(
             "stdout {}\nstderr {}\n",
             encode(self.stdout.as_bytes()),
@@ -179,11 +275,7 @@ impl Manifest {
         for line in lines {
             let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
             match kind {
-                "file" | "dir" => {
-                    let (hash, path) = rest.split_once(' ')?;
-                    let hash = u128::from_str_radix(hash, 16).ok()?;
-                    manifest.inputs.push(Input { path: PathBuf::from(path), directory: kind == "dir", hash });
-                }
+                "file" | "dir" => manifest.inputs.push(parse_input(line)?),
                 "stdout" => manifest.stdout = String::from_utf8(decode(rest)?).ok()?,
                 "stderr" => manifest.stderr = String::from_utf8(decode(rest)?).ok()?,
                 _ => return None,
@@ -212,6 +304,70 @@ impl Cache {
             _ => eprintln!("warning: no build cache directory (set PACO_CACHE); building in {}", temporary.display()),
         }
         Self { root: temporary, temporary: true, policy }
+    }
+
+    /// The cache at `root`, or `None` when it cannot be used, for a build that
+    /// only goes faster with one.
+    pub fn open_existing(root: Option<PathBuf>, policy: Policy) -> Option<Self> {
+        let root = root?;
+        fs::create_dir_all(root.join("tmp")).and_then(|()| fs::create_dir_all(root.join("objects"))).ok()?;
+        Some(Self { root, temporary: false, policy })
+    }
+
+    fn object_paths(&self, key: u128) -> (PathBuf, PathBuf) {
+        let path = self.root.join("objects").join(hex(key));
+        (path.with_extension("o"), path.with_extension("info"))
+    }
+
+    /// The object stored under `key`, with its path and its information. One
+    /// that is damaged or not all there is no object.
+    pub fn object(&self, key: u128) -> Option<Object> {
+        let (path, info_path) = self.object_paths(key);
+        let info = fs::read(&info_path).ok()?;
+        let (hash, info) = info.split_first_chunk::<16>()?;
+        let bytes = fs::read(&path).ok()?;
+        if u128::from_le_bytes(*hash) != object_hash(&bytes, info) {
+            return None;
+        }
+        self.touch(&path);
+        Some(Object { path, bytes, info: info.to_vec() })
+    }
+
+    /// Stores an object under `key` and returns its path.
+    pub fn store_object(&self, key: u128, bytes: &[u8], info: &[u8]) -> std::io::Result<PathBuf> {
+        let (path, info_path) = self.object_paths(key);
+        let hash = object_hash(bytes, info).to_le_bytes();
+        for (path, contents) in [(&path, bytes), (&info_path, &[&hash, info].concat())] {
+            let staged = self.root.join("tmp").join(unique("object"));
+            Self::retrying(|| fs::write(&staged, contents))?;
+            Self::rename_retrying(&staged, path)?;
+        }
+        Ok(path)
+    }
+
+    /// What the command of `key` said about `entry`, when every file it read,
+    /// and every file it wrote, is as it left it.
+    pub fn report(&self, entry: &Path, key: &Key) -> Option<Report> {
+        let path = self.manifest_path(&key.index(entry));
+        let text = fs::read_to_string(&path).ok()?;
+        let (inputs, report) = text.strip_prefix(REPORT)?.strip_prefix('\n')?.rsplit_once('\n')?;
+        for line in inputs.lines() {
+            let input = parse_input(line)?;
+            if input.current_hash() != Some(input.hash) {
+                return None;
+            }
+        }
+        let report = Report::parse(report)?;
+        self.touch(&path);
+        Some(report)
+    }
+
+    pub fn store_report(&self, entry: &Path, key: &Key, inputs: &[Input], report: &Report) -> std::io::Result<()> {
+        let text = format!("{REPORT}\n{}{}", render_inputs(inputs), report.render());
+        fs::create_dir_all(self.root.join("index"))?;
+        let staged = self.root.join("tmp").join(unique("report"));
+        Self::retrying(|| fs::write(&staged, &text))?;
+        Self::rename_retrying(&staged, &self.manifest_path(&key.index(entry)))
     }
 
     pub fn root(&self) -> &Path {
@@ -349,7 +505,7 @@ impl Cache {
         Ok(Entry { binary: cached, stdout: stdout.to_string(), stderr: stderr.to_string() })
     }
 
-    fn prune_if_due(&self) {
+    pub fn prune_if_due(&self) {
         let marker = self.root.join("last-prune");
         let due = fs::metadata(&marker)
             .and_then(|metadata| metadata.modified())
@@ -390,7 +546,21 @@ impl Cache {
                 let _ = fs::remove_file(&binary);
             }
         }
-        let mut total: u64 = entries("index").chain(entries("bin")).map(|path| size(&path)).sum();
+        let binaries: std::collections::HashSet<&PathBuf> = manifests.iter().map(|(_, path, _)| path).collect();
+        let mut reports: Vec<(Duration, PathBuf)> = entries("index")
+            .filter(|path| !binaries.contains(path))
+            .map(|path| (age(&path).unwrap_or_default(), path))
+            .collect();
+        reports.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        let mut total: u64 =
+            entries("index").chain(entries("bin")).chain(entries("objects")).map(|path| size(&path)).sum();
+        self.prune_objects(&mut total);
+        for (age, report) in reports {
+            if age > self.policy.max_age || total > self.policy.max_size {
+                total = total.saturating_sub(size(&report));
+                let _ = fs::remove_file(&report);
+            }
+        }
         for (age, manifest, output) in manifests {
             if age <= self.policy.max_age && total <= self.policy.max_size {
                 continue;
@@ -404,6 +574,33 @@ impl Cache {
                 total = total.saturating_sub(size(&binary) + size(&debug_file(&binary)));
                 let _ = fs::remove_file(&binary);
                 let _ = fs::remove_file(debug_file(&binary));
+            }
+        }
+    }
+
+    /// Removes the objects that `prune` would, and takes them from `total`.
+    /// One used a moment ago stays, since a build may be about to link it.
+    fn prune_objects(&self, total: &mut u64) {
+        let mut objects: Vec<(Duration, PathBuf, u64)> = fs::read_dir(self.root.join("objects"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                let age = metadata.modified().ok()?.elapsed().unwrap_or_default();
+                Some((age, entry.path(), metadata.len()))
+            })
+            .collect();
+        objects.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        // An object's use is only marked once per interval.
+        let in_use = self.policy.touch_interval * 2;
+        for (age, path, size) in objects {
+            if age < in_use || (age <= self.policy.max_age && *total <= self.policy.max_size) {
+                continue;
+            }
+            // Its other half stays until it is as old, and is a miss without it.
+            if fs::remove_file(&path).is_ok() {
+                *total = total.saturating_sub(size);
             }
         }
     }

@@ -1,0 +1,114 @@
+use stdlib::string;
+
+struct Item {
+    text: string,
+}
+
+/// Has room for what an item of the argument holds.
+struct Keeper {
+    last: &string,
+
+    fn keep(&mut self, items: &Vec<Item>) {
+        self.last = &items[0].text;
+    }
+}
+
+trait Show {
+    fn show(&self) -> i64;
+}
+
+struct Number {
+    n: i64,
+
+    fn show(&self) -> i64 {
+        self.n
+    }
+}
+
+/// Has room for a borrow of anything.
+struct Shown {
+    shown: &dyn Show,
+
+    fn keep(&mut self, number: &Number) {
+        self.shown = number;
+    }
+}
+
+/// Has room behind its own borrow.
+struct Behind {
+    keeper: &mut Keeper,
+
+    fn keep(&mut self, text: &string) {
+        self.keeper.last = text;
+    }
+}
+
+struct Slot<T> {
+    value: Option<&T>,
+
+    fn keep(&mut self, value: &T) {
+        self.value = Some(value);
+    }
+}
+
+/// Has room for the parts of an array and of a `string`.
+struct Parts {
+    numbers: &[]i64,
+    bytes: &[]u8,
+
+    fn keep_numbers(&mut self, numbers: &[i64; 2]) {
+        self.numbers = &numbers[0..1];
+    }
+
+    fn keep_bytes(&mut self, text: &string) {
+        self.bytes = text.as_bytes();
+    }
+}
+
+fn main() {
+    let first = "first";
+    let mut keeper = Keeper { last: &first };
+    {
+        let mut items: Vec<Item> = Vec::new();
+        items.push(Item { text: "a" + "b" });
+        keeper.keep(&items);
+    }
+    print(*keeper.last);
+    {
+        let text = "a" + "b";
+        let mut behind = Behind { keeper: &mut keeper };
+        behind.keep(&text);
+    }
+    print(*keeper.last);
+
+    let zero = Number { n: 0 };
+    let mut shown = Shown { shown: &zero };
+    {
+        let one = Number { n: 1 };
+        shown.keep(&one);
+    }
+    print(shown.shown.show());
+
+    let mut slot: Slot<i64> = Slot { value: None };
+    {
+        let one = 1;
+        slot.keep(&one);
+    }
+    print(slot.value.is_some());
+
+    let numbers = [1, 2];
+    let bytes: [u8; 2] = [1, 2];
+    let mut parts = Parts { numbers: &numbers[0..1], bytes: &bytes[0..1] };
+    {
+        let numbers = [3, 4];
+        parts.keep_numbers(&numbers);
+    }
+    print(parts.numbers[0]);
+
+    let mut parts = Parts { numbers: &numbers[0..1], bytes: &bytes[0..1] };
+    {
+        let text = "a" + "b";
+        parts.keep_bytes(&text);
+    }
+    print(parts.bytes[0]);
+}

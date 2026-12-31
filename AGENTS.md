@@ -20,6 +20,9 @@ Before generating, editing, or reviewing any `.paco` file:
    the compiler's own test fixtures; runnable example programs live in the
    separate [`pacolang/examples`](https://github.com/pacolang/examples)
    repository.
+4. To learn what a function takes or what something is, ask `paco query sig <symbol>`
+   or `paco query doc <symbol>` (`stdlib::string::trim`, `geo/shape::area`) before you
+   read the module's source.
 This is not optional. Paco has its own idioms — guessing leads to code that
 doesn't compile or that contradicts the design.
  
@@ -54,6 +57,9 @@ paco check <file>           parse + types + borrow check, no codegen
 paco test [path]            run #[test] functions
 paco test --bench [path]    run #[bench] functions instead, one at a time
 paco fmt <file> [--write]   canonical formatter (non-negotiable)
+paco query <question> <symbol>  type, def, refs, sig, doc or outline, as JSON
+paco rename <symbol> <name> [--write]  rename in the whole project, checked before writing
+paco lsp                    language server over stdin/stdout, started by an editor
 paco clean [file]           wipe build artifacts
 paco clean --cache          empty the build cache
 paco --version              print the version (compiler, runtime and stdlib share it)
@@ -137,7 +143,7 @@ diagnostic, or a `stdlib` module because it happens to be useful for one type.
   modules and call sites stay qualified.
 ## 5. Compiler-enforced diagnostics
 
-`paco check` and the future LSP run these checks. Every diagnostic carries a
+`paco check` and `paco lsp` run these checks. Every diagnostic carries a
 stable `PACO-` code; the ones the compiler emits today are:
 
 Ownership and borrowing (`paco-borrow`):

@@ -4,6 +4,7 @@ mod c_struct;
 mod debug;
 mod drop;
 mod generator;
+mod groups;
 mod memory;
 
 use std::collections::{HashMap, HashSet};
@@ -11,8 +12,8 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, AtomicRmwOp, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, SourceLoc, StackSlot,
-    StackSlotData, StackSlotKind, TrapCode, UserFuncName, Value, types,
+    AbiParam, AtomicRmwOp, ExternalName, FuncRef, GlobalValue, GlobalValueData, InstBuilder, MemFlagsData, Signature,
+    SourceLoc, StackSlot, StackSlotData, StackSlotKind, TrapCode, UserFuncName, Value, types,
 };
 use cranelift_codegen::isa::{TargetFrontendConfig, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -21,16 +22,17 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 
 use drop::Glue;
 use generator::Suspended;
+pub use groups::{Code, FunctionCode, Groups};
 use paco_mir::generator::GeneratorFrame;
 use paco_mir::glue::{
     CELL_COUNT_OFFSET, CELL_LOCK, CELL_LOCK_OFFSET, CELL_POISONED_BIT, CELL_UNLOCK, CELL_VALUE_OFFSET, CELL_WRITER,
     CLOSURE_HEADER, CellUnlock, MAX_REGISTER_OWNERS, SLICE_DATA_OFFSET, SLICE_LEN_OFFSET, STATIC_ENV_COUNT,
     VTABLE_HEADER, boxed, crosses_tasks,
 };
-
+use paco_mir::placement::Placement;
 use paco_mir::{
-    ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, MathOp, Operand, Place, Profile, Rvalue, SigAbi, Statement,
-    Terminator, TypeLayouts, UnOp,
+    ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, MathOp, Operand, Place, Positions, Profile, Rvalue, SigAbi,
+    Statement, Terminator, TypeLayouts, UnOp,
 };
 use paco_types::{FloatWidth, IntWidth, Type};
 
@@ -47,6 +49,9 @@ fn target_isa_with(triple: Option<&str>, frame_pointers: bool, opt_level: &str) 
     let mut flag_builder = settings::builder();
     flag_builder.set("is_pic", "true").map_err(|error| error.to_string())?;
     flag_builder.set("opt_level", opt_level).map_err(|error| error.to_string())?;
+    // It checks this backend, not the program, and takes a quarter of the time.
+    let verify = if cfg!(debug_assertions) { "true" } else { "false" };
+    flag_builder.set("enable_verifier", verify).map_err(|error| error.to_string())?;
     // A frame larger than the guard page below the stack must not step over it.
     flag_builder.set("enable_probestack", "true").map_err(|error| error.to_string())?;
     flag_builder.set("probestack_strategy", "inline").map_err(|error| error.to_string())?;
@@ -65,61 +70,9 @@ fn target_isa_with(triple: Option<&str>, frame_pointers: bool, opt_level: &str) 
     isa_builder.finish(settings::Flags::new(flag_builder)).map_err(|error| error.to_string())
 }
 
-/// Buffers bodies, then declares and defines them all in one object file.
-pub struct CraneliftBackend<'a> {
-    bodies: Vec<(String, Body)>,
-    imports: Vec<(String, Body)>,
-    externs: Vec<(String, Vec<Type>, Type)>,
-    layouts: &'a TypeLayouts<'a>,
-    sources: Option<&'a paco_span::SourceMap>,
-}
-
-impl<'a> CraneliftBackend<'a> {
-    pub fn new(externs: Vec<(String, Vec<Type>, Type)>, layouts: &'a TypeLayouts<'a>) -> Self {
-        Self { bodies: Vec::new(), imports: Vec::new(), externs, layouts, sources: None }
-    }
-
-    /// Resolves panic locations against `sources`.
-    pub fn with_sources(mut self, sources: &'a paco_span::SourceMap) -> Self {
-        self.sources = Some(sources);
-        self
-    }
-}
-
-impl paco_mir::Backend for CraneliftBackend<'_> {
-    fn lower_body(&mut self, name: &str, body: &Body) -> Result<(), String> {
-        self.bodies.push((name.to_string(), body.clone()));
-        Ok(())
-    }
-
-    fn declare_body(&mut self, name: &str, body: &Body) -> Result<(), String> {
-        self.imports.push((name.to_string(), body.clone()));
-        Ok(())
-    }
-
-    fn finish(self, target: &paco_mir::Target) -> Result<paco_mir::ObjectFile, String> {
-        let debug = target.profile == Profile::Debug;
-        let isa = target_isa_with(target.triple.as_deref(), debug, if debug { "none" } else { "speed" })?;
-        // A section per function lets `--gc-sections` drop the ones nothing
-        // calls, and the parts of the runtime only they use.
-        let elf = isa.triple().binary_format == target_lexicon::BinaryFormat::Elf;
-        let mut builder = cranelift_object::ObjectBuilder::new(isa, "paco", cranelift_module::default_libcall_names())
-            .map_err(|error| error.to_string())?;
-        builder.per_function_section(elf);
-        let mut module = cranelift_object::ObjectModule::new(builder);
-        let locator = self.sources.map(paco_mir::SourceLocator::new);
-        let mut panic_data = PanicData { locator: locator.as_ref(), debug, ..PanicData::default() };
-        define_all(&mut module, &self.bodies, &self.imports, &self.externs, self.layouts, &mut panic_data)?;
-        let mut product = module.finish();
-        debug::emit(&mut product, &panic_data.functions, &panic_data.locations)?;
-        let macho = product.object.format() == cranelift_object::object::BinaryFormat::MachO;
-        let mut bytes = product.emit().map_err(|error| error.to_string())?;
-        if macho && !panic_data.functions.is_empty() {
-            debug::place_macho_debug_addresses(&mut bytes)?;
-        }
-        Ok(bytes)
-    }
-}
+/// A C function the program declares: its name, its parameters and what it
+/// returns.
+pub type Extern = (String, Vec<Type>, Type);
 
 /// Declares `runtime/paco-runtime-ffi`'s entry points as external
 /// (`Linkage::Import`) functions — resolved at link time against
@@ -178,7 +131,7 @@ fn declare_ffi_functions<M: Module>(module: &mut M) -> HashMap<String, FuncId> {
 
 fn declare_extern_functions<M: Module>(
     module: &mut M,
-    externs: &[(String, Vec<Type>, Type)],
+    externs: &[&Extern],
     c_abis: &HashMap<String, SigAbi>,
 ) -> HashMap<String, FuncId> {
     let mut func_ids = HashMap::new();
@@ -201,35 +154,30 @@ fn declare_extern_functions<M: Module>(
 pub fn declare_and_define<M: Module>(
     module: &mut M,
     bodies: &[(String, Body)],
-    externs: &[(String, Vec<Type>, Type)],
+    externs: &[Extern],
     layouts: &TypeLayouts<'_>,
 ) -> Result<HashMap<String, FuncId>, String> {
-    declare_and_define_with_imports(module, bodies, &[], externs, layouts)
+    let bodies: Vec<_> = bodies.iter().map(|(name, body)| (name.as_str(), body)).collect();
+    let externs: Vec<_> = externs.iter().collect();
+    define_all(module, &bodies, &[], &externs, layouts, None, &mut PanicData::default())
 }
 
-/// Like [`declare_and_define`], with `imports` declared but defined elsewhere.
-pub fn declare_and_define_with_imports<M: Module>(
-    module: &mut M,
-    bodies: &[(String, Body)],
-    imports: &[(String, Body)],
-    externs: &[(String, Vec<Type>, Type)],
-    layouts: &TypeLayouts<'_>,
-) -> Result<HashMap<String, FuncId>, String> {
-    define_all(module, bodies, imports, externs, layouts, &mut PanicData::default())
-}
-
+/// Defines `bodies`, which may use `imports`, defined elsewhere. `user_drops`
+/// has the program's `drop` functions by canonical type; without it they are
+/// looked for in `bodies`.
 fn define_all<M: Module>(
     module: &mut M,
-    bodies: &[(String, Body)],
-    imports: &[(String, Body)],
-    externs: &[(String, Vec<Type>, Type)],
+    bodies: &[(&str, &Body)],
+    imports: &[(&str, &Body)],
+    externs: &[&Extern],
     layouts: &TypeLayouts<'_>,
+    user_drops: Option<&HashMap<Type, &str>>,
     panic_data: &mut PanicData<'_>,
 ) -> Result<HashMap<String, FuncId>, String> {
     let mut func_ids = declare_ffi_functions(module);
-    let c_abis = c_struct::signatures(module, bodies.iter().chain(imports), externs, layouts);
+    let c_abis = c_struct::signatures(module, bodies.iter().chain(imports).copied(), externs, layouts);
     func_ids.extend(declare_extern_functions(module, externs, &c_abis));
-    if let Some((_, entry)) = bodies.iter().find(|(name, _)| name == paco_mir::ENTRY_SYMBOL) {
+    if let Some((_, entry)) = bodies.iter().find(|(name, _)| *name == paco_mir::ENTRY_SYMBOL) {
         let data_id = module
             .declare_data(paco_mir::ENTRY_RETURNS_VALUE_SYMBOL, Linkage::Export, false, false)
             .map_err(|error| error.to_string())?;
@@ -238,45 +186,51 @@ fn define_all<M: Module>(
         module.define_data(data_id, &description).map_err(|error| error.to_string())?;
     }
     for (name, body) in imports {
-        let sig = make_signature(module, body, layouts, c_abis.get(name));
+        let sig = make_signature(module, body, layouts, c_abis.get(*name));
         let func_id = module
             .declare_function(name, Linkage::Import, &sig)
             .map_err(|error| format!("failed to declare `{name}`: {error}"))?;
-        func_ids.insert(name.clone(), func_id);
+        func_ids.insert(name.to_string(), func_id);
     }
     for (name, body) in bodies {
-        let sig = make_signature(module, body, layouts, c_abis.get(name));
+        let sig = make_signature(module, body, layouts, c_abis.get(*name));
         let func_id = module
             .declare_function(name, Linkage::Export, &sig)
             .map_err(|error| format!("failed to declare `{name}`: {error}"))?;
-        func_ids.insert(name.clone(), func_id);
+        func_ids.insert(name.to_string(), func_id);
     }
 
     let params = bodies
         .iter()
         .chain(imports)
         .map(|(name, body)| {
-            (name.clone(), body.locals[..body.param_count].iter().map(|local| local.ty.clone()).collect())
+            (name.to_string(), body.locals[..body.param_count].iter().map(|local| local.ty.clone()).collect())
         })
         .collect();
-    let all_bodies: Vec<(String, Body)> = bodies.iter().chain(imports).cloned().collect();
-    let user_drops: HashMap<Type, FuncId> = paco_mir::glue::user_drop_fns(&all_bodies, layouts)
-        .into_iter()
-        .map(|(ty, name)| (ty, func_ids[&name]))
-        .collect();
-    let glue = drop::build_glue(module, bodies, layouts, &user_drops)?;
+    let user_drops: HashMap<Type, FuncId> = match user_drops {
+        Some(known) => known.iter().map(|(ty, name)| (ty.clone(), func_ids[*name])).collect(),
+        None => paco_mir::glue::user_drop_fns(bodies.iter().copied(), layouts)
+            .into_iter()
+            .map(|(ty, name)| (ty, func_ids[&name]))
+            .collect(),
+    };
+    let suspended = || imports.iter().filter(|(_, body)| body.generator_params.is_some());
+    let near = Near(imports.iter().map(|(name, _)| func_ids[*name]).collect());
+    let glue_bodies = bodies.iter().chain(suspended()).map(|(_, body)| *body);
+    let glue = drop::build_glue(module, glue_bodies, layouts, &user_drops, &near)?;
     let frames = bodies
         .iter()
+        .chain(suspended())
         .filter(|(_, body)| body.generator_params.is_some())
-        .map(|(name, body)| (name.clone(), GeneratorFrame::of(body, layouts, |ty| glue.needs_drop(ty))))
+        .map(|(name, body)| (name.to_string(), GeneratorFrame::of(body, layouts, |ty| glue.needs_drop(ty))))
         .collect();
     let callees = Callees { params, c_abis, frames };
 
     let mut ctx = module.make_context();
     let mut fb_ctx = FunctionBuilderContext::new();
     for (name, body) in bodies {
-        let func_id = func_ids[name];
-        ctx.func.signature = make_signature(module, body, layouts, callees.c_abis.get(name));
+        let func_id = func_ids[*name];
+        ctx.func.signature = make_signature(module, body, layouts, callees.c_abis.get(*name));
         ctx.func.name = UserFuncName::user(0, func_id.as_u32());
         compile_function_with(
             module,
@@ -287,27 +241,44 @@ fn define_all<M: Module>(
             layouts,
             &glue,
             &callees,
-            callees.frames.get(name),
+            callees.frames.get(*name),
             panic_data,
             Some((name, func_id)),
         );
+        near.mark(&mut ctx.func);
         module.define_function(func_id, &mut ctx).map_err(|error| format!("failed to define `{name}`: {error}"))?;
+        let mut code = FunctionCode { panics: std::mem::take(&mut panic_data.panics), ..Default::default() };
         if panic_data.debug
-            && let Some(code) = ctx.compiled_code()
+            && let Some(compiled) = ctx.compiled_code()
         {
-            let rows = code
-                .buffer
-                .get_srclocs_sorted()
-                .iter()
-                .filter(|range| !range.loc.is_default())
-                .map(|range| (range.start, range.loc.bits()))
-                .collect();
-            panic_data.functions.push(debug::DebugFunction { id: func_id, size: code.buffer.total_size(), rows });
+            code.size = compiled.buffer.total_size();
+            let rows = compiled.buffer.get_srclocs_sorted().iter().filter(|range| !range.loc.is_default());
+            code.rows = rows.map(|range| (range.start, range.loc.bits())).collect();
         }
+        panic_data.functions.push((func_id, code));
         module.clear_context(&mut ctx);
     }
 
     Ok(func_ids)
+}
+
+/// Functions of the program that another of its objects defines. They are in
+/// the same binary, so a call to one doesn't go through a table of addresses.
+struct Near(HashSet<FuncId>);
+
+impl Near {
+    fn mark(&self, func: &mut cranelift_codegen::ir::Function) {
+        let names = &func.params.user_named_funcs();
+        let is_near = |name: &ExternalName| {
+            matches!(name, ExternalName::User(name)
+                if names[*name].namespace == 0 && self.0.contains(&FuncId::from_u32(names[*name].index)))
+        };
+        let near: Vec<FuncRef> =
+            func.dfg.ext_funcs.iter().filter(|(_, data)| is_near(&data.name)).map(|(func, _)| func).collect();
+        for reference in near {
+            func.dfg.ext_funcs[reference].colocated = true;
+        }
+    }
 }
 
 fn clif_type(ty: &Type) -> Option<types::Type> {
@@ -502,15 +473,16 @@ enum LocalStorage {
 enum Memory {
     /// A stack slot, and the alignment of what is in it.
     Slot(StackSlot, u64),
-    /// At an offset in a generator's block.
-    Heap(Value, i32),
+    /// At an offset from an address: in a generator's block, or where the
+    /// caller has it.
+    At(Value, i32),
 }
 
 impl Memory {
     fn address(self, builder: &mut FunctionBuilder) -> Value {
         match self {
             Memory::Slot(slot, align) => stack_slot_address(builder, slot, align),
-            Memory::Heap(block, offset) => builder.ins().iadd_imm_s(block, i64::from(offset)),
+            Memory::At(base, offset) => builder.ins().iadd_imm_s(base, i64::from(offset)),
         }
     }
 
@@ -559,9 +531,18 @@ struct Ctx<'a> {
     c_abi: Option<&'a SigAbi>,
     panics: PanicSites,
     config: TargetFrontendConfig,
+    placement: Placement,
 }
 
 impl Ctx<'_> {
+    /// The slot of the local the current statement or call writes, if the
+    /// value can be built right there.
+    fn in_place(&self, builder: &mut FunctionBuilder, place: &Place) -> Option<Value> {
+        let Place::Local(local) = place else { return None };
+        let LocalStorage::Aggregate(memory, _) = self.locals[local.0 as usize] else { return None };
+        self.placement.in_place.contains(&self.position.get()).then(|| memory.address(builder))
+    }
+
     fn needs_drop(&self, ty: &Type) -> bool {
         self.glue.needs_drop(ty)
     }
@@ -751,19 +732,18 @@ const RUNTIME_INTRINSICS: [&str; 78] = [
     "rt_os_error_message",
 ];
 
-/// Module-wide data behind panic reports: NUL-terminated file names and
-/// messages, declared once.
+/// Module-wide data behind panic reports: NUL-terminated messages, declared
+/// once.
 #[derive(Default)]
 struct PanicData<'a> {
     locator: Option<&'a paco_mir::SourceLocator<'a>>,
     /// Debug builds keep frame pointers, pass them to panic reports and
     /// emit line tables.
     debug: bool,
-    files: HashMap<String, cranelift_module::DataId>,
     messages: HashMap<&'static str, cranelift_module::DataId>,
-    locations: Vec<(String, u32, u32)>,
-    location_ids: HashMap<(String, u32, u32), u32>,
-    functions: Vec<debug::DebugFunction>,
+    /// The places the function just compiled can panic at.
+    panics: Vec<u32>,
+    functions: Vec<(FuncId, FunctionCode)>,
 }
 
 impl PanicData<'_> {
@@ -786,7 +766,7 @@ impl PanicData<'_> {
         module: &mut M,
         builder: &mut FunctionBuilder,
         body: &Body,
-        own: Option<FuncId>,
+        own: Option<(&str, FuncId)>,
     ) -> PanicSites {
         let sig = |params: &[types::Type]| {
             let mut sig = module.make_signature();
@@ -812,23 +792,10 @@ impl PanicData<'_> {
             messages.insert(message, module.declare_data_in_func(data_id, builder.func));
         }
         let debug = self.debug && body.profile == Profile::Debug;
+        let mut positions = Positions::default();
         let mut locate = |span: paco_span::Span| -> Location {
-            let Some((file, line, column)) = self.locator.and_then(|locator| locator.locate(span)) else {
-                return (None, 0, 0, SourceLoc::default());
-            };
-            let name = *self.files.entry(file.to_string()).or_insert_with(|| Self::c_string(module, file));
-            let srcloc = if debug {
-                let key = (file.to_string(), line, column);
-                let next = self.locations.len() as u32;
-                let id = *self.location_ids.entry(key.clone()).or_insert(next);
-                if id == next {
-                    self.locations.push(key);
-                }
-                SourceLoc::new(id)
-            } else {
-                SourceLoc::default()
-            };
-            (Some(name), line, column, srcloc)
+            let position = positions.number(span);
+            self.locator.and_then(|locator| locator.locate(span)).map(|_| position)
         };
         let start = locate(body.span);
         let blocks = body
@@ -848,7 +815,8 @@ impl PanicData<'_> {
             panic_range,
             messages,
             blocks,
-            function: own.filter(|_| debug).map(|id| module.declare_func_in_func(id, builder.func)),
+            table_symbol: own.map(|(name, _)| groups::table_symbol(name)),
+            function: own.filter(|_| debug).map(|(_, id)| module.declare_func_in_func(id, builder.func)),
             frame_pointers: debug,
             here: std::cell::Cell::new(start),
             table: Default::default(),
@@ -915,7 +883,8 @@ impl Unwinding {
     }
 }
 
-type Location = (Option<cranelift_module::DataId>, u32, u32, SourceLoc);
+/// The number of a place in the function's `Positions`, when it is known.
+type Location = Option<u32>;
 
 struct PanicSites {
     panic: FuncRef,
@@ -927,8 +896,9 @@ struct PanicSites {
     function: Option<FuncRef>,
     frame_pointers: bool,
     here: std::cell::Cell<Location>,
-    table: std::cell::RefCell<paco_mir::LocationTable<cranelift_module::DataId>>,
-    /// Stands for `table` in the code until `define_table` writes it.
+    table: std::cell::RefCell<Vec<u32>>,
+    table_symbol: Option<String>,
+    /// Stands for the table of positions in the code until `use_table` names it.
     table_address: std::cell::Cell<Option<GlobalValue>>,
     unwinding: Unwinding,
     /// Runs the drops the function owes and returns, for a task unwinding.
@@ -939,6 +909,11 @@ struct PanicSites {
 }
 
 impl PanicSites {
+    /// The current location, for the line table of a debug build.
+    fn source_loc(&self) -> SourceLoc {
+        self.here.get().filter(|_| self.frame_pointers).map(SourceLoc::new).unwrap_or_default()
+    }
+
     /// Leaves for the unwind block if the task is unwinding.
     fn check_unwinding(&self, builder: &mut FunctionBuilder) {
         if self.cleaning.get() {
@@ -953,17 +928,19 @@ impl PanicSites {
     /// Calls `entry` with `leading` and the current location, then unwinds.
     fn call(&self, builder: &mut FunctionBuilder, entry: FuncRef, leading: &[Value]) {
         let location = match self.here.get() {
-            (Some(file), line, column, _) => {
-                let index = self.table.borrow_mut().index(file, line, column);
-                let table = self
-                    .table_address
-                    .get()
-                    .unwrap_or_else(|| builder.create_global_value(cranelift_codegen::ir::GlobalValueData::VMContext));
+            Some(position) => {
+                let mut entries = self.table.borrow_mut();
+                let index = entries.iter().position(|entry| *entry == position).unwrap_or_else(|| {
+                    entries.push(position);
+                    entries.len() - 1
+                });
+                let table =
+                    self.table_address.get().unwrap_or_else(|| builder.create_global_value(GlobalValueData::VMContext));
                 self.table_address.set(Some(table));
                 let table = builder.ins().symbol_value(types::I64, table);
                 builder.ins().iadd_imm_s(table, (index * paco_mir::LOCATION_SIZE) as i64)
             }
-            (None, ..) => builder.ins().iconst(types::I64, 0),
+            None => builder.ins().iconst(types::I64, 0),
         };
         let frame = if self.frame_pointers {
             builder.ins().get_frame_pointer(types::I64)
@@ -981,29 +958,21 @@ impl PanicSites {
         builder.ins().jump(self.unwind, &[]);
     }
 
-    /// Writes the locations the function used as a data object of its own.
-    fn define_table<M: Module>(&self, module: &mut M, builder: &mut FunctionBuilder) {
-        let Some(address) = self.table_address.get() else { return };
-        let table = self.table.borrow();
-        let data_id = module
-            .declare_anonymous_data(false, false)
-            .unwrap_or_else(|error| panic!("failed to declare a location table: {error}"));
-        let mut description = DataDescription::new();
-        let mut bytes = Vec::with_capacity(table.entries().len() * paco_mir::LOCATION_SIZE);
-        for (file, line, column) in table.entries() {
-            let name = module.declare_data_in_data(*file, &mut description);
-            description.write_data_addr(bytes.len() as u32, name, 0);
-            bytes.extend([0; 8]);
-            bytes.extend(line.to_le_bytes());
-            bytes.extend(column.to_le_bytes());
+    /// Refers to the function's table, which `Groups::positions` writes, and
+    /// returns its entries.
+    fn use_table<M: Module>(&self, module: &mut M, builder: &mut FunctionBuilder) -> Vec<u32> {
+        if let (Some(address), Some(symbol)) = (self.table_address.get(), &self.table_symbol) {
+            let table = module
+                .declare_data(symbol, Linkage::Import, false, false)
+                .unwrap_or_else(|error| panic!("failed to declare a location table: {error}"));
+            let table = module.declare_data_in_func(table, builder.func);
+            let mut data = builder.func.global_values[table].clone();
+            if let GlobalValueData::Symbol { colocated, .. } = &mut data {
+                *colocated = true;
+            }
+            builder.func.global_values[address] = data;
         }
-        description.define(bytes.into_boxed_slice());
-        description.set_align(8);
-        module
-            .define_data(data_id, &description)
-            .unwrap_or_else(|error| panic!("failed to define a location table: {error}"));
-        let defined = module.declare_data_in_func(data_id, builder.func);
-        builder.func.global_values[address] = builder.func.global_values[defined].clone();
+        self.table.take()
     }
 
     /// Panics with `message` when `condition` is non-zero.
@@ -1045,8 +1014,8 @@ fn compile_function_with<M: Module>(
     own: Option<(&str, FuncId)>,
 ) {
     let mut builder = FunctionBuilder::new(&mut ctx.func, fb_ctx);
-    let panics = panic_data.sites(module, &mut builder, body, own.map(|(_, id)| id));
-    builder.set_srcloc(panics.here.get().3);
+    let panics = panic_data.sites(module, &mut builder, body, own);
+    builder.set_srcloc(panics.source_loc());
 
     let clif_blocks: Vec<_> = body.blocks.iter().map(|_| builder.create_block()).collect();
 
@@ -1056,7 +1025,24 @@ fn compile_function_with<M: Module>(
         builder.switch_to_block(entry);
         Suspended { frame, block: builder.block_params(entry)[0] }
     });
-    let locals = local_storage(&mut builder, body, layouts, generator);
+    let c_abi = own.and_then(|(name, _)| callees.c_abis.get(name));
+    let placement = Placement::of(body, layouts, |ty| glue.needs_drop(ty));
+    let mut params = Vec::new();
+    let mut given = HashMap::new();
+    let mut sret_addr = None;
+    if generator.is_none() {
+        builder.append_block_params_for_function_params(clif_blocks[0]);
+        params = builder.block_params(clif_blocks[0]).to_vec();
+        if c_abi.is_none() {
+            if is_real_aggregate(&body.return_ty, layouts) {
+                let address = params.remove(0);
+                sret_addr = Some(address);
+                given.extend(placement.returned.iter().map(|local| (*local, address)));
+            }
+            given.extend(taken_params(body, &params, layouts, glue));
+        }
+    }
+    let locals = local_storage(&mut builder, body, layouts, generator, &given);
     let strings = declare_strings(module, &mut builder, body);
     let flags = ownership_flags(&mut builder, body, glue, generator);
     let glue_refs = glue
@@ -1072,16 +1058,17 @@ fn compile_function_with<M: Module>(
         body,
         layouts,
         strings,
-        sret_addr: None,
+        sret_addr,
         glue,
         glue_refs,
         flags,
         callees,
         generator,
         position: Default::default(),
-        c_abi: own.and_then(|(name, _)| callees.c_abis.get(name)),
+        c_abi,
         panics,
         config: module.target_config(),
+        placement,
     };
     if let Some(generator) = generator {
         generator::enter(&mut builder, generator, &clif_blocks, &cx);
@@ -1090,45 +1077,25 @@ fn compile_function_with<M: Module>(
     for (index, clif_block) in clif_blocks.iter().enumerate() {
         builder.switch_to_block(*clif_block);
         if index == 0 && generator.is_none() {
-            builder.append_block_params_for_function_params(*clif_block);
-            let mut params: Vec<Value> = builder.block_params(*clif_block).to_vec();
             if let Some(abi) = cx.c_abi {
                 (cx.sret_addr, params) = c_struct::receive(&mut builder, abi, &params, body);
-            } else if is_real_aggregate(&body.return_ty, layouts) {
-                cx.sret_addr = Some(params.remove(0));
             }
             for flag in cx.flags.iter().flatten() {
                 flag.set(&mut builder, false);
             }
-            let mut param_locals = body.locals[..body.param_count]
-                .iter()
-                .enumerate()
-                .filter(|(_, local)| clif_type(&local.ty).is_some())
-                .map(|(i, _)| i);
-            for value in params {
-                let Some(i) = param_locals.next() else { break };
-                match cx.locals[i] {
-                    LocalStorage::Register(var) => builder.def_var(var, value),
-                    LocalStorage::Stack(memory, _) | LocalStorage::Kept(memory, _) => memory.store(&mut builder, value),
-                    LocalStorage::Aggregate(memory, size) => {
-                        let addr = memory.address(&mut builder);
-                        memory::copy(&mut builder, cx.config, value, addr, 0, size);
-                    }
-                    LocalStorage::Unit => {}
-                }
-                cx.set_flag(&mut builder, paco_mir::Local(i as u32), true);
-            }
+            store_params(&mut builder, &params, &given, &cx);
         }
         for (statement_index, statement) in body.blocks[index].statements.iter().enumerate() {
             let here = cx.panics.blocks[index].0[statement_index];
             cx.panics.here.set(here);
             cx.position.set((index, statement_index));
-            builder.set_srcloc(here.3);
+            builder.set_srcloc(cx.panics.source_loc());
             compile_statement(module, &mut builder, statement, &cx, func_ids, body.profile);
         }
         let here = cx.panics.blocks[index].1;
         cx.panics.here.set(here);
-        builder.set_srcloc(here.3);
+        cx.position.set((index, body.blocks[index].statements.len()));
+        builder.set_srcloc(cx.panics.source_loc());
         compile_terminator(
             module,
             &mut builder,
@@ -1142,10 +1109,53 @@ fn compile_function_with<M: Module>(
     if cx.panics.unwind_used.get() {
         compile_unwind_block(&mut builder, &cx);
     }
-    cx.panics.define_table(module, &mut builder);
+    panic_data.panics = cx.panics.use_table(module, &mut builder);
 
     builder.seal_all_blocks();
     builder.finalize(module.target_config());
+}
+
+/// The parameters of `body` that a signature has: a `()` has no place in one.
+fn passed_params(body: &Body) -> impl Iterator<Item = usize> {
+    (0..body.param_count).filter(|index| clif_type(&body.locals[*index].ty).is_some())
+}
+
+/// Puts the parameters where the body has them, except those in `given`, which
+/// are there already.
+fn store_params(builder: &mut FunctionBuilder, params: &[Value], given: &HashMap<paco_mir::Local, Value>, cx: &Ctx) {
+    for (i, &value) in passed_params(cx.body).zip(params) {
+        match cx.locals[i] {
+            LocalStorage::Aggregate(..) if given.contains_key(&paco_mir::Local(i as u32)) => {}
+            LocalStorage::Register(var) => builder.def_var(var, value),
+            LocalStorage::Stack(memory, _) | LocalStorage::Kept(memory, _) => memory.store(builder, value),
+            LocalStorage::Aggregate(memory, size) => {
+                let addr = memory.address(builder);
+                memory::copy(builder, cx.config, value, addr, 0, size);
+            }
+            LocalStorage::Unit => {}
+        }
+        cx.set_flag(builder, paco_mir::Local(i as u32), true);
+    }
+}
+
+/// The parameters that can stay where the caller has them, each with its
+/// address: an aggregate that owns something is moved into the call, so
+/// nothing reads the caller's copy again.
+fn taken_params(
+    body: &Body,
+    params: &[Value],
+    layouts: &TypeLayouts<'_>,
+    glue: &Glue,
+) -> Vec<(paco_mir::Local, Value)> {
+    let taken = |index: &usize| {
+        let ty = &body.locals[*index].ty;
+        is_real_aggregate(ty, layouts) && glue.needs_drop(ty)
+    };
+    passed_params(body)
+        .zip(params)
+        .filter(|(index, _)| taken(index))
+        .map(|(index, value)| (paco_mir::Local(index as u32), *value))
+        .collect()
 }
 
 /// The block a frame leaves through while its task unwinds: it drops what
@@ -1227,12 +1237,14 @@ fn ownership_flags(
 
 /// Where each of `body`'s locals lives: nowhere for a unit, in memory for an
 /// aggregate, a borrowed scalar or what a generator keeps, and in a Cranelift
-/// variable otherwise.
+/// variable otherwise. `given` has the address of those the caller has a place
+/// for.
 fn local_storage(
     builder: &mut FunctionBuilder,
     body: &Body,
     layouts: &TypeLayouts<'_>,
     generator: Option<Suspended<'_>>,
+    given: &HashMap<paco_mir::Local, Value>,
 ) -> Vec<LocalStorage> {
     let borrowed = borrowed_locals(body);
     body.locals
@@ -1240,7 +1252,9 @@ fn local_storage(
         .enumerate()
         .map(|(i, local)| {
             let Some(ty) = clif_type(&local.ty) else { return LocalStorage::Unit };
-            let kept = generator.and_then(|generator| generator.at(generator.frame.locals[i]));
+            let kept = generator
+                .and_then(|generator| generator.at(generator.frame.locals[i]))
+                .or_else(|| given.get(&paco_mir::Local(i as u32)).map(|address| Memory::At(*address, 0)));
             if is_real_aggregate(&local.ty, layouts) {
                 let (size, align) = layout_size_align(&local.ty, layouts);
                 let memory = kept.unwrap_or_else(|| Memory::Slot(stack_slot(builder, size.max(1), align), align));
@@ -1268,6 +1282,13 @@ fn compile_statement<M: Module>(
     match statement {
         Statement::Assign(place, rvalue) => {
             if place_is_unit(place, cx.body) {
+                return;
+            }
+            if let Some(slot) = cx.in_place(builder, place)
+                && build_at(builder, slot, rvalue, cx)
+            {
+                let Place::Local(local) = place else { unreachable!("only a local is filled in place") };
+                cx.set_flag(builder, *local, true);
                 return;
             }
             let value = match rvalue {
@@ -1416,7 +1437,9 @@ fn compile_rvalue<M: Module>(
             let values: Vec<Value> = args.iter().map(|arg| compile_operand(builder, arg, cx)).collect();
             compile_math(module, builder, *op, &values, width)
         }
-        Rvalue::Aggregate { ty, variant, fields } => compile_aggregate(builder, ty, variant.as_deref(), fields, cx),
+        Rvalue::Aggregate { ty, variant, fields } => {
+            compile_aggregate(builder, ty, variant.as_deref(), fields, None, cx)
+        }
         Rvalue::SliceLen(place) => {
             let descriptor = read_place(builder, place, cx);
             builder.ins().load(types::I64, MEMORY, descriptor, SLICE_LEN_OFFSET)
@@ -1490,11 +1513,60 @@ fn compile_static_env<M: Module>(
     builder.ins().iadd_imm_s(header, CLOSURE_HEADER)
 }
 
+/// Computes `rvalue` into `slot`, or returns `false` if it has to be computed
+/// elsewhere first.
+fn build_at(builder: &mut FunctionBuilder, slot: Value, rvalue: &Rvalue, cx: &Ctx) -> bool {
+    match rvalue {
+        Rvalue::Aggregate { ty, variant, fields } if !matches!(ty, Type::Array(_)) => {
+            compile_aggregate(builder, ty, variant.as_deref(), fields, Some(slot), cx);
+            true
+        }
+        Rvalue::Use(Operand::Move(place)) => take_to(builder, place, slot, 0, cx),
+        _ => false,
+    }
+}
+
+/// Moves what `operand` holds, a `ty`, to `offset` bytes after `dest`.
+fn move_into(builder: &mut FunctionBuilder, operand: &Operand, ty: &Type, dest: Value, offset: i32, cx: &Ctx) {
+    if let Operand::Move(place) = operand
+        && take_to(builder, place, dest, offset, cx)
+    {
+        return;
+    }
+    let value = compile_owned_operand(builder, operand, cx);
+    store_field(builder, value, ty, dest, offset, cx);
+}
+
+/// Moves what `place`, a part of a local this frame owns, holds to `offset`
+/// bytes after `dest`, or returns `false` if `place` is not such a part.
+fn take_to(builder: &mut FunctionBuilder, place: &Place, dest: Value, offset: i32, cx: &Ctx) -> bool {
+    let ty = place_ty(place, cx);
+    if !is_real_aggregate(&ty, cx.layouts) || !cx.needs_drop(&ty) || !owned_projection(place, cx) {
+        return false;
+    }
+    let (addr, _) = place_address(builder, place, cx);
+    let (size, _) = layout_size_align(&ty, cx.layouts);
+    memory::copy(builder, cx.config, addr, dest, offset, size);
+    leave_hole(builder, Some(place), addr, size, cx);
+    true
+}
+
+/// Makes the frame drop nothing for `place`, whose `size` bytes at `addr` were
+/// moved out: every type drops zeroes as nothing.
+fn leave_hole(builder: &mut FunctionBuilder, place: Option<&Place>, addr: Value, size: u64, cx: &Ctx) {
+    let emptied = place.and_then(|place| cx.placement.emptied(cx.body, place, cx.layouts, |ty| cx.needs_drop(ty)));
+    match emptied {
+        Some(local) => cx.set_flag(builder, local, false),
+        None => memory::zero(builder, cx.config, addr, size),
+    }
+}
+
 fn compile_aggregate(
     builder: &mut FunctionBuilder,
     ty: &Type,
     variant: Option<&str>,
     fields: &[Operand],
+    slot: Option<Value>,
     cx: &Ctx,
 ) -> Value {
     // Field values are compiled lazily, per field, rather than eagerly up
@@ -1519,7 +1591,7 @@ fn compile_aggregate(
     match (ty, variant) {
         (Type::Struct(name, args), None) => {
             let layout = cx.layouts.struct_layout(name, args);
-            let addr = allocate_stack_slot(builder, layout.size, layout.align);
+            let addr = slot.unwrap_or_else(|| allocate_stack_slot(builder, layout.size, layout.align));
             if fields.is_empty() {
                 memory::zero(builder, cx.config, addr, layout.size);
             }
@@ -1531,15 +1603,14 @@ fn compile_aggregate(
                 if matches!(&field_ty, Type::Borrow { ty, .. } if **ty == declared) {
                     field_ty = declared.clone();
                 }
-                let value = compile_owned_operand(builder, field, cx);
-                store_field(builder, value, &field_ty, addr, offset as i32, cx);
+                move_into(builder, field, &field_ty, addr, offset as i32, cx);
             }
             mark_live(builder, ty, addr, cx);
             addr
         }
         (Type::Enum(name, args), Some(variant_name)) => {
             let layout = cx.layouts.enum_layout(name, args);
-            let addr = allocate_stack_slot(builder, layout.size, layout.align);
+            let addr = slot.unwrap_or_else(|| allocate_stack_slot(builder, layout.size, layout.align));
             let discriminant = cx.layouts.enum_variant_index(name, args, variant_name);
             let tag_ty = clif_type(&Type::Int(cx.layouts.enum_tag_width(ty))).expect("an integer has a type");
             let tag = builder.ins().iconst(types::I64, discriminant as i64);
@@ -1551,23 +1622,21 @@ fn compile_aggregate(
                 if matches!(field_ty, Type::Unit) {
                     continue;
                 }
-                let value = compile_owned_operand(builder, field, cx);
-                store_field(builder, value, &field_ty, addr, offset as i32, cx);
+                move_into(builder, field, &field_ty, addr, offset as i32, cx);
             }
             mark_live(builder, ty, addr, cx);
             addr
         }
         (Type::Tuple(items), None) => {
             let layout = cx.layouts.tuple_layout(items);
-            let addr = allocate_stack_slot(builder, layout.size, layout.align);
+            let addr = slot.unwrap_or_else(|| allocate_stack_slot(builder, layout.size, layout.align));
             for (index, field) in fields.iter().enumerate() {
                 let field_ty = operand_ty(field, cx);
                 if matches!(field_ty, Type::Unit) {
                     continue;
                 }
                 let (_, offset) = cx.layouts.tuple_field(items, index);
-                let value = compile_owned_operand(builder, field, cx);
-                store_field(builder, value, &field_ty, addr, offset as i32, cx);
+                move_into(builder, field, &field_ty, addr, offset as i32, cx);
             }
             addr
         }
@@ -1590,8 +1659,7 @@ fn compile_array(builder: &mut FunctionBuilder, ty: &Type, elem: &Type, fields: 
         if matches!(field_ty, Type::Unit) {
             continue;
         }
-        let value = compile_owned_operand(builder, field, cx);
-        store_field(builder, value, &field_ty, addr, (index as u64 * stride) as i32, cx);
+        move_into(builder, field, &field_ty, addr, (index as u64 * stride) as i32, cx);
     }
     addr
 }
@@ -1680,7 +1748,7 @@ fn compile_owned_operand(builder: &mut FunctionBuilder, operand: &Operand, cx: &
         && owned_projection(place, cx)
     {
         let (addr, _) = place_address(builder, place, cx);
-        return take_at(builder, addr, &ty, cx).expect("a type that needs drop is never unit");
+        return take_at(builder, Some(place), addr, &ty, cx).expect("a type that needs drop is never unit");
     }
     let value = compile_operand(builder, operand, cx);
     if !cx.needs_drop(&ty) {
@@ -1722,7 +1790,7 @@ fn owned_projection(place: &Place, cx: &Ctx) -> bool {
 
 /// Moves the `ty` value at `addr` out: copies its bytes, then zeroes them,
 /// which every type drops as nothing. `None` for a unit value.
-fn take_at(builder: &mut FunctionBuilder, addr: Value, ty: &Type, cx: &Ctx) -> Option<Value> {
+fn take_at(builder: &mut FunctionBuilder, place: Option<&Place>, addr: Value, ty: &Type, cx: &Ctx) -> Option<Value> {
     let size = element_size(ty, cx);
     let value = if is_real_aggregate(ty, cx.layouts) {
         let (_, align) = layout_size_align(ty, cx.layouts);
@@ -1732,7 +1800,7 @@ fn take_at(builder: &mut FunctionBuilder, addr: Value, ty: &Type, cx: &Ctx) -> O
     } else {
         builder.ins().load(clif_type(ty)?, MEMORY, addr, 0)
     };
-    memory::zero(builder, cx.config, addr, size);
+    leave_hole(builder, place, addr, size, cx);
     Some(value)
 }
 
@@ -2456,8 +2524,7 @@ fn compile_direct_call<M: Module>(
     if let (Some(place), None) = (destination, c_abi) {
         let result_ty = place_ty(place, cx);
         if is_real_aggregate(&result_ty, cx.layouts) {
-            let (size, align) = aggregate_layout_size_align(&result_ty, cx);
-            arg_values.push(allocate_stack_slot(builder, size, align));
+            arg_values.push(result_slot(builder, place, &result_ty, cx));
         }
     }
     let callee_params = cx.callees.params.get(name);
@@ -2481,7 +2548,24 @@ fn compile_direct_call<M: Module>(
     cx.panics.check_unwinding(builder);
     if let Some(place) = destination {
         let result = builder.inst_results(call)[0];
-        write_place(builder, place, result, cx);
+        write_result(builder, place, result, cx);
+    }
+}
+
+/// Where a call writes the aggregate it returns to `place`.
+fn result_slot(builder: &mut FunctionBuilder, place: &Place, ty: &Type, cx: &Ctx) -> Value {
+    cx.in_place(builder, place).unwrap_or_else(|| {
+        let (size, align) = aggregate_layout_size_align(ty, cx);
+        allocate_stack_slot(builder, size, align)
+    })
+}
+
+fn write_result(builder: &mut FunctionBuilder, place: &Place, result: Value, cx: &Ctx) {
+    match place {
+        Place::Local(local) if cx.placement.in_place.contains(&cx.position.get()) => {
+            cx.set_flag(builder, *local, true);
+        }
+        _ => write_place(builder, place, result, cx),
     }
 }
 
@@ -2561,17 +2645,15 @@ fn compile_terminator<M: Module>(
             (Some(_), operand) if is_real_aggregate(return_ty, cx.layouts) => {
                 let value = compile_owned_operand(builder, operand, cx);
                 let sret_addr = cx.sret_addr.expect("aggregate-returning function must have an sret address");
-                let (size, align) = aggregate_layout_size_align(return_ty, cx);
-                builder.emit_small_memory_copy(
-                    module.target_config(),
-                    sret_addr,
-                    value,
-                    size,
-                    align as u8,
-                    align as u8,
-                    true,
-                    MEMORY,
+                let there = matches!(
+                    operand,
+                    Operand::Move(Place::Local(local)) | Operand::Copy(Place::Local(local))
+                        if cx.c_abi.is_none() && cx.placement.returned.contains(local)
                 );
+                if !there {
+                    let (size, _) = aggregate_layout_size_align(return_ty, cx);
+                    memory::copy(builder, cx.config, value, sret_addr, 0, size);
+                }
                 drop_all_owned(builder, cx);
                 return_aggregate(builder, sret_addr, cx);
             }
@@ -2607,11 +2689,10 @@ fn compile_call_indirect<M: Module>(
     let mut sig = module.make_signature();
     let mut arg_values: Vec<Value> = Vec::with_capacity(args.len() + 1);
     let result_ty = destination.as_ref().map(|place| place_ty(place, cx));
-    if let Some(result_ty) = &result_ty
+    if let (Some(place), Some(result_ty)) = (destination, &result_ty)
         && is_real_aggregate(result_ty, cx.layouts)
     {
-        let (size, align) = aggregate_layout_size_align(result_ty, cx);
-        arg_values.push(allocate_stack_slot(builder, size, align));
+        arg_values.push(result_slot(builder, place, result_ty, cx));
     }
     for (index, arg) in passed(args, cx) {
         let value =
@@ -2629,7 +2710,7 @@ fn compile_call_indirect<M: Module>(
     cx.panics.check_unwinding(builder);
     if let Some(place) = destination {
         let result = builder.inst_results(call)[0];
-        write_place(builder, place, result, cx);
+        write_result(builder, place, result, cx);
     }
 }
 
@@ -3247,7 +3328,7 @@ fn compile_slice_take_call(builder: &mut FunctionBuilder, args: &[Operand], dest
     let base_addr = compile_operand(builder, &args[0], cx);
     let view = elements_at(builder, base_addr, &operand_ty(&args[0], cx));
     let addr = compile_element_address(builder, view, &args[1], &elem_ty, cx);
-    if let Some(value) = take_at(builder, addr, &elem_ty, cx) {
+    if let Some(value) = take_at(builder, None, addr, &elem_ty, cx) {
         write_place(builder, destination, value, cx);
     }
 }
@@ -3258,7 +3339,7 @@ fn compile_value_replace_call(builder: &mut FunctionBuilder, args: &[Operand], d
     let ty = place_ty(destination, cx);
     let addr = compile_operand(builder, &args[0], cx);
     let value = compile_owned_operand(builder, &args[1], cx);
-    if let Some(old) = take_at(builder, addr, &ty, cx) {
+    if let Some(old) = take_at(builder, None, addr, &ty, cx) {
         store_field(builder, value, &ty, addr, 0, cx);
         write_place(builder, destination, old, cx);
     }

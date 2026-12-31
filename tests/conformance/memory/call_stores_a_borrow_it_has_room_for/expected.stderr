@@ -1,0 +1,13 @@
+error[PACO-E0602] input.paco:71:5: borrow of local `items` is stored in `keeper`, which outlives it; `items` is dropped at the end of this scope
+  note at input.paco:75:5: `items` is dropped here
+error[PACO-E0602] input.paco:77:5: borrow of local `text` is stored in `keeper`, which outlives it; `text` is dropped at the end of this scope
+  note at input.paco:81:5: `text` is dropped here
+error[PACO-E0602] input.paco:86:5: borrow of local `one` is stored in `shown`, which outlives it; `one` is dropped at the end of this scope
+  note at input.paco:89:5: `one` is dropped here
+error[PACO-E0602] input.paco:93:5: borrow of local `one` is stored in `slot`, which outlives it; `one` is dropped at the end of this scope
+  note at input.paco:96:5: `one` is dropped here
+error[PACO-E0602] input.paco:102:5: borrow of local `numbers` is stored in `parts`, which outlives it; `numbers` is dropped at the end of this scope
+  note at input.paco:105:5: `numbers` is dropped here
+error[PACO-E0602] input.paco:109:5: borrow of local `text` is stored in `parts`, which outlives it; `text` is dropped at the end of this scope
+  note at input.paco:112:5: `text` is dropped here
+

@@ -46,11 +46,12 @@ fn glue_signature<M: Module>(module: &M) -> Signature {
 
 /// Declares and defines drop/clone glue for every owning type reachable
 /// from `bodies`. `user_drops` maps a type to its `fn drop(&mut self)`.
-pub fn build_glue<M: Module>(
+pub(crate) fn build_glue<'b, M: Module>(
     module: &mut M,
-    bodies: &[(String, Body)],
+    bodies: impl IntoIterator<Item = &'b Body>,
     layouts: &TypeLayouts<'_>,
     user_drops: &HashMap<Type, FuncId>,
+    near: &crate::Near,
 ) -> Result<Glue, String> {
     let owning = owning_types(bodies, layouts, user_drops);
 
@@ -129,6 +130,7 @@ pub fn build_glue<M: Module>(
                 builder.seal_all_blocks();
                 builder.finalize(module.target_config());
             }
+            near.mark(&mut ctx.func);
             module.define_function(func_id, &mut ctx).map_err(|error| format!("failed to define glue: {error}"))?;
             module.clear_context(&mut ctx);
         }

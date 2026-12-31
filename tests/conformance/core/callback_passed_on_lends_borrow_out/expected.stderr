@@ -1,0 +1,3 @@
+error[PACO-E0602] input.paco:7:12: a callback of `lend` returns `&string` here, which would outlive what it borrows
+  note: `lend` lends the argument only for the call, and a generic function that calls it passes on a callback that returns `&string`
+

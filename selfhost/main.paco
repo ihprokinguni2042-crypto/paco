@@ -4,12 +4,14 @@ use pacoc/diag;
 use pacoc/dump;
 use pacoc/lex;
 use pacoc/parse;
+use pacoc/resolve;
 use pacoc/span;
 use stdlib::env;
 use stdlib::io;
 
-/// `pacoc tokens <file>` and `pacoc ast <file>`: the dump on stdout, or the
-/// diagnostics on stderr and exit status 1.
+/// `pacoc tokens|ast|locals|matches <file>`: the dump on stdout, or the
+/// diagnostics on stderr and exit status 1. `pacoc resolve <file>` only
+/// reports: names from another module are unknown to it.
 ///
 /// The deepest tree the parser accepts needs more stack than the main thread
 /// has, and only a task's can be made larger: with `PACO_TASK_STACK` set, the
@@ -26,8 +28,8 @@ fn main() {
 
 fn run() {
     let args = env::args();
-    if args.len() != 3 || args[1] != "tokens" && args[1] != "ast" {
-        fail("usage: pacoc tokens|ast <file>\n", 2);
+    if args.len() != 3 || !is_command(&args[1]) {
+        fail("usage: pacoc tokens|ast|resolve|locals|matches <file>\n", 2);
         return;
     }
     let path = &args[2];
@@ -46,7 +48,12 @@ fn run() {
     if args[1] == "tokens" {
         text = dump::dump_tokens(&tokens);
     } else if let Ok(parsed) = parse::parse_module(tokens, &mut reporter) {
-        text = dump::dump_ast(&parsed);
+        match args[1] {
+            "resolve" => resolve::resolve_module(&parsed, &mut reporter),
+            "locals" => text = dump::dump_locals(&resolve::resolve_locals(&parsed)),
+            "matches" => text = dump::dump_matches(&parsed),
+            _ => text = dump::dump_ast(&parsed),
+        }
     }
     if reporter.has_errors() {
         fail(reporter.emit_to_string(&sources), 1);
@@ -60,4 +67,11 @@ fn run() {
 fn fail(message: string, status: i32) {
     let _ = io::write_err(&message);
     env::exit(status);
+}
+
+fn is_command(name: &string) -> bool {
+    match *name {
+        "tokens" | "ast" | "resolve" | "locals" | "matches" => true,
+        _ => false,
+    }
 }

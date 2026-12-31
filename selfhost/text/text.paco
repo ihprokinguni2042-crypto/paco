@@ -2,6 +2,66 @@ module text;
 
 use stdlib::string;
 
+/// `text` as a diagnostic shows it, a literal between two `delimiter`s.
+pub fn quoted(text: &string, delimiter: char) -> string {
+    let mut out = StringBuf::new();
+    push_escaped(&mut out, text, delimiter, |ch: char| !is_printable(ch));
+    out.to_string()
+}
+
+/// Adds `text` to `out` as a literal between two `delimiter`s, with only the
+/// control characters of ASCII escaped.
+pub fn push_quoted(out: &mut StringBuf, text: &string, delimiter: char) {
+    push_escaped(out, text, delimiter, |ch: char| (ch as i64) < 32 || ch as i64 == 127);
+}
+
+fn push_escaped(out: &mut StringBuf, text: &string, delimiter: char, is_escaped: fn(char) -> bool) {
+    out.push(delimiter);
+    for ch in text.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            '\\' => out.push_str("\\\\"),
+            _ if ch == delimiter => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ if is_escaped(ch) => {
+                out.push_str("\\u{");
+                push_hexadecimal(out, ch as i64);
+                out.push('}');
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push(delimiter);
+}
+
+// shortcut: #293, the unassigned and combining characters that Rust's `{:?}`
+// also escapes need a table of Unicode. Those up to U+D7FF, the last character
+// before the surrogates, are the ones a diagnostic comes up with by itself.
+fn is_printable(ch: char) -> bool {
+    match ch {
+        '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{ad}' | '\u{d7fc}'..='\u{d7ff}' => false,
+        '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}' => false,
+        _ => true,
+    }
+}
+
+fn push_hexadecimal(out: &mut StringBuf, value: i64) {
+    if value >= 16 {
+        push_hexadecimal(&mut *out, value / 16);
+    }
+    out.push(hexadecimal_digit(value % 16));
+}
+
+fn hexadecimal_digit(value: i64) -> char {
+    let code = if value < 10 { '0' as i64 + value } else { 'a' as i64 + value - 10 };
+    code as u8 as char
+}
+
 /// What follows the last `separator` in `text`, or all of it.
 pub fn after_last(text: &string, separator: &string) -> string {
     let mut last = "";

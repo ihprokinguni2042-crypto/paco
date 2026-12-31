@@ -21,14 +21,14 @@ pub(crate) fn convention<M: Module>(module: &M) -> CAbi {
 /// one from it, by value.
 pub(crate) fn signatures<'b, M: Module>(
     module: &M,
-    bodies: impl Iterator<Item = &'b (String, Body)>,
-    externs: &[(String, Vec<Type>, Type)],
+    bodies: impl Iterator<Item = (&'b str, &'b Body)>,
+    externs: &[&crate::Extern],
     layouts: &TypeLayouts<'_>,
 ) -> HashMap<String, SigAbi> {
     let abi = convention(module);
     let exported = bodies.filter(|(_, body)| body.extern_c).filter_map(|(name, body)| {
         let params: Vec<Type> = body.locals[..body.param_count].iter().map(|local| local.ty.clone()).collect();
-        Some((name.clone(), paco_mir::struct_signature(&params, &body.return_ty, layouts, abi)?))
+        Some((name.to_string(), paco_mir::struct_signature(&params, &body.return_ty, layouts, abi)?))
     });
     let imported = externs
         .iter()

@@ -157,7 +157,10 @@ compiler/
 │       ├── build.rs           # `paco build` / `--release`
 │       ├── check.rs           # `paco check`
 │       ├── test.rs            # `paco test`
-│       └── fmt.rs             # `paco fmt`
+│       ├── fmt.rs             # `paco fmt`
+│       ├── analysis.rs        # a program as an editor asks about it (§18.2)
+│       ├── lsp.rs             # `paco lsp`
+│       └── query.rs           # `paco query` and `paco rename`
 ├── paco-span/                 # SourceMap, Span, FileId; shared by every crate
 ├── paco-diag/                 # Diagnostic, Severity, Reporter; ariadne adapter
 ├── paco-syntax/               # tokens + AST + parser (kept together; §5–§7)
@@ -201,7 +204,7 @@ Three rules govern this layout:
 **Output:** a flat `Vec<Token>` carrying spans.
 
 The lexer is hand-written and decoupled from the parser, so that tooling
-(formatter, future LSP) can tokenize without parsing.
+(formatter, language server) can tokenize without parsing.
 
 Tokens cover the categories listed in `docs/grammar/tokens.md`. Two lexical
 subtleties matter to the architecture:
@@ -243,6 +246,10 @@ The parser implements the grammar in `docs/grammar/grammar.ebnf`. It is
 skipping tokens until it finds the next item keyword at the same brace depth.
 Inside an item, statement boundaries (newlines that follow a complete
 expression, or `}`) are the resync points.
+
+`parse_module` still fails when it found an error. `parse_module_recovering`, for the
+language server, always returns a module: without the statement, member or item that
+had the error, and with everything around it.
 
 **Spans and node numbers.** Every AST node MUST carry a `Span`: a range of bytes
 counted from the first byte of the definition the node is in, or from the start
@@ -599,6 +606,14 @@ code generation, `paco_mir::share_exits` merges the exits of a function that has
 many values to drop: they jump to one `Return` through the `drop`s they have in
 common, in the same order.
 
+Two more steps keep a large value from being copied at each function it passes through.
+`paco_mir::forward_moves` drops the temporary between a value and the variable it is moved
+to. `paco_mir::placement` tells both backends what they may do in place: a call or an
+aggregate fills its variable directly when the variable holds nothing to drop and the
+value reads nothing from it, a returned local lives in the caller's slot, and a moved
+payload leaves nothing to zero when it is all its enum owns. An argument that owns
+something stays where the caller has it, since the caller never reads it again.
+
 ### 13.2.1 Generators
 
 An `iter fn` lowers to two bodies. The function itself allocates the generator's block and
@@ -823,8 +838,8 @@ mitigation — a shared conformance suite — is operationalized in §19.
 ## 16. Linking and the runtime ABI (`paco-link`)
 
 `paco build` needs no C compiler, linker driver or distribution package. The
-code generators emit one object per backend; `paco-link` builds the whole
-`ld.lld` command line itself and runs `rust-lld -flavor gnu`. The linker is
+build's code generator emits the objects (LLVM one, Cranelift one for each group
+of §18.2); `paco-link` builds the whole `ld.lld` command line itself and runs `rust-lld -flavor gnu`. The linker is
 looked up in the distribution (`lib/paco/bin/rust-lld`), then in the rustup
 toolchain that built `paco`, then as `ld.lld` on `PATH`.
 
@@ -1061,10 +1076,26 @@ program's.
 | `fmt` | `format`: `file`, `changed`, and `formatted` without `--write` | |
 | `explain` | `explain`: `code`, `message_template`, `severity`, `explanation`, `cause`, `fix`, `spec_ref`, `status` | |
 | `guide` | `guide`: `topic`, `text`, and for the overview `topics`, each with `name` and `summary` | |
+| `query` | `query`: `query`, the name of the question, and its answer (below) | `errors` |
+| `rename` | `rename`: `edits`, each with `file`, `start`, `end` and `replacement`, and `files`, how many | `errors` |
 | `shapes` | `shape`: `file`, `line`, `name`, `ty`, `names` | |
 | `get`, `mod tidy` | `dependency`: `module`, `version`, `action` | |
 | `fix` | `fixed`: `file` | |
 | `new`, `clean`, `mod init` | none | |
+
+`paco query` and `paco rename` print this without the flag too. A location has the
+`file`, `line`, `column`, `end_line`, `end_column`, `start` and `end` of a diagnostic.
+
+| Question | Fields of the answer |
+|---|---|
+| `type` | `expr` (location), `ty` |
+| `def` | `kind`, `path`, `location` |
+| `refs` | `def`, and `refs`, each with `location`, `in_test` and `kind`: `call`, `read`, `write`, `type` or `pattern` |
+| `sig` | `path`, `generics` (`name`, `bounds`), `params` (`name`, `ty`, `mode`), `returns`, `pub`, `doc` |
+| `doc` | `path`, `signature`, `doc`, `examples` |
+| `outline` | `module`, and `items`, each with `kind`, `name`, `pub`, `location`, `signature` and `children` |
+
+A parameter's `mode` is `copy`, `move`, `borrow` or `borrow_mut`.
 
 A test's `status` is `pass`, `fail` or `bench`. A dependency's `action` is
 `fetched` or `unchanged` for `get`; for `mod tidy`, `added` is one the code uses
@@ -1104,16 +1135,17 @@ written and read back. Paco's dependencies can be stated in advance, because a
 body depends on the signatures it names, and hashes of content need no
 invalidation.
 
-This is built in the Paco compiler, from stage 2 of the self-hosting
-([#440](https://github.com/pacolang/paco/issues/440)). The compiler in Rust has
-the data structures that the rules need, and the cache of §18.1:
+[#440](https://github.com/pacolang/paco/issues/440) builds this in both compilers:
+in the one in Paco from stage 2 of the self-hosting, and in the one in Rust in
+steps. So far the compiler in Rust has:
 
 | In the Rust compiler | Rules |
 |---|---|
 | Node numbers, spans relative to the definition (§6) | 2, 3 |
 | `NodeMap` for every result about a node (§6) | 2 |
 | A table of panic positions for each function (§16) | 9 |
-| The cache of whole programs, for `paco run` and `paco test` (§18.1) | 16 |
+| The cache of whole programs and of what `paco check` and `paco build` said (§18.1) | 16 |
+| The machine code of a development build, in groups (§18.2) | 9, 10, 11, 16, 17 |
 
 **Units and keys**
 
@@ -1150,8 +1182,8 @@ the data structures that the rules need, and the cache of §18.1:
    that produced them, so a cached warning is printed again.
 9. Machine code never contains a line number. A place that can panic refers to an
    entry of a table, which has the file, the line and the column.
-10. A development build groups machine code into 64 object files by the hash of
-    the definition's path, and compiles only the groups with a change. A release
+10. A development build groups machine code into up to 64 object files by the hash
+    of the definition's path, and compiles only the groups with a change. A release
     build reuses everything up to MIR, and LLVM runs on the whole program.
 11. An incremental build gives the same bytes as a clean one: the same binary, and
     the same diagnostics in the same order.
@@ -1202,6 +1234,26 @@ file's imports are looked up. A test file whose inputs are the same isn't
 compiled again, but its tests always run. The filter isn't in the key: a
 binary holds every test of its file and is told which one to run.
 
+`paco check` and `paco build` keep a *report* there: what the command printed,
+as text or as `--json`, whether it succeeded, and the hash of each file it read.
+While the hashes are the same, the next one with the same options prints the
+report and does nothing else.
+
+- The files include each `paco.mod` that was looked for and wasn't there, up to
+  the root of the project, the one of each module the project needs, and the
+  listing of each directory with a source.
+- `paco check` keeps its errors too, except those from before every file is
+  found and parsed, because such an error can be about a file that isn't there.
+- `paco build` keeps a report only when it succeeds. The binary is one of the
+  files, so a binary that is gone or that other options wrote is linked again.
+  The cache has no copy of it. A build with `-L`, `#[link]` or more objects has
+  no report, because the linker doesn't say which files it found.
+- `--no-cache` uses nothing from the cache and writes nothing to it, and
+  `PACO_CACHE_VERIFY=1` does the work and fails if the report is another.
+
+With one file of 4,000 functions on 4 cores, `paco check` takes 636 ms and 12 ms
+the second time, and `paco build` takes 2,600 ms and 18 ms.
+
 The `paco` executable is a small launcher that does not load LLVM: it parses
 `paco run [FILE] [-- ARGS]`, looks the program up in the cache and, on a hit,
 `exec`s the cached binary. Anything else, including a miss, is handed to
@@ -1222,7 +1274,75 @@ medians; `compiler/paco-driver/tests/run_latency.rs` and
 | medium program, cache hit | 6.4 ms | `cargo run` 37.4 ms |
 | medium program, miss | 71.9 ms | `rustc` + run 326.2 ms, fresh `cargo run` 446.7 ms |
 
-This cache is all or nothing: one changed byte builds the whole program again.
+This cache is all or nothing: one changed byte compiles the whole program again,
+with the code of §18.2 as the only part it can reuse.
+
+### 18.2 The code of a development build
+
+Cranelift generates the functions of a program in groups, one object file each,
+and a group stays in the cache as `objects/<key>.o`. `paco build`, `paco run` and
+`paco test` share them.
+
+- **Groups** (`paco-codegen-cranelift/src/groups.rs`). The hash of a function's
+  symbol chooses its group, so an edit moves no other function to another one.
+  There is one group for every 32 to 64 functions, up to 64 groups. A group has its own
+  drop glue and its own constants.
+- **Names.** The symbol of a closure, a task or another function that lowering
+  outlines comes from the function it was in and its order there
+  (`name_outlined`), not from a counter of the program.
+- **Keys** (`paco-mir/src/fingerprint.rs`). The key of a group is the hash of the
+  compiler, the target and Cranelift's settings; the MIR of its functions; the
+  signature of each function of another group that they name, or all of its MIR for
+  a generator, whose caller lays out its state; and for each type they reach, its
+  layout and its `drop`. The code that hashes MIR matches every variant and every
+  field, so a new one doesn't compile until it is part of the key.
+- **Positions.** The MIR refers to source positions by span. The key and the code
+  have the number of the span in its function, in order of appearance, so neither
+  changes when code moves or is formatted. With each object the cache has, for
+  each function, its size, the span of each range of code, and the spans it can
+  panic at. Every build writes one more object from that: the location tables
+  (§16) and the DWARF of all the groups. On macOS `dsymutil` reads the DWARF of
+  the object that has the code, so there each group has its own, and its key has
+  the lines: an edit that adds a line generates each group with a function below it
+  ([#670](https://github.com/pacolang/paco/issues/670)).
+- **A clean build** makes the same groups in the same order, so its binary is the
+  same byte for byte. On macOS that needs the cache at the same path, which the
+  binary has. `paco-driver/tests/incremental.rs` makes random edits to
+  programs and compares each build with a clean one; `PACO_RANDOM_EDITS=1000` sets
+  how many. `PACO_CACHE_VERIFY=1` generates every group again and fails, naming its
+  functions, when the cache has something else.
+
+An entry has a hash of its content, and a damaged one is a miss. Without a cache
+directory the objects go next to the binary and are removed after the link.
+
+Cranelift's verifier checks the code generator, not the program, so only a `paco`
+built with debug assertions, like the one the tests use, runs it.
+
+### 18.2 Analysis for editors
+
+`analysis::analyze` runs the passes of `paco check` for `paco lsp`, `paco query` and
+`paco rename`, on the same loader,
+with three differences: the text of an open document wins over the file on disk, a
+statement or an import with an error is left out instead of ending the analysis, and
+the passes after an error still run, in silence, for what they find out about the rest.
+
+Its result has the diagnostics and an `Index`: every definition, every use of one with
+its byte range, and the type of every expression. A request is a lookup in it, so an
+editor never gets another answer than the compiler's. `Workspace` keeps one analysis for
+each program, which is the entry file's, a test file's, or a module no program imports,
+and forgets them all on a change. Diagnostics are computed 150 ms after the last change.
+
+A rename is checked, not predicted: the project is analysed again with the edits made in
+memory, and the rename is refused when there are more errors than before or when the
+renamed definition isn't used in exactly the edited places.
+
+Completion works on text that isn't a program yet, and the parser of `paco check` never
+sees it. `cursor` reads the tokens around the cursor, decides what may be written there,
+and makes a copy of the text that parses: the name `__cursor__` for the word being
+written, and the brackets and the `;` that its line lacks. `analyze_near` analyses that
+copy with the bodies of the other functions emptied, so an answer costs one function and
+not the program. The checker records what `value.__cursor__` could name from the tables
+it checks a call with, and `complete` finds the rest in the `Index`.
 
 ---
 
@@ -1279,8 +1399,9 @@ The compiler ships four test bucket kinds, all run by `cargo test`:
    compares the `comptime` evaluator (§14) with compiled code over the
    comptime subset (`tests/conformance/comptime/`).
 5. **The front end in Paco.** `selfhost/` must print the same tokens, syntax
-   tree and diagnostics as the Rust lexer and parser for every `.paco` file
-   here, so a change to `paco-syntax` is made in both. Run
+   tree, locals, `match` analysis and diagnostics as the Rust crates for every
+   `.paco` file here, so a change to `paco-syntax`, `paco-resolve` or
+   `paco-match` is made in both. Run
    `cargo test -p paco-driver --test main -- selfhost::`.
 
 The compiler is fuzzed with `cargo-fuzz`, under one invariant: for any input it

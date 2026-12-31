@@ -18,6 +18,7 @@ mod floats;
 mod layout_queries;
 mod lints;
 mod named;
+pub mod offered;
 mod repr;
 mod scopes;
 mod task_safe;
@@ -64,7 +65,7 @@ pub enum IntWidth {
 }
 
 impl IntWidth {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             IntWidth::I8 => "i8",
             IntWidth::I16 => "i16",
@@ -77,7 +78,7 @@ impl IntWidth {
         }
     }
 
-    fn from_name(name: &str) -> Option<IntWidth> {
+    pub fn from_name(name: &str) -> Option<IntWidth> {
         Some(match name {
             "i8" => IntWidth::I8,
             "i16" => IntWidth::I16,
@@ -302,10 +303,17 @@ pub struct TypedModule<'a> {
     dyn_traits: HashMap<String, TraitId>,
     task_types: TaskTypes,
     generic_calls: Vec<GenericCall>,
+    offered: Vec<offered::Offered>,
     _module: PhantomData<&'a Module>,
 }
 
 impl<'a> TypedModule<'a> {
+    /// What may be written in the place of [`offered::CURSOR`] after a value
+    /// or a type.
+    pub fn offered(&self) -> &[offered::Offered] {
+        &self.offered
+    }
+
     pub fn type_of(&self, expr: &Expr) -> Option<&Type> {
         self.types.get(expr)
     }
@@ -430,6 +438,25 @@ impl<'a> TypedModule<'a> {
     /// How each closure captures the outer locals its body names.
     pub fn captures(&self) -> &NodeMap<Captures> {
         &self.captures
+    }
+
+    /// The parameters of `function` that take a callback declared `fn(&A) -> R`,
+    /// with `R`, when `R` holds a borrow only if a type parameter of `function`
+    /// is one. What the callback was lent isn't in `R`: a call that gives such
+    /// a callback is refused, and so is an instance that would.
+    pub fn lending_callbacks<'f>(&self, function: &'f FnDecl) -> Vec<(&'f Param, &Type)> {
+        let own = paco_syntax::ast::generic_names(&function.generics);
+        let callback = |param| {
+            let Some(Type::Fn(lent, ret, None, ..)) = self.type_of_param(param) else { return None };
+            let mut params = HashSet::new();
+            let lends = lent.iter().any(|ty| matches!(ty, Type::Borrow { .. }))
+                && !lent.iter().any(scopes::is_lent_scope)
+                && !self.task_types.holds_borrow(ret, &mut params)
+                && !self.task_types.holds_borrow_or_fn(ret)
+                && params.iter().all(|name| own.contains(name));
+            lends.then_some((param, ret.as_ref()))
+        };
+        function.params.iter().filter_map(callback).collect()
     }
 
     /// Each closure written in a call of `scope` or `Scope::spawn`.
@@ -585,68 +612,76 @@ pub fn infer_module_with_imports<'a>(
     imports: &[(String, &Module)],
     reporter: &mut Reporter,
 ) -> Result<TypedModule<'a>, TypeError> {
+    let typed = infer_module_partially(module, imports, reporter);
+    if reporter.has_errors() { Err(TypeError) } else { Ok(typed) }
+}
+
+/// [`infer_module_with_imports`] for an editor: also gives what was found out
+/// about a module that has errors. Nothing after type checking can use that.
+pub fn infer_module_partially<'a>(
+    module: &'a Module,
+    imports: &[(String, &Module)],
+    reporter: &mut Reporter,
+) -> TypedModule<'a> {
     let mut program = run_checks_with_imports(module, imports, reporter);
     lints::check(module, imports, &program, reporter);
 
-    if reporter.has_errors() {
-        Err(TypeError)
-    } else {
-        let assoc_types = program.assoc_entries();
-        let type_projections = program.own_type_projections();
-        let impls = program.own_impls(module);
-        let own_methods = program.own_methods();
-        let own_types = std::mem::take(&mut program.own_types);
-        let atoms = program.atoms.into_inner();
-        let mut atoms_by_local: HashMap<LocalId, Vec<String>> = HashMap::new();
-        let mut names: Vec<&String> = atoms.keys().collect();
-        names.sort();
-        for name in names {
-            match &atoms[name].source {
-                AtomSource::Value(id) | AtomSource::Extent { local: id, .. } => {
-                    atoms_by_local.entry(*id).or_default().push(name.clone())
-                }
-                AtomSource::Param(_) | AtomSource::Unknown => {}
+    let assoc_types = program.assoc_entries();
+    let type_projections = program.own_type_projections();
+    let impls = program.own_impls(module);
+    let own_methods = program.own_methods();
+    let own_types = std::mem::take(&mut program.own_types);
+    let atoms = program.atoms.into_inner();
+    let mut atoms_by_local: HashMap<LocalId, Vec<String>> = HashMap::new();
+    let mut names: Vec<&String> = atoms.keys().collect();
+    names.sort();
+    for name in names {
+        match &atoms[name].source {
+            AtomSource::Value(id) | AtomSource::Extent { local: id, .. } => {
+                atoms_by_local.entry(*id).or_default().push(name.clone())
             }
+            AtomSource::Param(_) | AtomSource::Unknown => {}
         }
-        let mut shapes = program.shapes.into_inner();
-        shapes.sort_by_key(|row| (row.span.anchor(), row.span.start()));
-        let mut generic_calls: Vec<GenericCall> = program.generic_calls.into_inner().into_values().collect();
-        generic_calls.sort_by_key(|call| (call.span.anchor(), call.span.start(), call.span.end()));
-        Ok(TypedModule {
-            impls,
-            own_methods,
-            assoc_types,
-            type_projections,
-            projections: program.fn_projections.take(),
-            dyn_traits: program.traits.iter().map(|(name, info)| (name.clone(), info.id.clone())).collect(),
-            own_types,
-            trait_calls: program.trait_calls.take(),
-            atoms,
-            atoms_by_local,
-            shapes,
-            types: Rc::new(program.types.into_inner()),
-            param_types: program.param_types.into_inner(),
-            return_types: program.return_types.into_inner(),
-            call_generics: program.call_generics.into_inner(),
-            call_targets: program.call_targets.into_inner(),
-            const_paths: program.const_paths.into_inner(),
-            const_types: program.const_types.into_inner(),
-            coercions: program.coercions.into_inner(),
-            see_through: program.see_through.into_inner(),
-            dyn_methods: program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect(),
-            self_types: program.self_types.into_inner(),
-            referent_matches: program.referent_matches.into_inner(),
-            value_calls: program.value_calls.into_inner(),
-            borrowed_matches: program.borrowed_matches.into_inner(),
-            seen_through: program.seen_through.into_inner(),
-            union_bases: program.union_bases.into_inner(),
-            captures: program.captures.into_inner(),
-            scope_roles: program.scope_roles.into_inner(),
-            locals: program.locals,
-            task_types: program.task_types,
-            generic_calls,
-            _module: PhantomData,
-        })
+    }
+    let mut shapes = program.shapes.into_inner();
+    shapes.sort_by_key(|row| (row.span.anchor(), row.span.start()));
+    let mut generic_calls: Vec<GenericCall> = program.generic_calls.into_inner().into_values().collect();
+    generic_calls.sort_by_key(|call| (call.span.anchor(), call.span.start(), call.span.end()));
+    TypedModule {
+        impls,
+        own_methods,
+        assoc_types,
+        type_projections,
+        projections: program.fn_projections.take(),
+        dyn_traits: program.traits.iter().map(|(name, info)| (name.clone(), info.id.clone())).collect(),
+        own_types,
+        trait_calls: program.trait_calls.take(),
+        atoms,
+        atoms_by_local,
+        shapes,
+        types: Rc::new(program.types.into_inner()),
+        param_types: program.param_types.into_inner(),
+        return_types: program.return_types.into_inner(),
+        call_generics: program.call_generics.into_inner(),
+        call_targets: program.call_targets.into_inner(),
+        const_paths: program.const_paths.into_inner(),
+        const_types: program.const_types.into_inner(),
+        coercions: program.coercions.into_inner(),
+        see_through: program.see_through.into_inner(),
+        dyn_methods: program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect(),
+        self_types: program.self_types.into_inner(),
+        referent_matches: program.referent_matches.into_inner(),
+        value_calls: program.value_calls.into_inner(),
+        borrowed_matches: program.borrowed_matches.into_inner(),
+        seen_through: program.seen_through.into_inner(),
+        union_bases: program.union_bases.into_inner(),
+        captures: program.captures.into_inner(),
+        scope_roles: program.scope_roles.into_inner(),
+        locals: program.locals,
+        task_types: program.task_types,
+        generic_calls,
+        offered: program.offered.into_inner(),
+        _module: PhantomData,
     }
 }
 
@@ -1110,6 +1145,8 @@ struct Program {
     union_writes: RefCell<NodeSet>,
     captures: RefCell<NodeMap<Captures>>,
     scope_roles: RefCell<NodeMap<ScopeRole>>,
+    /// What may be written where an editor's cursor is.
+    offered: RefCell<Vec<offered::Offered>>,
     /// The functions the module being checked declares.
     own_functions: HashSet<String>,
     /// Receivers whose method borrows the place itself, and whether by `&mut`.
@@ -7831,6 +7868,11 @@ fn open_receiver<'a>(
     context: &FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Result<(Type, &'a str), Type> {
+    if method == offered::CURSOR {
+        let inner = cells::field_base(receiver, program.see_through_all(receiver, ty.clone()), program);
+        program.offer(offered::of_value(&ty, &inner, program, context));
+        return Err(Type::Error);
+    }
     if method != ast::FOR_ITER_METHOD {
         let boxes = program.peel_while(&ty, &mut |ty| {
             program.has_member(ty, method) || !program.inherited(ty, method, true, context, &mut Vec::new).is_empty()
@@ -8948,6 +8990,11 @@ fn infer_associated_call(
     {
         return constant;
     }
+    if function == offered::CURSOR {
+        let ty = program.ty_from_ast_omitted(ty, &context.generics, true, &mut Reporter::new());
+        program.offer(offered::of_type(&ty, program));
+        return Type::Error;
+    }
     if let Some(result) = infer_module_function_call(call, ty, function, args, span, program, context, reporter) {
         return result;
     }
@@ -9373,8 +9420,12 @@ fn infer_field(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let base_ty = infer_expr(base, program, context, reporter);
-    let base_ty = cells::field_base(base, program.see_through_all(base, base_ty), program);
+    let written_ty = infer_expr(base, program, context, reporter);
+    let base_ty = cells::field_base(base, program.see_through_all(base, written_ty.clone()), program);
+    if field == offered::CURSOR {
+        program.offer(offered::of_value(&written_ty, &base_ty, program, context));
+        return Type::Error;
+    }
     let Some(fields) = instantiated_struct_fields(&base_ty, program, reporter) else {
         reporter.push(Diagnostic::error("PACO-E0311", span, format!("unknown field `{field}`")));
         return Type::Error;

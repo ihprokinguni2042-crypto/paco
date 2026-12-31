@@ -1,6 +1,7 @@
 mod aggregates;
 mod borrow_of_scalar;
 mod channel_ffi;
+mod groups;
 mod iter_fn_ffi;
 mod jit_arithmetic;
 mod object_emission;

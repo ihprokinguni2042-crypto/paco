@@ -503,7 +503,8 @@ pub(super) fn check_value_call(
 }
 
 /// What the result of calling a function value may borrow: what its arguments
-/// do, and what the function value holds.
+/// do, and what the function value holds. The result of a lending callback is
+/// never a borrow of the argument itself, only of what the argument holds.
 pub(super) fn value_call_origins(
     call: &Expr,
     callee: &Expr,
@@ -514,6 +515,7 @@ pub(super) fn value_call_origins(
     if !program.expr_types.get(call).is_some_and(|ty| program.type_may_hold(ty)) {
         return Vec::new();
     }
+    let lends = state.id(callee).is_some_and(|id| program.lending_callbacks.borrow().contains(&id));
     let held = place_root(callee).and_then(|root| state.get(root)).map_or(&[][..], |binding| &binding.borrows);
     held.iter()
         // A closure can't return a borrow of what it holds exclusively.
@@ -525,8 +527,16 @@ pub(super) fn value_call_origins(
             local_escape: borrow.local_escape,
             field_path: None,
         })
-        .chain(args.iter().flat_map(|arg| borrow_origins_from_expr(arg, program, state)))
-        .chain(args.iter().flat_map(|arg| lent_referents(arg, true, program, state)))
+        .chain(args.iter().flat_map(|arg| match arg {
+            Expr::Borrow { expr, .. } if lends => borrow_origins_from_expr(expr, program, state),
+            // A `&mut` passed on is borrowed again for the call.
+            Expr::Ident(..) if lends => {
+                let mut origins = kept_origins(arg, program, state);
+                origins.retain(|origin| origin.owner.id.is_none() || origin.owner.id != state.id(arg));
+                origins
+            }
+            _ => kept_origins(arg, program, state),
+        }))
         .collect()
 }
 
