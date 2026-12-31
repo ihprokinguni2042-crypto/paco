@@ -22,7 +22,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 
 use drop::Glue;
 use generator::Suspended;
-pub use groups::{Code, FunctionCode, Groups};
+pub use groups::{Code, FunctionCode, Groups, Part, Placed, group_count, group_of};
 use paco_mir::generator::GeneratorFrame;
 use paco_mir::glue::{
     CELL_COUNT_OFFSET, CELL_LOCK, CELL_LOCK_OFFSET, CELL_POISONED_BIT, CELL_UNLOCK, CELL_VALUE_OFFSET, CELL_WRITER,

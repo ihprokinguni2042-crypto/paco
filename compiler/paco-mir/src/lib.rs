@@ -36,8 +36,8 @@ pub use forward::forward_moves;
 pub use impls::ImplTable;
 pub use layout::{ALLOCATOR_ALIGN, FieldLayout, Layout, is_view, scalar_layout, struct_layout};
 pub use lower::{
-    BOX_NEW, ComptimeSite, GRAD_PREFIX, InstantiationRegistry, PANIC_SYMBOL, TypeRegistry, const_symbol,
-    is_comptime_only, is_primitive_type_name, lower_const_body, lower_function, lower_function_with_substitutions,
-    lower_instance, mangled_name, module_constants, program_symbols,
+    BOX_NEW, ComptimeSite, DEFAULT_MAX_INSTANTIATIONS_PER_METHOD, GRAD_PREFIX, InstantiationRegistry, PANIC_SYMBOL,
+    TypeRegistry, const_symbol, is_comptime_only, is_primitive_type_name, lower_const_body, lower_function,
+    lower_function_with_substitutions, lower_instance, mangled_name, module_constants, program_symbols,
 };
 pub use type_layout::TypeLayouts;

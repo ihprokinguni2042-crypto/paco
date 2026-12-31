@@ -641,6 +641,8 @@ pub struct InstantiationRegistry {
     comptime_values: std::cell::RefCell<HashMap<ComptimeKey, ComptimeValue>>,
     comptime_sites: std::cell::RefCell<Vec<ComptimeSite>>,
     misaligned: std::cell::RefCell<Vec<Diagnostic>>,
+    /// Every instance asked for since the last [`Self::take_requests`].
+    requests: std::cell::RefCell<Vec<(String, Vec<Type>)>>,
 }
 
 /// A `comptime` block lowering outlined into the body `name`, to be
@@ -653,7 +655,7 @@ pub struct ComptimeSite {
     pub ty: Type,
 }
 
-const DEFAULT_MAX_INSTANTIATIONS_PER_METHOD: usize = 4096;
+pub const DEFAULT_MAX_INSTANTIATIONS_PER_METHOD: usize = 4096;
 
 impl InstantiationRegistry {
     pub fn new() -> Self {
@@ -678,6 +680,7 @@ impl InstantiationRegistry {
         }
         let key = (method_name.to_string(), type_args.to_vec());
         let mangled = mangled_name(method_name, type_args);
+        self.requests.borrow_mut().push(key.clone());
         let is_new = self.seen.borrow_mut().insert(key.clone());
         if is_new {
             let count = self.seen.borrow().iter().filter(|(name, _)| name == method_name).count();
@@ -695,14 +698,19 @@ impl InstantiationRegistry {
         mangled
     }
 
-    /// Makes lowering embed `values` in place of the `comptime` blocks they
-    /// were computed for.
+    /// The instances asked for since the last call, each as often as it was.
+    pub fn take_requests(&self) -> Vec<(String, Vec<Type>)> {
+        std::mem::take(&mut *self.requests.borrow_mut())
+    }
+
     /// The symbol of `method_name` instantiated with `type_args`, queued
     /// for lowering when it is new.
     pub fn request(&self, method_name: &str, type_args: &[Type]) -> String {
         self.record(method_name, type_args)
     }
 
+    /// Makes lowering embed `values` in place of the `comptime` blocks they
+    /// were computed for.
     pub fn set_comptime_values(&self, values: HashMap<ComptimeKey, ComptimeValue>) {
         *self.comptime_values.borrow_mut() = values;
     }
@@ -5535,7 +5543,7 @@ pub fn lower_instance(
             Pat::Ident(name, _) => Some(name.clone()),
             _ => None,
         };
-        let is_named = name.is_some();
+        let is_named = name.is_some() && !function.is_unread;
         let local = lowerer.declare_local(name, ty, false);
         if is_named {
             bound.push((lowerer.binding_id(&param.pattern), local));
@@ -5546,9 +5554,14 @@ pub fn lower_instance(
         lowerer.bind(id, local);
     }
 
-    let result = lowerer.lower_block(&function.body);
-    lowerer.span = function.body.span;
-    lowerer.finish_current(Terminator::Return(result));
+    if function.is_unread {
+        // Only what declares it is known.
+        lowerer.finish_current(Terminator::Unreachable);
+    } else {
+        let result = lowerer.lower_block(&function.body);
+        lowerer.span = function.body.span;
+        lowerer.finish_current(Terminator::Return(result));
+    }
 
     let return_ty = lowerer.expected_return.clone();
     let param_count = own_params + hidden.len() + function.params.len();

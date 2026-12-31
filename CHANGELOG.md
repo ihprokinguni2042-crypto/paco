@@ -10,6 +10,10 @@ prints it.
 
 ### Changed
 
+- After an edit in the body of a function, `paco build` and `paco run` check and compile
+  only that function and the ones that share its machine code file. With 4,000
+  functions, a build takes about 210 ms instead of 780. Not on macOS yet
+  ([#647](https://github.com/pacolang/paco/issues/647)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
@@ -62,6 +66,9 @@ prints it.
 
 ### Fixed
 
+- The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
+  standard library, not a line of the program that has nothing to do with it
+  ([#647](https://github.com/pacolang/paco/issues/647)).
 - A loop over a reference that a local holds, as in `if let Some(names) = found { for name
   in names { .. } }`, can keep the items after the local is gone: they borrow what the
   reference points to ([#679](https://github.com/pacolang/paco/issues/679)).

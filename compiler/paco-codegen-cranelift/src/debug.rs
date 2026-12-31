@@ -185,10 +185,16 @@ fn line_program(encoding: Encoding, functions: &[(FuncId, FunctionLines<'_>)]) -
         None,
     );
     let directory = program.default_directory();
+    // Most rows are in the file of the one before.
+    let mut last = None;
     for (index, (_, function)) in functions.iter().enumerate() {
         program.begin_sequence(Some(Address::Symbol { symbol: index, addend: 0 }));
-        for &(offset, (file, line, column)) in &function.rows {
-            let file = program.add_file(LineString::String(file.as_bytes().to_vec()), directory, None);
+        for &(offset, (name, line, column)) in &function.rows {
+            let file = match last {
+                Some((last, id)) if last == name => id,
+                _ => program.add_file(LineString::String(name.as_bytes().to_vec()), directory, None),
+            };
+            last = Some((name, file));
             let row = program.row();
             row.address_offset = u64::from(offset);
             row.file = file;
