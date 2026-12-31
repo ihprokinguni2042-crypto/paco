@@ -81,6 +81,11 @@ prints it.
 
 ### Fixed
 
+- A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
+  of the value it was called on, and no longer that of a copy that is gone
+  ([#734](https://github.com/pacolang/paco/issues/734)).
+- `self = value` in a method that takes `&mut self` writes the value. It did nothing
+  ([#735](https://github.com/pacolang/paco/issues/735)).
 - `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
   constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
 - Calling a method added with `methods f64` no longer crashes the compiler
