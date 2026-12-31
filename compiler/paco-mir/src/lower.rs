@@ -5204,8 +5204,8 @@ fn is_scalar(ty: &Type) -> bool {
 }
 
 /// Whether `function` receives its `&self` of type `ty` as the value: a number,
-/// `bool` or `char` is, unless the function changes it or what it gives may
-/// still point to it.
+/// `bool` or `char` is, unless the function changes it, or what it gives or
+/// another parameter keeps may still point to it.
 fn takes_self_by_value(ty: &Type, function: &FnDecl) -> bool {
     is_scalar(ty)
         && matches!(
@@ -5213,6 +5213,10 @@ fn takes_self_by_value(ty: &Type, function: &FnDecl) -> bool {
             Some(Ty::Borrow { mutable: false, lifetime: None, .. })
         )
         && function.return_ty.as_ref().is_none_or(holds_no_borrow)
+        && function.params.iter().skip(1).all(|param| match &param.ty {
+            Ty::Borrow { ty, .. } => holds_no_borrow(ty),
+            ty => holds_no_borrow(ty),
+        })
 }
 
 /// Whether no value of `ty`, as written, can hold a borrow. A name that isn't

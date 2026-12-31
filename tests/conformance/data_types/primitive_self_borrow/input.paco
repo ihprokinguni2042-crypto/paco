@@ -36,6 +36,16 @@ methods i64 {
     }
 }
 
+trait Keep {
+    fn keep(&self, out: &mut Vec<&i64>);
+}
+
+methods i64: Keep {
+    fn keep(&self, out: &mut Vec<&i64>) {
+        out.push(&self);
+    }
+}
+
 fn far<T: Same>(x: &T) -> &T {
     x.same()
 }
@@ -50,4 +60,10 @@ fn main() {
     let q = p.same();
     let u = far(&a);
     print((*r, *s, *t, q.x, q.y, *u));
+    let mut kept: Vec<&i64> = Vec::new();
+    a.keep(&mut kept);
+    let keeper: &dyn Keep = &a;
+    keeper.keep(&mut kept);
+    print(a + 1);
+    print(*kept[0] + *kept[1]);
 }
