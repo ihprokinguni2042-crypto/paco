@@ -39,31 +39,29 @@ pub fn resolve_module_with_imports(
             _ => {}
         }
     }
-    let mut resolver = Resolver::new(functions, true);
+    let mut resolver = Resolver::new(functions, true, reporter);
     resolver.module_(module_);
-    reporter.append(resolver.reporter);
 }
 
 /// The locals of every function body in `module_`.
 pub fn resolve_locals(module_: &ast::Module) -> Locals {
-    let mut resolver = Resolver::new(Set::new(), false);
+    let mut reporter = diag::Reporter::new();
+    let mut resolver = Resolver::new(Set::new(), false, &mut reporter);
     resolver.module_(module_);
     resolver.locals
 }
 
 struct Resolver {
     functions: Set<string>,
-    // shortcut: #531, a struct that holds borrows can't lend its methods a
-    // local, so the resolver owns its reporter.
-    reporter: diag::Reporter,
+    reporter: &mut diag::Reporter,
     /// Whether unknown and reserved names are errors.
     reports: bool,
     locals: Locals,
     /// The names in reach, innermost scope last. A const parameter has no id.
     scopes: Vec<Map<string, Option<LocalId>>>,
 
-    fn new(functions: Set<string>, reports: bool) -> Resolver {
-        Resolver { functions, reporter: diag::Reporter::new(), reports, locals: Locals::new(), scopes: Vec::new() }
+    fn new(functions: Set<string>, reports: bool, reporter: &mut diag::Reporter) -> Resolver {
+        Resolver { functions, reporter, reports, locals: Locals::new(), scopes: Vec::new() }
     }
 
     fn module_(&mut self, module_: &ast::Module) {
@@ -112,7 +110,7 @@ struct Resolver {
 
     fn function(&mut self, function: &ast::FnDecl, owner_params: &Vec<ast::GenericParam>) {
         if self.reports {
-            check_reserved_params(&function.generics, &mut self.reporter);
+            check_reserved_params(&function.generics, self.reporter);
         }
         for param in &function.params {
             self.reserve_pattern(&param.pattern);
@@ -164,7 +162,7 @@ struct Resolver {
     /// prelude variant, not a new binding.
     fn reserve_pattern(&mut self, pattern: &ast::Pat) {
         if self.reports {
-            check_reserved_pattern(pattern, &mut self.reporter);
+            check_reserved_pattern(pattern, self.reporter);
         }
     }
 
