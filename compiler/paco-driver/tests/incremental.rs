@@ -323,15 +323,18 @@ fn random_edits_build_what_a_clean_build_does() {
 fn edit_one_program(seed: usize, mut random: Random) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let source = dir.path().join("main.paco");
-    let (kept, empty) = (dir.path().join("kept"), dir.path().join("empty"));
+    let (kept, aside) = (dir.path().join("cache"), dir.path().join("aside"));
     let mut program = Program::new(&mut random);
     let mut edit = "is the first".to_string();
     for number in 0..=edits() {
         let text = program.source();
         fs::write(&source, &text).expect("the program is written");
         let incremental = build(&source, &kept, false);
-        let _ = fs::remove_dir_all(&empty);
-        let clean = build(&source, &empty, false);
+        // At the same path, because a macOS binary has the paths of its objects.
+        fs::rename(&kept, &aside).expect("the cache is moved");
+        let clean = build(&source, &kept, false);
+        fs::remove_dir_all(&kept).expect("the other cache is removed");
+        fs::rename(&aside, &kept).expect("the cache is moved back");
         assert_eq!(incremental.1, clean.1, "edit {number}, which {edit}, prints something else:\n{text}");
         assert!(incremental.0 == clean.0, "edit {number}, which {edit}, makes another binary:\n{text}");
         for _ in 0..2 {
