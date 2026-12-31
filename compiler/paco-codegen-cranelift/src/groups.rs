@@ -5,7 +5,7 @@
 //! and of the debug information, is in one more object, written every time.
 //! The code refers to it by symbol.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cranelift_codegen::isa::TargetIsa;
@@ -13,6 +13,7 @@ use cranelift_module::{DataDescription, Linkage, Module};
 use cranelift_object::ObjectModule;
 use paco_mir::glue::{next_types, unresolved, user_drop_fns};
 use paco_mir::{Body, Fingerprint, LOCATION_SIZE, Positions, Profile, SourceLocator, Target, TypeLayouts};
+use paco_span::Span;
 use paco_types::Type;
 
 use crate::{Extern, PanicData, debug, define_all, target_isa_with};
@@ -74,6 +75,28 @@ pub(crate) fn table_symbol(function: &str) -> String {
     format!("__paco_positions.{function}")
 }
 
+/// How many groups a program of `functions` functions has.
+pub fn group_count(functions: usize) -> u32 {
+    (functions / GROUP_SIZE).next_power_of_two().min(MAX_GROUPS) as u32
+}
+
+/// The group, of `count`, of the function `name`. It depends on nothing else,
+/// so an edit moves no other function.
+pub fn group_of(name: &str, count: u32) -> u32 {
+    let mut hash = Fingerprint::new();
+    hash.text(name);
+    (hash.finish() % u128::from(count)) as u32
+}
+
+/// Some of the groups of a program.
+#[derive(Clone, Copy)]
+pub struct Part<'p> {
+    /// How many groups the program has.
+    pub count: u32,
+    /// The groups whose functions are all there.
+    pub groups: &'p BTreeSet<u32>,
+}
+
 /// The functions of a group, by their index in the program, in the order of
 /// their names.
 type Members = Vec<usize>;
@@ -87,18 +110,23 @@ struct Needs<'a> {
     user_drops: HashMap<Type, &'a str>,
 }
 
-/// A whole program, ready to generate group by group.
+/// A function in the object of positions: its symbol, its [`Positions`] and
+/// its code.
+pub type Placed<'p> = (&'p str, &'p [Span], &'p FunctionCode);
+
+/// A program, ready to generate group by group.
 pub struct Groups<'a> {
     bodies: &'a [(String, Body)],
     layouts: &'a TypeLayouts<'a>,
     locator: SourceLocator<'a>,
     isa: Arc<dyn TargetIsa>,
     debug: bool,
-    groups: Vec<(Members, Needs<'a>)>,
+    groups: Vec<(u32, Members, Needs<'a>)>,
 }
 
 impl<'a> Groups<'a> {
-    /// `compiler` identifies the compiler that generates the code.
+    /// `compiler` identifies the compiler that generates the code. With `part`,
+    /// `bodies` has the functions of its groups and those that they refer to.
     pub fn new(
         bodies: &'a [(String, Body)],
         externs: &'a [Extern],
@@ -106,6 +134,7 @@ impl<'a> Groups<'a> {
         sources: &'a paco_span::SourceMap,
         target: &Target,
         compiler: &str,
+        part: Option<Part<'_>>,
     ) -> Result<Self, String> {
         let debug = target.profile == Profile::Debug;
         let isa = target_isa_with(target.triple.as_deref(), debug, if debug { "none" } else { "speed" })?;
@@ -125,9 +154,9 @@ impl<'a> Groups<'a> {
                 .into_iter()
                 .map(|(ty, name)| (ty, bodies[functions[name.as_str()]].0.as_str()))
                 .collect();
-        for members in members(bodies) {
+        for (number, members) in members(bodies, part) {
             let needs = program.needs(&settings, &members, &functions, &externs, &user_drops);
-            program.groups.push((members, needs));
+            program.groups.push((number, members, needs));
         }
         Ok(program)
     }
@@ -142,17 +171,22 @@ impl<'a> Groups<'a> {
 
     /// The hash of everything the code of `group` depends on.
     pub fn key(&self, group: usize) -> u128 {
-        self.groups[group].1.key
+        self.groups[group].2.key
     }
 
-    /// The names of the functions in `group`.
-    pub fn functions(&self, group: usize) -> impl ExactSizeIterator<Item = &'a str> {
-        self.groups[group].0.iter().map(|index| self.bodies[*index].0.as_str())
+    /// What [`group_of`] gives for the functions in `group`.
+    pub fn number(&self, group: usize) -> u32 {
+        self.groups[group].0
+    }
+
+    /// The functions in `group`.
+    pub fn functions(&self, group: usize) -> impl ExactSizeIterator<Item = &'a (String, Body)> {
+        self.groups[group].1.iter().map(|index| &self.bodies[*index])
     }
 
     /// Mach-O's line tables are collected from the object with the code, so
     /// there a group has its positions, and its key too.
-    fn holds_lines(&self) -> bool {
+    pub fn holds_lines(&self) -> bool {
         self.debug && self.isa.triple().binary_format == target_lexicon::BinaryFormat::Macho
     }
 
@@ -248,7 +282,7 @@ impl<'a> Groups<'a> {
 
     /// Generates the code of `group`.
     pub fn generate(&self, group: usize) -> Result<Code, String> {
-        let (members, needs) = &self.groups[group];
+        let (_, members, needs) = &self.groups[group];
         let mut module = self.module()?;
         let bodies: Vec<_> =
             members.iter().map(|index| (self.bodies[*index].0.as_str(), &self.bodies[*index].1)).collect();
@@ -266,7 +300,8 @@ impl<'a> Groups<'a> {
         let (ids, functions): (Vec<_>, Vec<_>) = panics.functions.into_iter().unzip();
         let holds_lines = self.holds_lines();
         if holds_lines {
-            let lines = self.lines(bodies.iter().map(|(_, body)| *body).zip(&functions));
+            let positions: Vec<_> = bodies.iter().map(|(_, body)| Positions::of(body)).collect();
+            let lines = self.lines(positions.iter().map(Positions::spans).zip(&functions));
             debug::emit(&mut product, &ids.into_iter().zip(lines).collect::<Vec<_>>())?;
         }
         let mut object = product.emit().map_err(|error| error.to_string())?;
@@ -279,13 +314,12 @@ impl<'a> Groups<'a> {
     /// The lines of each function, for its line table.
     fn lines<'f>(
         &self,
-        functions: impl Iterator<Item = (&'f Body, &'f FunctionCode)>,
+        functions: impl Iterator<Item = (&'f [Span], &'f FunctionCode)>,
     ) -> Vec<debug::FunctionLines<'_>> {
         functions
-            .map(|(body, code)| {
-                let positions = Positions::of(body);
+            .map(|(spans, code)| {
                 let place = |(offset, position): &(u32, u32)| {
-                    Some((*offset, self.locator.locate(*positions.spans().get(*position as usize)?)?))
+                    Some((*offset, self.locator.locate(*spans.get(*position as usize)?)?))
                 };
                 debug::FunctionLines { size: code.size, rows: code.rows.iter().filter_map(place).collect() }
             })
@@ -293,27 +327,22 @@ impl<'a> Groups<'a> {
     }
 
     /// The object with the positions of the whole program: the tables that
-    /// panics read, and the debug information. `code` has the functions of
-    /// each group.
-    pub fn positions(&self, code: &[Vec<FunctionCode>]) -> Result<Vec<u8>, String> {
+    /// panics read, and the debug information. `functions` has them all, group
+    /// by group and each in the order of [`Groups::functions`].
+    pub fn positions(&self, functions: &[Placed<'_>]) -> Result<Vec<u8>, String> {
         let failed = |error: cranelift_module::ModuleError| format!("failed to write the positions: {error}");
         let mut module = self.module()?;
-        let functions = || {
-            let groups = self.groups.iter().zip(code);
-            groups.flat_map(|((members, _), code)| members.iter().map(|index| &self.bodies[*index]).zip(code))
-        };
         let mut files = HashMap::new();
-        for ((name, body), code) in functions() {
+        for (name, spans, code) in functions {
             if code.panics.is_empty() {
                 continue;
             }
-            let positions = Positions::of(body);
             let mut table = DataDescription::new();
             let mut bytes = Vec::with_capacity(code.panics.len() * LOCATION_SIZE);
             for position in &code.panics {
-                let span = positions.spans().get(*position as usize).copied().unwrap_or(body.span);
-                let (file, line, column) =
-                    self.locator.locate(span).ok_or_else(|| format!("`{name}` panics at an unknown place"))?;
+                let span = spans.get(*position as usize).or(spans.first());
+                let place = span.and_then(|span| self.locator.locate(*span));
+                let (file, line, column) = place.ok_or_else(|| format!("`{name}` panics at an unknown place"))?;
                 let file = match files.get(file) {
                     Some(id) => *id,
                     None => *files.entry(file).or_insert(PanicData::c_string(&mut module, file)),
@@ -332,34 +361,33 @@ impl<'a> Groups<'a> {
         let mut ids = Vec::new();
         if self.debug && !self.holds_lines() {
             let signature = module.make_signature();
-            for ((name, _), _) in functions() {
+            for (name, ..) in functions {
                 ids.push(module.declare_function(name, Linkage::Import, &signature).map_err(failed)?);
             }
         }
         let mut product = module.finish();
         if !ids.is_empty() {
-            let lines = self.lines(functions().map(|((_, body), code)| (body, code)));
+            let lines = self.lines(functions.iter().map(|(_, spans, code)| (*spans, *code)));
             debug::emit(&mut product, &ids.into_iter().zip(lines).collect::<Vec<_>>())?;
         }
         product.emit().map_err(|error| error.to_string())
     }
 }
 
-/// Which functions are in each group. A function's group depends on its name
-/// and on how many groups there are, so an edit moves no other function.
-fn members(bodies: &[(String, Body)]) -> Vec<Members> {
-    let count = (bodies.len() / GROUP_SIZE).next_power_of_two().min(MAX_GROUPS);
-    let mut groups = vec![Members::new(); count];
+/// Which functions are in each group, without the groups that have none.
+fn members(bodies: &[(String, Body)], part: Option<Part<'_>>) -> Vec<(u32, Members)> {
+    let count = part.map_or_else(|| group_count(bodies.len()), |part| part.count);
+    let mut groups = vec![Members::new(); count as usize];
     for (index, (name, _)) in bodies.iter().enumerate() {
-        let mut hash = Fingerprint::new();
-        hash.text(name);
-        groups[hash.finish() as usize % count].push(index);
+        let group = group_of(name, count);
+        if part.is_none_or(|part| part.groups.contains(&group)) {
+            groups[group as usize].push(index);
+        }
     }
     let mut seen = HashSet::new();
     for group in &mut groups {
         group.retain(|index| seen.insert(bodies[*index].0.as_str()));
         group.sort_by_key(|index| bodies[*index].0.as_str());
     }
-    groups.retain(|group| !group.is_empty());
-    groups
+    (0..).zip(groups).filter(|(_, group)| !group.is_empty()).collect()
 }
