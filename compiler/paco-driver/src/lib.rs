@@ -550,7 +550,7 @@ pub struct DriverOutput {
 
 pub fn run(cli: Cli) -> Result<DriverOutput, String> {
     if !cli.json && !cli.command.is_for_tools() {
-        return deep_stack::with_deep_stack(|| run_command(cli));
+        return deep_stack::with_deep_stack(|| run_command(cli))?;
     }
     if matches!(cli.command, Commands::Run { .. }) {
         return Err(RUN_HAS_NO_JSON.to_string());
@@ -2298,7 +2298,7 @@ pub fn build_cached(file: &std::path::Path, cache: &cache::Cache, compiler: &str
     cached(file, cache, &debug_key(compiler, backend), |output| {
         deep_stack::with_deep_stack(|| {
             compile_again(file, &debug_options(backend), output, Some(cache), &debug_key(compiler, backend))
-        })
+        })?
     })
 }
 

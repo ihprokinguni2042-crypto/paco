@@ -17,5 +17,6 @@ fuzz_target!(|data: &[u8]| {
             let twice = format(&once).expect("formatted code parses");
             assert_eq!(once, twice, "formatting again changes nothing");
         }
-    });
+    })
+    .expect("a deep stack");
 });
