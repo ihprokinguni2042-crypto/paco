@@ -49,18 +49,50 @@ struct TraitInfo {
     }
 }
 
+/// One `T: Trait<Args, Name = Type>` bound, with its types resolved.
+#[derive(Clone)]
+pub struct Bound {
+    /// The trait's identity: its plain name for a prelude trait, `self::Name`
+    /// for one the module being checked declares.
+    pub id: string,
+    pub args: Vec<Type>,
+    /// The associated types the bound fixes.
+    pub assoc: Vec<(string, Type)>,
+}
+
+/// What is known of a trait before any type is resolved.
+struct TraitHead {
+    generics: Vec<string>,
+    assoc: Vec<string>,
+
+    fn declared(decl: &ast::TraitDecl) -> TraitHead {
+        let mut assoc: Vec<string> = Vec::new();
+        for declared in &decl.assoc_types {
+            assoc.push(declared.name.clone());
+        }
+        TraitHead { generics: ast::generic_names(&decl.generics), assoc }
+    }
+}
+
 /// What the names of a module's declarations stand for.
 pub struct Program {
     structs: Map<string, TypeInfo>,
     enums: Map<string, TypeInfo>,
     traits: Map<string, TraitInfo>,
+    /// By identity. A prelude trait that is not `pub` has none.
+    trait_heads: Map<string, TraitHead>,
     /// The structs and enums the module being checked declares.
     own_types: Set<string>,
 
     /// The names `module_` can use, with `prelude` in scope.
     pub fn new(module_: &ast::Module, prelude: &ast::Module) -> Program {
-        let mut program =
-            Program { structs: Map::new(), enums: Map::new(), traits: Map::new(), own_types: Set::new() };
+        let mut program = Program {
+            structs: Map::new(),
+            enums: Map::new(),
+            traits: Map::new(),
+            trait_heads: Map::new(),
+            own_types: Set::new()
+        };
         program.register_prelude_structs();
         for item in &module_.items {
             match item {
@@ -72,6 +104,7 @@ pub struct Program {
         if !program.own_types.contains(&BOX) {
             program.register_handle_struct(BOX);
         }
+        program.collect_trait_heads(module_, prelude);
         let imported = program.import_type_shapes(prelude);
         program.import_traits(prelude);
         program.collect_types(module_, &imported);
@@ -119,6 +152,21 @@ pub struct Program {
             }
         }
         imported
+    }
+
+    fn collect_trait_heads(&mut self, module_: &ast::Module, prelude: &ast::Module) {
+        for item in &prelude.items {
+            if let ast::Item::Trait(decl) = item {
+                if decl.is_pub {
+                    self.trait_heads.insert(decl.name.clone(), TraitHead::declared(decl));
+                }
+            }
+        }
+        for item in &module_.items {
+            if let ast::Item::Trait(decl) = item {
+                self.trait_heads.insert("self::" + decl.name, TraitHead::declared(decl));
+            }
+        }
     }
 
     fn import_traits(&mut self, module_: &ast::Module) {
@@ -176,9 +224,37 @@ pub struct Program {
         if self.traits.contains_key(&name) { Some(name) } else { None }
     }
 
+    /// The identity of the trait `path` names, or `None` when no trait has
+    /// that name.
+    fn trait_id(&self, path: &Vec<string>) -> Option<string> {
+        let last = &path[path.len() - 1];
+        if path.len() == 1 {
+            let own = "self::" + *last;
+            if self.trait_heads.contains_key(&own) {
+                return Some(own);
+            }
+        }
+        let id = if path.len() == 2 && path[0] == "core" { last.clone() } else { path.join(&"::") };
+        if self.trait_heads.contains_key(&id) {
+            return Some(id);
+        }
+        if is_builtin_trait(last) { Some(last.clone()) } else { None }
+    }
+
     /// Whether the type `key` can own a `dyn Trait`.
     fn owns_dyn(&self, key: &string) -> bool {
         (*key == BOX || *key == "Rc" || *key == "Arc") && !self.own_types.contains(key)
+    }
+}
+
+/// The traits the checker decides without a declaration, so a bound naming one
+/// is valid in a module checked without the prelude.
+fn is_builtin_trait(name: &string) -> bool {
+    match *name {
+        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "Eq" | "Ord" | "Clone" | "Copy" | "Display" => true,
+        "Numeric" | "Float" | "Differentiable" | "Hash" | "Pullback" | "From" | "Into" | "Drop" => true,
+        "Index" | "IndexMut" | "Iter" | "Call" | "Default" => true,
+        _ => false,
     }
 }
 

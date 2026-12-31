@@ -4,54 +4,71 @@ use pacoc/ast;
 use pacoc/diag;
 use pacoc/span;
 
-/// A type as it is written, and what it stands for.
-pub struct WrittenType {
-    pub span: span::Span,
-    pub ty: Type,
+/// Something a declaration writes, with its names resolved.
+pub enum Written {
+    Type(Type),
+    /// `param: Trait<args, Name = Type>`.
+    Bound { param: string, bound: Bound },
 }
 
-/// Every type that the declarations of `module_` write, outside function
-/// bodies. Bounds are neither listed nor used: `T::Item` stays as it is even
-/// where a bound of `T` fixes it.
+/// Every type and every bound that the declarations of `module_` write, outside
+/// function bodies, with where it is. A bound comes after the types of its
+/// declaration's fields or signature, at the place of its parameter.
 pub fn written_types(
     module_: &ast::Module,
     prelude: &ast::Module,
     reporter: &mut diag::Reporter,
-) -> Vec<WrittenType> {
+) -> Vec<(span::Span, Written)> {
     let program = Program::new(module_, prelude);
-    let mut written = Written { program: &program, reporter, types: Vec::new() };
+    let mut walk = Walk { program: &program, reporter, written: Vec::new() };
     for item in &module_.items {
-        written.item(item);
+        walk.item(item);
     }
-    written.types
+    walk.written
 }
 
-struct Written {
+struct Walk {
     program: &Program,
     reporter: &mut diag::Reporter,
-    types: Vec<WrittenType>,
+    written: Vec<(span::Span, Written)>,
 
     fn ty(&mut self, ty: &ast::Ty, scope: &Scope) -> Type {
         let resolved = self.program.ty_from_ast(ty, scope, self.reporter);
-        self.types.push(WrittenType { span: ty.span(), ty: resolved.clone() });
+        self.written.push((ty.span(), Written::Type(resolved.clone())));
         resolved
+    }
+
+    /// Lists and checks the bounds of `params`, some of those `scope` has.
+    fn bounds(&mut self, params: &Vec<ast::GenericParam>, scope: &Scope) {
+        self.program.check_bounds_declared(params, self.reporter);
+        for param in params {
+            for bound in self.program.resolve_bounds(param, scope) {
+                self.written.push((param.span, Written::Bound { param: param.name.clone(), bound }));
+            }
+        }
     }
 
     fn item(&mut self, item: &ast::Item) {
         match item {
-            ast::Item::Fn(function) => self.function(function, &Scope::new()),
+            ast::Item::Fn(function) => self.function(function, &Vec::new(), &Scope::new()),
             ast::Item::Struct(decl) => {
-                self.fields(&decl.fields, &scope_of(&decl.generics));
+                let scope = scope_of(&decl.generics);
+                self.fields(&decl.fields, &scope);
+                self.bounds(&decl.generics, &scope);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.fns);
             }
             ast::Item::Enum(decl) => {
-                self.variants(&decl.variants, &scope_of(&decl.generics));
+                let scope = scope_of(&decl.generics);
+                self.variants(&decl.variants, &scope);
+                self.bounds(&decl.generics, &scope);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.fns);
             }
             ast::Item::Methods(block) => {
-                let target = self.ty(&block.target, &scope_of(&block.generics));
+                let scope = scope_of(&block.generics);
+                let target = self.ty(&block.target, &scope);
+                self.bounds(&block.generics, &scope);
                 self.members(target, &block.generics, &block.assoc_types, &block.consts, &block.fns);
             }
             ast::Item::Trait(decl) => {
@@ -62,15 +79,16 @@ struct Written {
                         let _ = self.ty(default, &scope);
                     }
                 }
+                self.bounds(&decl.generics, &scope);
                 scope.declare_dims(&decl.generics);
                 for method in &decl.fns {
-                    self.signature(&method.params, &method.return_ty, &method.generics, &scope);
+                    self.signature(&method.params, &method.return_ty, &decl.generics, &method.generics, &scope);
                 }
             }
             ast::Item::Const(decl) => { let _ = self.ty(&decl.ty, &Scope::new()); }
             ast::Item::Extern(block) => {
                 for function in &block.functions {
-                    self.signature(&function.params, &function.return_ty, &function.generics, &Scope::new());
+                    self.signature(&function.params, &function.return_ty, &Vec::new(), &function.generics, &Scope::new());
                 }
             }
             ast::Item::Use(_) => {}
@@ -120,30 +138,41 @@ struct Written {
         }
         scope.declare_dims(generics);
         for method in fns {
-            self.function(method, &scope);
+            self.function(method, generics, &scope);
         }
     }
 
-    fn function(&mut self, function: &ast::FnDecl, scope: &Scope) {
-        self.signature(&function.params, &function.return_ty, &function.generics, scope);
+    fn function(&mut self, function: &ast::FnDecl, owner: &Vec<ast::GenericParam>, scope: &Scope) {
+        self.signature(&function.params, &function.return_ty, owner, &function.generics, scope);
     }
 
     fn signature(
         &mut self,
         params: &Vec<ast::Param>,
         return_ty: &Option<ast::Ty>,
+        owner: &Vec<ast::GenericParam>,
         generics: &Vec<ast::GenericParam>,
         outer: &Scope,
     ) {
         let mut scope = outer.clone();
         scope.declare(generics);
         scope.declare_dims(generics);
+        let own = scope.clone();
+        let mut in_scope: Vec<&ast::GenericParam> = Vec::new();
+        for param in owner {
+            in_scope.push(param);
+        }
+        for param in generics {
+            in_scope.push(param);
+        }
+        self.program.bind_projections(&in_scope, &mut scope);
         for param in params {
             let _ = self.ty(&param.ty, &scope);
         }
         if let Some(ty) = return_ty {
             let _ = self.ty(ty, &scope);
         }
+        self.bounds(generics, &own);
     }
 }
 

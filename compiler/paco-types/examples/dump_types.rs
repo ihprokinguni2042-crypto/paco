@@ -7,7 +7,7 @@ use std::{fmt::Write as _, process::ExitCode};
 use paco_diag::Reporter;
 use paco_span::{SourceMap, Span};
 use paco_syntax::{ast::Module, lex::lex, parse::parse_unplaced};
-use paco_types::{Dim, Type, written_types};
+use paco_types::{Dim, Type, Written, written_types};
 
 /// The errors that `selfhost/` finds in a type so far.
 const PORTED: [&str; 9] = [
@@ -63,7 +63,7 @@ pub fn parse_prelude(sources: &[String]) -> Module {
     Module { name: None, items, span: Span::new_root(0, 0) }
 }
 
-/// The types written in the declarations of `source`, then the errors in
+/// The types and bounds written in the declarations of `source`, then the errors in
 /// them; or the diagnostics when it does not parse.
 pub fn run(_command: &str, path: &str, source: &str, prelude: &Module) -> Result<String, String> {
     let mut sources = SourceMap::new();
@@ -84,13 +84,34 @@ pub fn run(_command: &str, path: &str, source: &str, prelude: &Module) -> Result
 }
 
 /// One type per line, in source order: `<start>..<end> <type>`. Below it, two
-/// spaces deeper, the canonical form of each dimension expression in it.
-fn dump_types(types: &[(Span, Type)]) -> String {
-    types.iter().fold(String::new(), |mut out, (span, ty)| {
-        let _ = writeln!(out, "{}..{} {}", span.start(), span.end(), ty.name());
-        dump_dims(&mut out, ty);
-        out
-    })
+/// spaces deeper, the canonical form of each dimension expression in it. A
+/// bound is `<start>..<end> <parameter>: <trait's identity>`, with each type in
+/// it on a line below: ` <type>` or ` <name> = <type>`.
+fn dump_types(written: &[(Span, Written)]) -> String {
+    let mut out = String::new();
+    for (span, written) in written {
+        let _ = write!(out, "{}..{} ", span.start(), span.end());
+        match written {
+            Written::Type(ty) => dump_type(&mut out, ty),
+            Written::Bound { param, trait_id, args, assoc } => {
+                let _ = writeln!(out, "{param}: {trait_id}");
+                for arg in args {
+                    out.push(' ');
+                    dump_type(&mut out, arg);
+                }
+                for (name, ty) in assoc {
+                    let _ = write!(out, " {name} = ");
+                    dump_type(&mut out, ty);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn dump_type(out: &mut String, ty: &Type) {
+    let _ = writeln!(out, "{}", ty.name());
+    dump_dims(out, ty);
 }
 
 fn dump_dims(out: &mut String, ty: &Type) {
