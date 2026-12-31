@@ -1229,8 +1229,11 @@ pub(crate) fn solve_from_hint(
     }
     if let Some(hint) = hint {
         let hint = match &hint {
+            // A parameter that is the whole result can be the `Result` itself.
             Type::Enum(name, args)
-                if name == "Result" && !matches!(return_ty, Type::Enum(name, _) if name == "Result") =>
+                if name == "Result"
+                    && !matches!(return_ty, Type::Enum(name, _) if name == "Result")
+                    && !matches!(return_ty, Type::Generic(_)) =>
             {
                 args[0].clone()
             }
