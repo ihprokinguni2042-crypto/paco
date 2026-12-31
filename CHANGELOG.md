@@ -42,6 +42,9 @@ prints it.
   the functions near the change and take the rest from the build cache. The binary is the
   same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
   ([#645](https://github.com/pacolang/paco/issues/645)).
+- The `#[derivative]` of a method that takes `&self` takes `&T`, and that of `&mut self`
+  takes `&mut T`. It had to take `T`, and freed the value of the caller
+  ([#759](https://github.com/pacolang/paco/issues/759)).
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`

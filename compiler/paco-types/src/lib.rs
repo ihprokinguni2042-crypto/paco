@@ -4691,7 +4691,7 @@ fn check_derivatives(module: &Module, program: &Program, reporter: &mut Reporter
         // `of` names either a free function (`program.functions`) or, when
         // `path`'s last segment is a method and the rest a type path, a
         // method (`program.methods`) — its receiver, if any, counts as its
-        // first parameter via `body_params`.
+        // first parameter, borrowed when the method borrows it.
         let of = program.functions.get(&key).or_else(|| {
             let (method_name, type_path) = path.split_last()?;
             if type_path.is_empty() {
@@ -4704,7 +4704,12 @@ fn check_derivatives(module: &Module, program: &Program, reporter: &mut Reporter
             fail(format!("`#[derivative(of = {key})]`: no function or method named `{key}` is in scope"));
             continue;
         };
-        let of_params: Vec<Type> = if of.receiver.is_some() { of.body_params.clone() } else { of.params.clone() };
+        let mut of_params = if of.receiver.is_some() { of.body_params.clone() } else { of.params.clone() };
+        if let Some(Receiver { mutable, by_value: false }) = of.receiver
+            && let Some(receiver) = of_params.first_mut()
+        {
+            *receiver = Type::Borrow { mutable, ty: Box::new(receiver.clone()) };
+        }
         if registered.insert(key.clone(), span).is_some() {
             fail(format!("`{key}` already has a `#[derivative]`; a function has at most one"));
             continue;

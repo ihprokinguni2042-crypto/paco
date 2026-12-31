@@ -18,6 +18,6 @@ pub struct AddPullback<T: Numeric + Add + Copy, const D: int> {
 }
 
 #[derivative(of = a::T2::add)]
-pub fn add_derivative<T: Numeric + Add + Copy, const D: int>(x: a::T2<T, D>, y: &a::T2<T, D>) -> (a::T2<T, D>, AddPullback<T, D>) {
+pub fn add_derivative<T: Numeric + Add + Copy, const D: int>(x: &a::T2<T, D>, y: &a::T2<T, D>) -> (a::T2<T, D>, AddPullback<T, D>) {
     (x.add(y), AddPullback {})
 }
