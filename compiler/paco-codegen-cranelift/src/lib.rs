@@ -20,6 +20,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 
+pub use debug::Lines;
 use drop::Glue;
 use generator::Suspended;
 pub use groups::{Code, FunctionCode, Groups, Part, Placed, group_count, group_of};
