@@ -13,6 +13,9 @@ prints it.
 - `paco build script` and `paco clean script`, with a source file that has no
   extension, refuse to run. They wrote the executable over the source and deleted it
   ([#616](https://github.com/pacolang/paco/issues/616)).
+- `paco test` with a path that does not exist fails and names the path. It ran every
+  test of the directory around it
+  ([#617](https://github.com/pacolang/paco/issues/617)).
 
 ## [0.1.0-rc.1] - 2026-12-31
 

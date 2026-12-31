@@ -3678,7 +3678,7 @@ fn test_command(
     backend: BackendChoice,
     bench: bool,
 ) -> Result<DriverOutput, String> {
-    let searched = test_project_dir(path);
+    let searched = test_project_dir(path)?;
     let mut test_files = Vec::new();
     collect_test_files(&searched, &mut test_files)?;
     test_files.sort();
@@ -3697,10 +3697,12 @@ fn test_command(
 /// `path`'s project directory: `path` itself when it is already a
 /// directory, else its parent — so both `paco test` (current directory)
 /// and `paco test some/file.paco` (that file's directory) say where to look
-/// for tests. The project they belong to is `project_root`'s to find.
-fn test_project_dir(path: Option<PathBuf>) -> PathBuf {
+/// for tests. A path that does not exist is an error, so a typo cannot run
+/// the tests of its parent.
+fn test_project_dir(path: Option<PathBuf>) -> Result<PathBuf, String> {
     let path = path.unwrap_or_else(|| PathBuf::from("."));
-    if path.is_dir() { path } else { parent_dir(&path).to_path_buf() }
+    let metadata = fs::metadata(&path).map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
+    Ok(if metadata.is_dir() { path } else { parent_dir(&path).to_path_buf() })
 }
 
 /// Every `_test.paco` file under `dir`, walked recursively (task 5.1: the
