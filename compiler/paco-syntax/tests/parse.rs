@@ -268,6 +268,20 @@ fn parser_parses_an_aliased_use_import() {
 }
 
 #[test]
+fn only_a_trait_bounds_its_associated_types() {
+    let module = parse_source("trait Graph { type Node: Eq + Into<i64>; type Edge; }");
+    let Item::Trait(decl) = &module.items[0] else { panic!("expected a trait") };
+    assert_eq!(decl.assoc_types.iter().map(|assoc| assoc.bounds.len()).collect::<Vec<_>>(), [2, 0]);
+
+    let mut sources = SourceMap::new();
+    let file = sources.add_file("main.paco", "methods Roads: Graph { type Node: Eq = i64; }");
+    let mut reporter = Reporter::new();
+    let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
+    let _ = parse_unplaced(&tokens, &mut reporter);
+    assert!(reporter.has_errors());
+}
+
+#[test]
 fn parser_parses_assoc_type_with_and_without_default() {
     let module = parse_source("trait A { type Output; }");
     let Item::Trait(decl) = &module.items[0] else {

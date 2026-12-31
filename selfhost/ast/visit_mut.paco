@@ -106,6 +106,7 @@ fn walk_const_mut<V: MutVisit>(visitor: &mut V, constant: &mut ConstDecl) {
 
 fn walk_assoc_types_mut<V: MutVisit>(visitor: &mut V, types: &mut Vec<AssocTypeDecl>) {
     for decl in types {
+        walk_tys_mut(visitor, &mut decl.bounds);
         if let Some(ty) = &mut decl.default {
             visitor.visit_ty_mut(ty);
         }

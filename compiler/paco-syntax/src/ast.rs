@@ -378,6 +378,8 @@ pub struct FnSignature {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssocTypeDecl {
     pub name: String,
+    /// `type Item: Eq + Hash;`, only in a trait.
+    pub bounds: Vec<Ty>,
     pub default: Option<Ty>,
     pub span: Span,
 }
@@ -1218,8 +1220,8 @@ fn walk_const_mut<V: MutVisit + ?Sized>(visitor: &mut V, constant: &mut ConstDec
 }
 
 fn walk_assoc_types_mut<V: MutVisit + ?Sized>(visitor: &mut V, types: &mut [AssocTypeDecl]) {
-    for ty in types.iter_mut().filter_map(|decl| decl.default.as_mut()) {
-        visitor.visit_ty_mut(ty);
+    for decl in types {
+        decl.bounds.iter_mut().chain(&mut decl.default).for_each(|ty| visitor.visit_ty_mut(ty));
     }
 }
 

@@ -1325,8 +1325,13 @@ fn check_bounds(
     let substitutions = &substitutions;
     // `Self::<Iter>::max` is how a trait's default method is stored.
     let what = what.rsplit_once("Self::<").map_or(what.to_string(), |(_, method)| method.replacen('>', "", 1));
+    let mut unmet: Vec<&str> = Vec::new();
     for (param, bounds) in bounds {
         let Some(ty) = substitutions.get(param) else { continue };
+        // `T` lacks its own bound already: what `T::Item` lacks follows from it.
+        if param.rsplit_once("::").is_some_and(|(of, _)| unmet.contains(&of)) {
+            continue;
+        }
         // A parameter nothing has bound yet stands for itself, unless the
         // function being checked has one of the same name.
         let open = |name: &str| {
@@ -1352,6 +1357,7 @@ fn check_bounds(
                 Some(note) => diagnostic.with_note(note),
                 None => diagnostic,
             });
+            unmet.push(param);
             break;
         }
     }
@@ -3179,8 +3185,9 @@ impl Program {
     /// Reports every bound in the module that `check_bounds_declared` rejects,
     /// once, rather than where the bounds are resolved.
     fn check_generic_bounds_declared(&self, module: &Module, reporter: &mut Reporter) {
-        let check_params =
-            |params: &[ast::GenericParam], reporter: &mut Reporter| self.check_bounds_declared(params, reporter);
+        let check_params = |params: &[ast::GenericParam], reporter: &mut Reporter| {
+            self.check_bounds_declared(params.iter().map(|param| &param.bounds), reporter)
+        };
         for item in &module.items {
             match item {
                 Item::Fn(decl) => check_params(&decl.generics, reporter),
@@ -3198,6 +3205,7 @@ impl Program {
                 }
                 Item::Trait(decl) => {
                     check_params(&decl.generics, reporter);
+                    self.check_bounds_declared(decl.assoc_types.iter().map(|assoc| &assoc.bounds), reporter);
                     for method in &decl.methods {
                         check_params(&method.generics, reporter);
                     }
@@ -4371,6 +4379,10 @@ struct FunctionContext<'a> {
 struct OpenLets {
     /// This pass's open `let`s: the binding's type over open variables.
     open: Vec<(Option<NodeId>, Type, Span)>,
+    /// Each `if` and `match` with a branch that leaves such a parameter open
+    /// and another that says what it is (`if c { names } else { Vec::new() }`),
+    /// with the type they have together. The second pass expects it of both.
+    branches: Vec<(Option<NodeId>, Type)>,
     /// The previous pass's solutions, read as annotations.
     solved: NodeMap<Type>,
     /// How many names `separate_open_params` has given out.
@@ -5292,6 +5304,14 @@ fn solve_open_lets(
             ),
         ));
     }
+    if !second_pass {
+        for (branches, ty) in &context.open_lets.branches {
+            let ty = substitute_generics(ty, &bound);
+            if unbound(&ty, &context.generics).is_empty() {
+                solved.insert(*branches, ty);
+            }
+        }
+    }
     for param in context.closure_params.values_mut().flatten() {
         *param = substitute_generics(param, &bound);
     }
@@ -5428,6 +5448,26 @@ fn forward_if_hints(expr: &Expr, then_branch: &Block, else_branch: Option<&Expr>
         if let Some(else_branch) = else_branch {
             named::set_hint(else_branch, hint, context);
         }
+    }
+}
+
+/// Whether the value of `expr`, or a part it is built from (`Some(Vec::new())`),
+/// has a type that still names a callee's parameter.
+fn leaves_open(expr: &Expr, program: &Program, context: &FunctionContext<'_>) -> bool {
+    if program.types.borrow().get(expr).is_some_and(|ty| type_has_foreign_generic(ty, &context.generics)) {
+        return true;
+    }
+    let open = |part: &Expr| leaves_open(part, program, context);
+    match expr {
+        Expr::Block(block) | Expr::Unsafe(block, _) => block.tail.as_deref().is_some_and(open),
+        Expr::If { then_branch, else_branch, .. } => {
+            then_branch.tail.as_deref().is_some_and(open) || else_branch.as_deref().is_some_and(open)
+        }
+        Expr::Match { arms, .. } => arms.iter().any(|arm| open(&arm.body)),
+        Expr::Tuple(items, _) => items.iter().any(open),
+        Expr::Call { args, .. } | Expr::AssociatedCall { args, .. } => args.iter().any(open),
+        Expr::StructLiteral { fields, .. } => fields.iter().any(|(_, value)| open(value)),
+        _ => false,
     }
 }
 
@@ -5655,10 +5695,7 @@ fn infer_expr_uncached(
             infer_block(block, program, context, reporter)
         }
         Expr::Unsafe(block, _) => infer_unsafe(expr, block, program, context, reporter),
-        Expr::If { condition, then_branch, else_branch, span } => {
-            forward_if_hints(expr, then_branch, else_branch.as_deref(), context);
-            infer_if(condition, then_branch, else_branch.as_deref(), *span, program, context, reporter)
-        }
+        Expr::If { .. } | Expr::Match { .. } => infer_branches(expr, program, context, reporter),
         Expr::Loop { body, span } => infer_loop(expr, body, *span, program, context, reporter),
         Expr::While { condition, body, span, .. } => infer_while(condition, body, *span, program, context, reporter),
         Expr::Call { callee, type_args, args, span, .. } => {
@@ -5690,18 +5727,6 @@ fn infer_expr_uncached(
                 reporter.push(Diagnostic::error("PACO-E0308", *span, "continue cannot be used outside of a loop"));
             }
             Type::Never
-        }
-        Expr::Match { scrutinee, arms, span } => {
-            // A hint set on the whole `match` (its `let` target, the
-            // function's return type, ...) applies to every arm's body,
-            // not just the first one `infer_match`'s left-to-right join
-            // happens to see.
-            if let Some(hint) = named::take_hint(expr, context) {
-                for arm in arms {
-                    named::set_hint(&arm.body, hint.clone(), context);
-                }
-            }
-            infer_match(scrutinee, arms, *span, program, context, reporter)
         }
         Expr::Try { expr: inner, span } => {
             named::forward_hint(expr, inner, context);
@@ -6146,6 +6171,39 @@ fn result_type_args(ty: &Type) -> Option<(Type, Type)> {
         return None;
     };
     if name == "Result" && args.len() == 2 { Some((args[0].clone(), args[1].clone())) } else { None }
+}
+
+/// An `if` or a `match`. What is expected of the whole is expected of each
+/// branch, and one that leaves its type open takes it from the others.
+fn infer_branches(expr: &Expr, program: &Program, context: &mut FunctionContext<'_>, reporter: &mut Reporter) -> Type {
+    if named::peek_hint(expr, context).is_none()
+        && let Some(ty) = context.open_lets.solved.get(expr).cloned()
+    {
+        named::set_hint(expr, ty, context);
+    }
+    let (ty, open) = match expr {
+        Expr::If { condition, then_branch, else_branch, span } => {
+            let else_branch = else_branch.as_deref();
+            forward_if_hints(expr, then_branch, else_branch, context);
+            let ty = infer_if(condition, then_branch, else_branch, *span, program, context, reporter);
+            let mut branches = then_branch.tail.as_deref().into_iter().chain(else_branch);
+            (ty, branches.any(|branch| leaves_open(branch, program, context)))
+        }
+        Expr::Match { scrutinee, arms, span } => {
+            if let Some(hint) = named::take_hint(expr, context) {
+                for arm in arms {
+                    named::set_hint(&arm.body, hint.clone(), context);
+                }
+            }
+            let ty = infer_match(scrutinee, arms, *span, program, context, reporter);
+            (ty, arms.iter().any(|arm| leaves_open(&arm.body, program, context)))
+        }
+        _ => unreachable!("only an `if` and a `match` have branches"),
+    };
+    if open && ty != Type::Error {
+        context.open_lets.branches.push((expr.node(), ty.clone()));
+    }
+    ty
 }
 
 fn infer_if(

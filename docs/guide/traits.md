@@ -59,6 +59,8 @@ fn main() {
   own.
 - The methods must be the type's own: those in its block, or in a `methods T { ... }`
   block of its module. On a `pub` type they must be `pub`.
+- `type Node: Eq + Hash;` in a trait is a type that each type gives, `type Node = string;`.
+  Generic code writes it `G::Node`, and it has the methods of its bounds.
 - There is no inheritance. Put a value in a field, or share behaviour in a trait.
 
 ## Generics

@@ -213,9 +213,9 @@ impl Placer {
     }
 
     fn members(&mut self, methods: &mut [FnDecl], consts: &mut [ConstDecl], assoc_types: &mut [AssocTypeDecl]) {
-        for AssocTypeDecl { name: _, default, span } in assoc_types {
+        for AssocTypeDecl { name: _, bounds, default, span } in assoc_types {
             self.span(span);
-            default.iter_mut().for_each(|ty| self.ty(ty));
+            bounds.iter_mut().chain(default).for_each(|ty| self.ty(ty));
         }
         consts.iter_mut().for_each(|constant| self.constant(constant));
         methods.iter_mut().for_each(|method| self.function(method));

@@ -1360,7 +1360,10 @@ called: the order of the imports never chooses.
 different bounds. A bound may fix an associated type: `I: Iter<Item = i64>` accepts an
 iterator whose `Item` is `i64`, and `Item = Self::Item` or `Item = B::Item` names the
 associated type of another parameter. A `where` clause may bound an associated type
-as well: `where I::Item: Ord`. A field of a struct or enum may have such a type,
+as well: `where I::Item: Ord`. A trait may bound its own, `type Node: Eq + Hash;`: a type
+satisfies the trait only with a `Node` that satisfies them, and wherever `G: Graph` holds,
+`G::Node: Eq + Hash` does too, with no `where`. This reaches one level: what the traits of
+those bounds require of their own associated types takes a `where`. A field of a struct or enum may have such a type,
 `last: Option<I::Item>`. The bounds of a struct or enum hold wherever its type is written
 or a value of it is built (`PACO-E0340`).
 

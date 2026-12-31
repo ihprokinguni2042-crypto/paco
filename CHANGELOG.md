@@ -52,6 +52,9 @@ prints it.
   `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
   the text with that many decimals. `collect` joins an iterator of `string` into one
   `string` ([#704](https://github.com/pacolang/paco/issues/704)).
+- A trait can say what its associated type satisfies, `type Node: Eq + Hash;`. Generic code
+  over the trait uses it without a `where`, and a type whose `Node` lacks a bound is
+  refused where it says so ([#707](https://github.com/pacolang/paco/issues/707)).
 - `drop(value)` drops a value before the end of its block, such as the last sender of a
   channel ([#702](https://github.com/pacolang/paco/issues/702)).
 - `char::from_u32(code)` gives the character of a code point, or `None`
@@ -79,6 +82,12 @@ prints it.
 
 ### Fixed
 
+- The build cache stays near its limit of 1 GiB however many programs run in a day. It was
+  checked once a day, and could fill the disk before that
+  ([#712](https://github.com/pacolang/paco/issues/712)).
+- `let names = if ready { load() } else { Vec::new() };` needs no type annotation: a branch
+  that leaves the type of its value open takes it from another, in a `match` too
+  ([#711](https://github.com/pacolang/paco/issues/711)).
 - `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
   constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
 - Calling a method added with `methods f64` no longer crashes the compiler

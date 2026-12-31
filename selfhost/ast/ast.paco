@@ -291,6 +291,8 @@ pub struct FnSignature {
 #[derive(Clone)]
 pub struct AssocTypeDecl {
     pub name: string,
+    /// `type Item: Eq + Hash;`, only in a trait.
+    pub bounds: Vec<Ty>,
     pub default: Option<Ty>,
     pub span: span::Span,
 }
