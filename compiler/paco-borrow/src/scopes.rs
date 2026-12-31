@@ -27,7 +27,7 @@ impl OpenScope {
 
 impl Program {
     pub(super) fn scope_role(&self, closure: &Expr) -> Option<ScopeRole> {
-        self.scope_roles.get(&std::ptr::from_ref(closure)).copied()
+        self.scope_roles.get(closure).copied()
     }
 }
 
@@ -109,7 +109,7 @@ pub(super) fn check_task(
     reporter: &mut Reporter,
 ) {
     let Expr::Closure { body, is_move, span, .. } = closure else { return };
-    let scopes = program.task_scopes.borrow().get(&std::ptr::from_ref(closure)).cloned().flatten();
+    let scopes = program.task_scopes.borrow().get(closure).cloned().flatten();
     let Some(scopes) = scopes else {
         if *is_move {
             check_move_captures(closure, body, *span, program, state, reporter);

@@ -514,7 +514,7 @@ fn comptime_variant(source: &str) -> String {
         file,
         &mut reporter,
     );
-    let module = paco_syntax::parse::parse_module(&tokens, &mut reporter).expect("conformance input parses");
+    let module = paco_syntax::parse::parse_unplaced(&tokens, &mut reporter).expect("conformance input parses");
     let mut arguments = Vec::new();
     for item in &module.items {
         let Item::Fn(function) = item else { continue };

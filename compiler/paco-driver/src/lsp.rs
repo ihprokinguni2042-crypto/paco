@@ -409,19 +409,15 @@ impl<W: Write> Server<W> {
             let (from, to) = (offset(&params["range"]["start"]), offset(&params["range"]["end"]));
             let mut actions = Vec::new();
             for found in &program.analysis.diagnostics {
-                let span = found.primary().span;
-                if span.file_id() != file || span.start() > to || span.end() < from {
+                let place = program.span(found.primary().span);
+                if place.file != file || place.start > to || place.end < from {
                     continue;
                 }
                 let mut offer = |title: &str, edits: Vec<(Span, &str)>| {
                     let edits: Vec<FileEdit> = edits
                         .into_iter()
                         .map(|(span, replacement)| FileEdit {
-                            range: FileRange {
-                                path: program.files[span.file_id().index()].clone(),
-                                start: span.start(),
-                                end: span.end(),
-                            },
+                            range: program.range(program.span(span)),
                             replacement: replacement.to_string(),
                         })
                         .collect();
@@ -447,8 +443,8 @@ impl<W: Write> Server<W> {
 
     fn diagnostic(&self, program: &Program, found: &Diagnostic) -> Value {
         let place = |span: Span| {
-            let text = program.text(span.file_id());
-            self.encoding.range(text, span.start(), span.end())
+            let place = program.span(span);
+            self.encoding.range(program.text(place.file), place.start, place.end)
         };
         let mut message = found.primary().message.clone();
         for note in found.notes() {

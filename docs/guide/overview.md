@@ -81,6 +81,9 @@ paco fmt --write main.paco    the only formatting there is
 paco test                     the #[test] functions of every _test.paco file
 ```
 
+For `paco explain`, diagnostic codes are case-insensitive and the `PACO-` prefix
+is optional.
+
 Then `paco run` to run the program, and `paco build --release` for the binary
 you ship. `paco check` takes a file, and in a project reads its whole module.
 

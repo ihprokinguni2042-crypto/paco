@@ -59,7 +59,7 @@ pub struct ShapeRow {
 
 #[derive(Default)]
 pub(crate) struct DimState {
-    pub(crate) hints: HashMap<*const Expr, Type>,
+    pub(crate) hints: NodeMap<Type>,
     depth: HashMap<String, usize>,
     names: Vec<(usize, String, Option<Type>)>,
     unclaimed: HashMap<String, String>,
@@ -622,19 +622,19 @@ pub(crate) fn set_hint(expr: &Expr, ty: Type, context: &mut FunctionContext<'_>)
     );
     // `Box::new(value)` makes a `Box<T>`, which then coerces to `Box<dyn Trait>`.
     if consumes && !matches!(ty, Type::Unknown | Type::Error) && crate::dyn_owner(&ty).is_none() {
-        context.dims.hints.insert(expr as *const Expr, ty);
+        context.dims.hints.insert(expr, ty);
     }
 }
 
 pub(crate) fn take_hint(expr: &Expr, context: &mut FunctionContext<'_>) -> Option<Type> {
-    context.dims.hints.remove(&(expr as *const Expr))
+    context.dims.hints.remove(expr)
 }
 
 /// `expr`'s hint, left in place: a numeric literal, or an operator over
 /// literals, is typed from it, and re-checking the same node must type it the
 /// same way.
 pub(crate) fn peek_hint(expr: &Expr, context: &FunctionContext<'_>) -> Option<Type> {
-    context.dims.hints.get(&(expr as *const Expr)).cloned()
+    context.dims.hints.get(expr).cloned()
 }
 
 /// Passes the target type on to the expression that produces the value.
@@ -836,7 +836,7 @@ pub(crate) fn bind_witness(statement: &LetStmt, program: &Program, context: &mut
     let (Pat::Ident(name, _), Some(value)) = (&statement.pattern, &statement.value) else { return };
     let dimension = match value {
         Expr::MethodCall { receiver, method, args, .. } if method == "dim" => {
-            let receiver_ty = program.types.borrow().get(&(receiver.as_ref() as *const Expr)).cloned();
+            let receiver_ty = program.types.borrow().get(receiver.as_ref()).cloned();
             let Some(receiver_ty) = receiver_ty else { return };
             let Some(type_name) = shaped_name(&receiver_ty, program) else { return };
             if program.methods.contains_key(&(type_name, "dim".to_string())) {
@@ -1074,7 +1074,7 @@ pub(crate) fn escape_fixes(
         let span = expr_span(value);
         diagnostic = diagnostic.with_fix(
             "forget the name explicitly with `.erase_dims()`",
-            vec![Edit::new(Span::new(span.file_id(), end, end), ".erase_dims()")],
+            vec![Edit::new(span.with_range(end, end), ".erase_dims()")],
         );
     }
     diagnostic
@@ -1195,7 +1195,7 @@ pub(crate) fn check_broadcast(
     };
     if let Some(problem) = problem {
         let receiver_end = expr_span(receiver).end();
-        let edit = Edit::new(Span::new(span.file_id(), receiver_end, span.end()), format!(".checked_{method}()"));
+        let edit = Edit::new(span.with_range(receiver_end, span.end()), format!(".checked_{method}()"));
         reporter.push(
             Diagnostic::error("PACO-E0346", span, format!("cannot prove this broadcast: {problem}")).with_fix(
                 format!("compare at run time with `.checked_{method}()`, which returns `Result`"),
@@ -1312,7 +1312,7 @@ pub(crate) fn operator_fixes(
     let text = format!(
         "{prelude}let {left_name}: {target} = {left_name}.with_dims(){suffix}; let {right_name}: {target} = {right_name}.with_dims(){suffix}; "
     );
-    let at = Span::new(statement.file_id(), statement.start(), statement.start());
+    let at = statement.with_range(statement.start(), statement.start());
     diagnostic = diagnostic.with_fix(
         format!("refine both operands once with `with_dims`: `{}`", text.trim_end()),
         vec![Edit::new(at, text)],
@@ -1382,7 +1382,7 @@ pub(crate) fn argument_fix(
     let suffix = try_suffix(program, context);
     let target = type_text(actual, &names, program);
     let text = format!("{prelude}let {name}: {target} = {name}.with_dims(){suffix}; ");
-    let at = Span::new(statement.file_id(), statement.start(), statement.start());
+    let at = statement.with_range(statement.start(), statement.start());
     diagnostic = diagnostic
         .with_fix(format!("refine `{name}` once with `with_dims`: `{}`", text.trim_end()), vec![Edit::new(at, text)]);
     diagnostic

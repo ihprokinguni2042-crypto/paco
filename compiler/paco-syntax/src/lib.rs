@@ -10,4 +10,5 @@ pub mod iteration;
 pub mod lengths;
 pub mod lex;
 pub mod parse;
+pub mod place;
 pub mod self_type;

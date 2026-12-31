@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use paco_span::{Node, NodeMap};
 use paco_syntax::ast::{
     EnumDecl, GenericParam, GenericParamKind, Item, MethodsBlock, Module, StructDecl, Ty, generic_names,
 };
@@ -73,15 +74,15 @@ fn collect_imported_decls<'a>(
 }
 
 /// For each name, the shortest name of the same declaration.
-fn shortest_names<T>(decls: &HashMap<String, &T>) -> HashMap<String, String> {
-    let mut shortest: HashMap<*const T, &String> = HashMap::new();
+fn shortest_names<T: Node>(decls: &HashMap<String, &T>) -> HashMap<String, String> {
+    let mut shortest: NodeMap<&String> = NodeMap::new();
     for (name, decl) in decls {
-        let best = shortest.entry(std::ptr::from_ref(*decl)).or_insert(name);
+        let best = shortest.get_or_insert_with(*decl, || name);
         if (name.len(), name) < (best.len(), best) {
             *best = name;
         }
     }
-    decls.iter().map(|(name, decl)| (name.clone(), shortest[&std::ptr::from_ref(*decl)].clone())).collect()
+    decls.iter().map(|(name, decl)| (name.clone(), shortest.get(*decl).map_or(name, |best| *best).clone())).collect()
 }
 
 /// No RFC specifies a concrete number (RFC 0020, shape generics's own "configurable cap"
@@ -127,7 +128,7 @@ fn target_params(target: &Ty) -> Vec<String> {
 fn differentiable_blocks<'a>(
     module: &'a Module,
     struct_decls: &HashMap<String, &'a StructDecl>,
-) -> Vec<(*const StructDecl, &'a MethodsBlock)> {
+) -> Vec<(&'a StructDecl, &'a MethodsBlock)> {
     let own = |name: &str| {
         module.items.iter().find_map(|item| match item {
             Item::Struct(decl) if decl.name == name => Some(decl),
@@ -143,7 +144,7 @@ fn differentiable_blocks<'a>(
         }
         let bare = if let [name] = &path[..] { own(name) } else { None };
         let decl = bare.or_else(|| struct_decls.get(&path.join("::")).copied())?;
-        Some((std::ptr::from_ref(decl), block))
+        Some((decl, block))
     });
     blocks.collect()
 }
@@ -156,10 +157,10 @@ pub struct TypeLayouts<'a> {
     struct_decls: HashMap<String, &'a StructDecl>,
     enum_decls: HashMap<String, &'a EnumDecl>,
     /// Enums with a `#[repr]`, by declaration.
-    enum_reprs: HashMap<*const EnumDecl, EnumRepr>,
+    enum_reprs: NodeMap<EnumRepr>,
     extra_drops: HashSet<String>,
     /// The blocks `methods T: autodiff::Differentiable`, by `T`'s declaration.
-    differentiable: HashMap<*const StructDecl, &'a MethodsBlock>,
+    differentiable: NodeMap<&'a MethodsBlock>,
     /// The one name `canonical` uses for each struct and enum name.
     canonical_names: HashMap<String, String>,
     struct_cache: RefCell<HashMap<InstantiationKey, StructInfo>>,
@@ -197,18 +198,20 @@ impl<'a> TypeLayouts<'a> {
                 _ => None,
             })
             .collect();
-        let differentiable = std::iter::once(module)
-            .chain(imports.iter().map(|(_, imported)| *imported))
-            .flat_map(|module| differentiable_blocks(module, &struct_decls))
-            .collect();
-        let mut enum_reprs = HashMap::new();
+        let mut differentiable = NodeMap::new();
+        for module in std::iter::once(module).chain(imports.iter().map(|(_, imported)| *imported)) {
+            for (decl, block) in differentiable_blocks(module, &struct_decls) {
+                differentiable.insert(decl, block);
+            }
+        }
+        let mut enum_reprs = NodeMap::new();
         for module in std::iter::once(module).chain(imports.iter().map(|(_, imported)| *imported)) {
             let consts = module_consts(module);
             for item in &module.items {
                 if let Item::Enum(decl) = item
                     && let Ok(Some(repr)) = enum_repr(decl, &consts)
                 {
-                    enum_reprs.insert(std::ptr::from_ref(decl), repr);
+                    enum_reprs.insert(decl, repr);
                 }
             }
         }
@@ -292,7 +295,7 @@ impl<'a> TypeLayouts<'a> {
     }
 
     fn enum_repr(&self, name: &str) -> Option<&EnumRepr> {
-        self.enum_reprs.get(&std::ptr::from_ref(*self.enum_decls.get(name)?))
+        self.enum_reprs.get(*self.enum_decls.get(name)?)
     }
 
     /// The integer type an enum with a `#[repr]` is stored as.
@@ -365,7 +368,7 @@ impl<'a> TypeLayouts<'a> {
     /// block, with the struct's type arguments applied.
     pub fn struct_tangent(&self, name: &str, type_args: &[Type]) -> Option<Type> {
         let decl = self.struct_decls.get(name)?;
-        let block = self.differentiable.get(&std::ptr::from_ref(*decl));
+        let block = self.differentiable.get(*decl);
         let (members, generics) = match block {
             Some(block) => (&block.assoc_types, target_params(&block.target)),
             None => (&decl.assoc_types, generic_names(&decl.generics)),

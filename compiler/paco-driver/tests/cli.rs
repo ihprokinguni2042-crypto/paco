@@ -143,15 +143,15 @@ fn main() {{
 }
 
 #[test]
-fn explain_prints_the_registry_entry_with_or_without_the_prefix() {
-    for code in ["E0342", "PACO-E0342"] {
+fn explain_accepts_case_insensitive_codes_with_optional_prefix() {
+    for code in ["E0342", "e0342", "PACO-E0342", "paco-e0342"] {
         let output = run(Cli::try_parse_from(["paco", "explain", code]).unwrap()).unwrap();
         assert!(output.stdout.starts_with("PACO-E0342: cannot prove these dimensions are equal"), "{}", output.stdout);
         assert!(output.stdout.contains("polynomial normal forms"), "{}", output.stdout);
         assert!(output.stdout.contains("Fix: "), "{}", output.stdout);
         assert!(output.stdout.contains("0020-shape-generics.md"), "{}", output.stdout);
     }
-    let error = run(Cli::try_parse_from(["paco", "explain", "E9999"]).unwrap()).unwrap_err();
+    let error = run(Cli::try_parse_from(["paco", "explain", "e9999"]).unwrap()).unwrap_err();
     assert!(error.contains("unknown diagnostic code `PACO-E9999`"), "{error}");
 }
 

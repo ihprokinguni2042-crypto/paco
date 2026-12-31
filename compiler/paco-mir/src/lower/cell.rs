@@ -225,9 +225,9 @@ impl Lowerer<'_> {
     /// Lowers `then` with `expr`, a receiver or a field base, standing for a
     /// `&` of the value in the `Rc`s and `Arc`s around it.
     pub(super) fn through_shared<R>(&mut self, expr: &Expr, then: impl FnOnce(&mut Self) -> R) -> R {
-        let key = std::ptr::from_ref(expr);
-        let count = match self.typed.seen_through().get(&key) {
-            Some(count) if !self.seen_through.contains_key(&key) => *count,
+        let key = expr.node();
+        let count = match self.typed.seen_through().get(key) {
+            Some(count) if !self.seen_through.contains_key(key) => *count,
             _ => return then(self),
         };
         let mut handle = self.lower_handle_receiver(expr);
@@ -264,9 +264,11 @@ impl Lowerer<'_> {
             ty = strip_borrow(&value_ty).clone();
         }
         let result = then(self);
-        self.evaluated_places.remove(&key);
-        self.evaluated_places.extend(previous.map(|place| (key, place)));
-        self.seen_through.remove(&key);
+        self.evaluated_places.remove(key);
+        if let Some(place) = previous {
+            self.evaluated_places.insert(key, place);
+        }
+        self.seen_through.remove(key);
         result
     }
 }

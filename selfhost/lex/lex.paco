@@ -1,0 +1,451 @@
+module lex;
+
+use pacoc/diag;
+use pacoc/span;
+use stdlib::string;
+
+#[derive(Clone)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub lexeme: string,
+    pub span: span::Span,
+}
+
+#[derive(Copy, Clone, Eq)]
+pub enum CommentKind {
+    Line,
+    Block,
+    Doc,
+}
+
+/// A comment the lexer found, with the exact source text (only a line
+/// comment's trailing whitespace is trimmed).
+pub struct Comment {
+    pub kind: CommentKind,
+    pub text: string,
+    pub span: span::Span,
+}
+
+/// Lexes `source`, returning the tokens and the comments separately.
+pub fn lex_with_comments(
+    source: &string,
+    file_id: span::FileId,
+    reporter: &mut diag::Reporter,
+) -> (Vec<Token>, Vec<Comment>) {
+    let mut lexer = Lexer {
+        source: source.to_bytes(),
+        file_id,
+        reporter,
+        tokens: Vec::new(),
+        comments: Vec::new(),
+        offset: 0
+    };
+    lexer.run();
+    let Lexer { tokens, comments, .. } = lexer;
+    (tokens, comments)
+}
+
+pub fn lex(source: &string, file_id: span::FileId, reporter: &mut diag::Reporter) -> Vec<Token> {
+    let (tokens, _) = lex_with_comments(source, file_id, reporter);
+    tokens
+}
+
+struct Lexer {
+    source: []u8,
+    file_id: span::FileId,
+    reporter: &mut diag::Reporter,
+    tokens: Vec<Token>,
+    comments: Vec<Comment>,
+    offset: i64,
+
+    fn run(&mut self) {
+        while !self.is_at_end() {
+            self.scan_token();
+        }
+        self.push(TokenKind::Eof, self.offset);
+    }
+
+    fn scan_token(&mut self) {
+        let start = self.offset;
+        let ch = match self.advance() {
+            Some(ch) => ch,
+            None => { return; }
+        };
+        match ch {
+            '(' => self.push(TokenKind::LeftParen, start),
+            ')' => self.push(TokenKind::RightParen, start),
+            '{' => self.push(TokenKind::LeftBrace, start),
+            '}' => self.push(TokenKind::RightBrace, start),
+            '[' => self.push(TokenKind::LeftBracket, start),
+            ']' => self.push(TokenKind::RightBracket, start),
+            ',' => self.push(TokenKind::Comma, start),
+            '.' => {
+                if self.match_char('.') {
+                    if self.match_char('=') {
+                        self.push(TokenKind::DotDotEqual, start);
+                    } else if self.match_char('.') {
+                        self.push(TokenKind::DotDotDot, start);
+                    } else {
+                        self.push(TokenKind::DotDot, start);
+                    }
+                } else {
+                    self.push(TokenKind::Dot, start);
+                }
+            }
+            ':' if self.match_char(':') => self.push(TokenKind::ColonColon, start),
+            ':' => self.push(TokenKind::Colon, start),
+            ';' => self.push(TokenKind::Semicolon, start),
+            '+' if self.match_char('=') => self.push(TokenKind::PlusEqual, start),
+            '+' => self.push(TokenKind::Plus, start),
+            '*' if self.match_char('=') => self.push(TokenKind::StarEqual, start),
+            '*' => self.push(TokenKind::Star, start),
+            '%' if self.match_char('=') => self.push(TokenKind::PercentEqual, start),
+            '%' => self.push(TokenKind::Percent, start),
+            '-' if self.match_char('>') => self.push(TokenKind::Arrow, start),
+            '-' if self.match_char('=') => self.push(TokenKind::MinusEqual, start),
+            '-' => self.push(TokenKind::Minus, start),
+            '!' if self.match_char('=') => self.push(TokenKind::BangEqual, start),
+            '!' => self.push(TokenKind::Bang, start),
+            '=' if self.match_char('=') => self.push(TokenKind::EqualEqual, start),
+            '=' if self.match_char('>') => self.push(TokenKind::FatArrow, start),
+            '=' => self.push(TokenKind::Equal, start),
+            // `<<` and `>>` stay two tokens (the parser joins them) so nested
+            // generics close one `>` at a time; `<<=` and `>>=` are one.
+            '<' if self.peek() == Some('<') && self.peek_next() == Some('=') => {
+                self.advance();
+                self.advance();
+                self.push(TokenKind::LessLessEqual, start);
+            }
+            '<' if self.match_char('=') => self.push(TokenKind::LessEqual, start),
+            '<' => self.push(TokenKind::Less, start),
+            '>' if self.peek() == Some('>') && self.peek_next() == Some('=') => {
+                self.advance();
+                self.advance();
+                self.push(TokenKind::GreaterGreaterEqual, start);
+            }
+            '>' if self.match_char('=') => self.push(TokenKind::GreaterEqual, start),
+            '>' => self.push(TokenKind::Greater, start),
+            '&' if self.match_char('&') => self.push(TokenKind::AndAnd, start),
+            '&' if self.match_char('=') => self.push(TokenKind::AmpersandEqual, start),
+            '&' => self.push(TokenKind::Ampersand, start),
+            '|' if self.match_char('|') => self.push(TokenKind::OrOr, start),
+            '|' if self.match_char('=') => self.push(TokenKind::PipeEqual, start),
+            '|' => self.push(TokenKind::Pipe, start),
+            '@' => self.push(TokenKind::At, start),
+            '?' => self.push(TokenKind::Question, start),
+            '#' => self.push(TokenKind::Hash, start),
+            '^' if self.match_char('=') => self.push(TokenKind::CaretEqual, start),
+            '^' => self.push(TokenKind::Caret, start),
+            '~' => self.push(TokenKind::Tilde, start),
+            '/' if self.match_char('/') => self.line_comment(start),
+            '/' if self.match_char('*') => self.block_comment(start),
+            '/' if self.match_char('=') => self.push(TokenKind::SlashEqual, start),
+            '/' => self.push(TokenKind::Slash, start),
+            '"' => self.string(start),
+            '\'' if self.looks_like_char_literal() => self.char_literal(start),
+            '\'' if self.peek_is(is_identifier_start) => self.lifetime(start),
+            _ if is_ascii_whitespace(ch) => {}
+            '0'..='9' => self.number(start),
+            _ if is_identifier_start(ch) => self.identifier(start),
+            _ => {
+                self.push(TokenKind::Error, start);
+                self.error("PACO-E0100", start, self.offset, "invalid character `" + ch.to_string() + "`");
+            }
+        }
+    }
+
+    fn string(&mut self, start: i64) {
+        let mut escapes: Vec<i64> = Vec::new();
+        while let Some(ch) = self.peek() {
+            match ch {
+                '\\' => {
+                    escapes.push(self.offset);
+                    self.advance();
+                    self.advance();
+                }
+                '"' => break,
+                _ => {
+                    self.advance();
+                }
+            }
+        }
+
+        if self.is_at_end() {
+            self.push(TokenKind::Error, start);
+            self.error("PACO-E0101", start, self.offset, "unterminated string");
+            return;
+        }
+
+        self.advance();
+        for escape in &escapes {
+            self.check_escape(*escape, '"');
+        }
+        self.push(TokenKind::String, start);
+    }
+
+    /// `PACO-E0105`: the escape at `start`, in a literal delimited by `delimiter`,
+    /// has to be one the language defines.
+    fn check_escape(&mut self, start: i64, delimiter: char) {
+        let Escape { value, len } = read_escape(&self.source, start, self.offset, delimiter);
+        let message = match value {
+            Ok(_) => { return; }
+            Err(message) => message,
+        };
+        let span = span::Span::new(self.file_id, start, start + len);
+        let known = "the escapes are `\\n`, `\\t`, `\\r`, `\\0`, `\\\\`, `\\" + delimiter.to_string() + "` and `\\u{...}`";
+        self.reporter.push(diag::Diagnostic::error("PACO-E0105", span, message).with_note(known));
+    }
+
+    fn number(&mut self, start: i64) {
+        if self.source[start] as char == '0' {
+            let radix = match self.peek() {
+                Some('x' | 'X') => 16,
+                Some('o' | 'O') => 8,
+                Some('b' | 'B') => 2,
+                _ => 0,
+            };
+            if radix != 0 {
+                self.advance();
+                self.prefixed_digits(start, radix);
+                return;
+            }
+        }
+
+        self.decimal_digits();
+        self.check_no_trailing_separator(start);
+
+        let mut kind = TokenKind::Integer;
+        let fraction = match self.peek_next() {
+            Some('0'..='9') => true,
+            _ => false,
+        };
+        if self.peek() == Some('.') && fraction {
+            kind = TokenKind::Float;
+            self.advance();
+            self.decimal_digits();
+            self.check_no_trailing_separator(start);
+        }
+        if self.at_exponent() {
+            kind = TokenKind::Float;
+            self.advance();
+            if let Some('+' | '-') = self.peek() {
+                self.advance();
+            }
+            self.decimal_digits();
+            self.check_no_trailing_separator(start);
+        }
+
+        self.push(kind, start);
+    }
+
+    /// Whether an exponent (`e9`, `E+9`, `e-3`) comes next.
+    fn at_exponent(&self) -> bool {
+        let digits = match self.peek() {
+            Some('e' | 'E') => match self.peek_next() {
+                Some('+' | '-') => self.offset + 2,
+                _ => self.offset + 1,
+            },
+            _ => { return false; }
+        };
+        match char_at(&self.source, digits, self.source.len()) {
+            Some('0'..='9') => true,
+            _ => false,
+        }
+    }
+
+    fn decimal_digits(&mut self) {
+        while let Some('0'..='9' | '_') = self.peek() {
+            self.advance();
+        }
+    }
+
+    /// The digits of a `0x`/`0o`/`0b` literal, `self.offset` already past the
+    /// prefix letter: every ASCII alphanumeric character and `_` belongs to
+    /// the literal (so a later token boundary can't accidentally swallow
+    /// part of it), with a `PACO-E0103` for each one not a valid digit of
+    /// `radix`, on top of the shared leading/trailing `_` check.
+    fn prefixed_digits(&mut self, start: i64, radix: i64) {
+        let digits_start = self.offset;
+        if self.peek() == Some('_') {
+            let message = "a numeric literal can't start with a `_` separator";
+            self.error("PACO-E0104", self.offset, self.offset + 1, message);
+        }
+        while let Some(ch) = self.peek() {
+            if !is_identifier_continue(ch) {
+                break;
+            }
+            self.advance();
+            if ch != '_' && digit_value(ch, radix).is_none() {
+                let message = "`" + ch.to_string() + "` is not a valid base-" + radix.to_string() + " digit";
+                self.error("PACO-E0103", self.offset - 1, self.offset, message);
+            }
+        }
+        if self.offset == digits_start {
+            let message = "expected at least one base-" + radix.to_string() + " digit";
+            self.error("PACO-E0103", start, self.offset, message);
+        }
+        self.check_no_trailing_separator(start);
+        self.push(TokenKind::Integer, start);
+    }
+
+    /// `PACO-E0104`: a numeric literal's separator can't be its first digit
+    /// (checked at the call site right after a prefix, where one exists) or
+    /// its last.
+    fn check_no_trailing_separator(&mut self, start: i64) {
+        if self.source[self.offset - 1] as char == '_' {
+            let message = "a numeric literal can't end with a `_` separator";
+            self.error("PACO-E0104", self.offset - 1, self.offset, message);
+        }
+    }
+
+    fn identifier(&mut self, start: i64) {
+        while self.peek_is(is_identifier_continue) {
+            self.advance();
+        }
+        let kind = keyword(&text_between(&self.source, start, self.offset));
+        self.push(kind, start);
+    }
+
+    fn lifetime(&mut self, start: i64) {
+        while self.peek_is(is_identifier_continue) {
+            self.advance();
+        }
+        self.push(TokenKind::Lifetime, start);
+    }
+
+    /// Disambiguates `'a'` (a char literal) from `'a` (a lifetime, e.g.
+    /// `&'a string`) by lookahead: a char literal's content is either a
+    /// `\`-escape followed immediately by a closing `'`, or a single
+    /// character followed immediately by a closing `'`. A lifetime's
+    /// identifier is not immediately followed by a closing `'`.
+    fn looks_like_char_literal(&self) -> bool {
+        match self.peek() {
+            Some('\\') => {
+                let escape = read_escape(&self.source, self.offset, self.source.len(), '\'');
+                self.char_at(self.offset + escape.len) == Some('\'')
+            }
+            Some('\'') | None => false,
+            Some(_) => self.peek_next() == Some('\''),
+        }
+    }
+
+    fn char_literal(&mut self, start: i64) {
+        let content = self.offset;
+        let escaped = self.peek() == Some('\\');
+        if escaped {
+            self.offset += read_escape(&self.source, content, self.source.len(), '\'').len;
+        } else {
+            self.advance();
+        }
+        self.advance();
+        if escaped {
+            self.check_escape(content, '\'');
+        }
+        self.push(TokenKind::Char, start);
+    }
+
+    fn line_comment(&mut self, start: i64) {
+        while !self.is_at_end() && self.peek() != Some('\n') {
+            self.advance();
+        }
+        let text = text_between(&self.source, start, self.offset).trim_end().clone();
+        let is_doc = text.starts_with(&"///") && !text.starts_with(&"////");
+        let kind = if is_doc { CommentKind::Doc } else { CommentKind::Line };
+        self.comments.push(Comment { kind, text, span: self.span_from(start) });
+    }
+
+    fn block_comment(&mut self, start: i64) {
+        while !self.is_at_end() {
+            if self.peek() == Some('*') && self.peek_next() == Some('/') {
+                self.advance();
+                self.advance();
+                let text = text_between(&self.source, start, self.offset);
+                self.comments.push(Comment { kind: CommentKind::Block, text, span: self.span_from(start) });
+                return;
+            }
+            self.advance();
+        }
+        self.error("PACO-E0102", start, self.offset, "unterminated block comment");
+    }
+
+    fn push(&mut self, kind: TokenKind, start: i64) {
+        let lexeme = text_between(&self.source, start, self.offset);
+        self.tokens.push(Token { kind, lexeme, span: self.span_from(start) });
+    }
+
+    fn error(&mut self, code: string, start: i64, end: i64, message: string) {
+        let span = span::Span::new(self.file_id, start, end);
+        self.reporter.push(diag::Diagnostic::error(code, span, message));
+    }
+
+    fn span_from(&self, start: i64) -> span::Span {
+        span::Span::new(self.file_id, start, self.offset)
+    }
+
+    fn advance(&mut self) -> Option<char> {
+        let ch = self.peek();
+        if let Some(ch) = ch {
+            self.offset += len_utf8(ch);
+        }
+        ch
+    }
+
+    fn match_char(&mut self, expected: char) -> bool {
+        if self.peek() != Some(expected) {
+            return false;
+        }
+        self.advance();
+        true
+    }
+
+    fn char_at(&self, offset: i64) -> Option<char> {
+        char_at(&self.source, offset, self.source.len())
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.char_at(self.offset)
+    }
+
+    fn peek_next(&self) -> Option<char> {
+        match self.peek() {
+            Some(ch) => self.char_at(self.offset + len_utf8(ch)),
+            None => None,
+        }
+    }
+
+    fn peek_is(&self, test: fn(char) -> bool) -> bool {
+        match self.peek() {
+            Some(ch) => test(ch),
+            None => false,
+        }
+    }
+
+    fn is_at_end(&self) -> bool {
+        self.offset >= self.source.len()
+    }
+}
+
+fn is_ascii_whitespace(ch: char) -> bool {
+    match ch {
+        ' ' | '\t' | '\n' | '\r' | '\u{c}' => true,
+        _ => false,
+    }
+}
+
+fn is_identifier_start(ch: char) -> bool {
+    match ch {
+        'a'..='z' | 'A'..='Z' | '_' => true,
+        _ => false,
+    }
+}
+
+fn is_identifier_continue(ch: char) -> bool {
+    is_ascii_alphanumeric(ch) || ch == '_'
+}
+
+fn is_ascii_alphanumeric(ch: char) -> bool {
+    match ch {
+        'a'..='z' | 'A'..='Z' | '0'..='9' => true,
+        _ => false,
+    }
+}

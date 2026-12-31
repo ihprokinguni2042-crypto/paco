@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use paco_diag::Severity;
-use paco_span::FileId;
+use paco_span::{FileId, Span};
 
 use super::{Analysis, Def, DefId, Kind, OpenFiles, Use, analyze, canonical, same_module_files};
 use crate::{declared_module, is_test_file, parent_dir, project_root};
@@ -42,6 +42,12 @@ impl Program {
 
     pub(crate) fn text(&self, file: FileId) -> &str {
         self.analysis.sources.source(file).unwrap_or("")
+    }
+
+    /// The bytes of its file that a diagnostic is about.
+    pub(crate) fn span(&self, span: Span) -> super::Place {
+        let span = self.analysis.sources.in_file(span).unwrap_or(span);
+        super::Place { file: span.file_id(), start: span.start(), end: span.end() }
     }
 
     pub(crate) fn range(&self, place: super::Place) -> FileRange {

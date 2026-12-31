@@ -1,0 +1,93 @@
+module ast;
+
+use pacoc/span;
+
+pub methods Expr {
+    pub fn span(&self) -> span::Span {
+        match self {
+            Expr::Literal(_, span) => *span,
+            Expr::Ident(_, span) => *span,
+            Expr::Block(block) => block.span,
+            Expr::Unsafe(_, span) => *span,
+            Expr::If { span, .. } => *span,
+            Expr::Loop { span, .. } => *span,
+            Expr::While { span, .. } => *span,
+            Expr::Match { span, .. } => *span,
+            Expr::Call { span, .. } => *span,
+            Expr::MethodCall { span, .. } => *span,
+            Expr::AssociatedCall { span, .. } => *span,
+            Expr::Binary { span, .. } => *span,
+            Expr::Unary { span, .. } => *span,
+            Expr::Assign { span, .. } => *span,
+            Expr::Field { span, .. } => *span,
+            Expr::Index { span, .. } => *span,
+            Expr::Try { span, .. } => *span,
+            Expr::Cast { span, .. } => *span,
+            Expr::Return(_, span) => *span,
+            Expr::Break(_, span) => *span,
+            Expr::Continue(span) => *span,
+            Expr::Spawn { span, .. } => *span,
+            Expr::Closure { span, .. } => *span,
+            Expr::Select { span, .. } => *span,
+            Expr::Comptime { span, .. } => *span,
+            Expr::Quote(_, span) => *span,
+            Expr::Splice(_, span) => *span,
+            Expr::Yield(_, span) => *span,
+            Expr::StructLiteral { span, .. } => *span,
+            Expr::Borrow { span, .. } => *span,
+            Expr::Tuple(_, span) => *span,
+            Expr::Array(_, span) => *span,
+            Expr::ArrayRepeat { span, .. } => *span,
+        }
+    }
+
+    pub fn is_block_like(&self) -> bool {
+        match self {
+            Expr::Block(_) | Expr::Unsafe(_, _) | Expr::If { .. } | Expr::Loop { .. } | Expr::While { .. } => true,
+            Expr::Match { .. } | Expr::Select { .. } | Expr::Comptime { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+pub methods Pat {
+    pub fn span(&self) -> span::Span {
+        match self {
+            Pat::Ident(_, span) => *span,
+            Pat::Wildcard(span) => *span,
+            Pat::Literal(_, span) => *span,
+            Pat::Tuple(_, span) => *span,
+            Pat::Struct { span, .. } => *span,
+            Pat::Enum { span, .. } => *span,
+            Pat::Range { span, .. } => *span,
+            Pat::Or(_, span) => *span,
+            Pat::Binding { span, .. } => *span,
+            Pat::Reference { span, .. } => *span,
+            Pat::Splice(_, span) => *span,
+        }
+    }
+}
+
+pub methods Ty {
+    pub fn span(&self) -> span::Span {
+        match self {
+            Ty::Path(_, span) => *span,
+            Ty::Generic { span, .. } => *span,
+            Ty::Tuple(_, span) => *span,
+            Ty::Slice(_, span) => *span,
+            Ty::Array(_, span) => *span,
+            Ty::Borrow { span, .. } => *span,
+            Ty::RawPointer { span, .. } => *span,
+            Ty::Dyn { span, .. } => *span,
+            Ty::Fn { span, .. } => *span,
+            Ty::Infer(span) => *span,
+            Ty::Never(span) => *span,
+            Ty::Const(_, span) => *span,
+            Ty::DynDim(span) => *span,
+            Ty::Expand(_, span) => *span,
+            Ty::AssocBinding(_, _, span) => *span,
+            Ty::Existential(_, span) => *span,
+            Ty::Splice(_, span) => *span,
+        }
+    }
+}

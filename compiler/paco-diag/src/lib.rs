@@ -232,7 +232,7 @@ impl Reporter {
     pub fn emit_to_string(&self, sources: &SourceMap) -> String {
         let mut output = String::new();
         let _adapter_marker = Color::Red;
-        for diagnostic in self.sorted() {
+        for diagnostic in self.sorted(sources) {
             render_diagnostic(&mut output, sources, &diagnostic);
         }
         output
@@ -241,13 +241,13 @@ impl Reporter {
     /// One JSON object per diagnostic and line, for tools and agents.
     pub fn emit_json(&self, sources: &SourceMap) -> String {
         let mut output = String::new();
-        for diagnostic in self.sorted() {
+        for diagnostic in self.sorted(sources) {
             render_json(&mut output, sources, &diagnostic);
         }
         output
     }
 
-    fn sorted(&self) -> Vec<Diagnostic> {
+    fn sorted(&self, sources: &SourceMap) -> Vec<Diagnostic> {
         let mut diagnostics = self.diagnostics.clone();
         for text in diagnostics.iter_mut().flat_map(Diagnostic::texts_mut) {
             for (name, written) in &self.written_names {
@@ -257,12 +257,8 @@ impl Reporter {
             }
         }
         diagnostics.sort_by_key(|diagnostic| {
-            (
-                diagnostic.primary.span.file_id(),
-                diagnostic.primary.span.start(),
-                diagnostic.primary.span.end(),
-                diagnostic.code.clone(),
-            )
+            let span = sources.in_file(diagnostic.primary.span).unwrap_or(diagnostic.primary.span);
+            (span.file_id(), span.start(), span.end(), diagnostic.code.clone())
         });
         diagnostics
     }
@@ -289,8 +285,8 @@ fn json_string(text: &str) -> String {
 }
 
 fn json_location(sources: &SourceMap, span: Span) -> String {
-    match sources.location(span) {
-        Ok(location) => format!(
+    match sources.location(span).ok().zip(sources.in_file(span)) {
+        Some((location, span)) => format!(
             "\"file\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{},\"start\":{},\"end\":{}",
             json_string(&location.file_name),
             location.start.line,
@@ -300,7 +296,7 @@ fn json_location(sources: &SourceMap, span: Span) -> String {
             span.start(),
             span.end()
         ),
-        Err(_) => "\"file\":null,\"line\":null,\"column\":null,\"end_line\":null,\"end_column\":null,\"start\":null,\
+        None => "\"file\":null,\"line\":null,\"column\":null,\"end_line\":null,\"end_column\":null,\"start\":null,\
                    \"end\":null"
             .to_string(),
     }
@@ -323,11 +319,12 @@ fn render_json(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic
                 .edits
                 .iter()
                 .map(|edit| {
-                    let file = sources.file_name(edit.span.file_id()).map_or("null".to_string(), json_string);
+                    let span = sources.in_file(edit.span).unwrap_or(edit.span);
+                    let file = sources.file_name(span.file_id()).map_or("null".to_string(), json_string);
                     format!(
                         "{{\"file\":{file},\"start\":{},\"end\":{},\"replacement\":{}}}",
-                        edit.span.start(),
-                        edit.span.end(),
+                        span.start(),
+                        span.end(),
                         json_string(&edit.replacement)
                     )
                 })
