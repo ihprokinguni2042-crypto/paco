@@ -1,0 +1,32 @@
+module main;
+
+fn load() -> Vec<string> {
+    ["a", "b"].into_iter().collect()
+}
+
+fn main() {
+    let ready = true;
+    // Another type is still a mismatch.
+    let other = if ready {
+        load()
+    } else {
+        Map::new()
+    };
+    let numbers: Vec<i64> = if ready {
+        load()
+    } else {
+        Vec::new()
+    };
+    let names = if ready {
+        load()
+    } else {
+        Vec::new()
+    };
+    names.push(1);
+    // Neither branch says what it holds, and nothing uses it.
+    let open = if ready {
+        Vec::new()
+    } else {
+        Vec::new()
+    };
+}

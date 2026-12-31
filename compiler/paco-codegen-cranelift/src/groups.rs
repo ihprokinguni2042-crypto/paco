@@ -12,10 +12,11 @@ use cranelift_codegen::isa::TargetIsa;
 use cranelift_module::{DataDescription, Linkage, Module};
 use cranelift_object::ObjectModule;
 use paco_mir::glue::{next_types, unresolved, user_drop_fns};
-use paco_mir::{Body, Fingerprint, LOCATION_SIZE, Positions, Profile, SourceLocator, Target, TypeLayouts};
+use paco_mir::{Body, Fingerprint, LOCATION_SIZE, Profile, SourceLocator, Target, TypeLayouts};
 use paco_span::Span;
 use paco_types::Type;
 
+use crate::debug::Lines;
 use crate::{Extern, PanicData, debug, define_all, target_isa_with};
 
 /// A program has at most this many groups.
@@ -110,7 +111,7 @@ struct Needs<'a> {
     user_drops: HashMap<Type, &'a str>,
 }
 
-/// A function in the object of positions: its symbol, its [`Positions`] and
+/// A function in the object of positions: its symbol, its [`paco_mir::Positions`] and
 /// its code.
 pub type Placed<'p> = (&'p str, &'p [Span], &'p FunctionCode);
 
@@ -184,12 +185,6 @@ impl<'a> Groups<'a> {
         self.groups[group].1.iter().map(|index| &self.bodies[*index])
     }
 
-    /// Mach-O's line tables are collected from the object with the code, so
-    /// there a group has its positions, and its key too.
-    pub fn holds_lines(&self) -> bool {
-        self.debug && self.isa.triple().binary_format == target_lexicon::BinaryFormat::Macho
-    }
-
     fn needs(
         &self,
         settings: &str,
@@ -204,9 +199,6 @@ impl<'a> Groups<'a> {
             let (name, body) = &self.bodies[*index];
             key.text(name);
             key.body(body, |span| self.locator.locate(span).is_some());
-            if self.holds_lines() {
-                self.hash_lines(&mut key, body);
-            }
         }
         let mut imports = BTreeMap::new();
         let mut used_externs = Vec::new();
@@ -260,15 +252,6 @@ impl<'a> Groups<'a> {
         Needs { key: key.finish(), imports: imports.into_iter().collect(), externs: used_externs, user_drops: drops }
     }
 
-    fn hash_lines(&self, key: &mut Fingerprint, body: &Body) {
-        for span in Positions::of(body).spans() {
-            let (file, line, column) = self.locator.locate(*span).unwrap_or_default();
-            key.text(file);
-            key.number(u64::from(line));
-            key.number(u64::from(column));
-        }
-    }
-
     fn module(&self) -> Result<ObjectModule, String> {
         let mut builder =
             cranelift_object::ObjectBuilder::new(self.isa.clone(), "paco", cranelift_module::default_libcall_names())
@@ -296,34 +279,27 @@ impl<'a> Groups<'a> {
             Some(&needs.user_drops),
             &mut panics,
         )?;
-        let mut product = module.finish();
-        let (ids, functions): (Vec<_>, Vec<_>) = panics.functions.into_iter().unzip();
-        let holds_lines = self.holds_lines();
-        if holds_lines {
-            let positions: Vec<_> = bodies.iter().map(|(_, body)| Positions::of(body)).collect();
-            let lines = self.lines(positions.iter().map(Positions::spans).zip(&functions));
-            debug::emit(&mut product, &ids.into_iter().zip(lines).collect::<Vec<_>>())?;
-        }
-        let mut object = product.emit().map_err(|error| error.to_string())?;
-        if holds_lines {
-            debug::place_macho_debug_addresses(&mut object)?;
-        }
+        let functions = panics.functions.into_iter().map(|(_, code)| code).collect();
+        let object = module.finish().emit().map_err(|error| error.to_string())?;
         Ok(Code { object, functions })
     }
 
-    /// The lines of each function, for its line table.
-    fn lines<'f>(
-        &self,
-        functions: impl Iterator<Item = (&'f [Span], &'f FunctionCode)>,
-    ) -> Vec<debug::FunctionLines<'_>> {
-        functions
-            .map(|(spans, code)| {
-                let place = |(offset, position): &(u32, u32)| {
-                    Some((*offset, self.locator.locate(*spans.get(*position as usize)?)?))
-                };
-                debug::FunctionLines { size: code.size, rows: code.rows.iter().filter_map(place).collect() }
-            })
-            .collect()
+    fn is_macho(&self) -> bool {
+        self.isa.triple().binary_format == target_lexicon::BinaryFormat::Macho
+    }
+
+    /// Where the code of `function` comes from.
+    fn lines_of(&self, (_, spans, code): &Placed<'_>) -> debug::FunctionLines<'a> {
+        let place =
+            |(offset, position): &(u32, u32)| Some((*offset, self.locator.locate(*spans.get(*position as usize)?)?));
+        debug::FunctionLines { size: code.size, rows: code.rows.iter().filter_map(place).collect() }
+    }
+
+    /// The debug information of a program that the object of
+    /// [`Groups::positions`] has none for, to write after the link.
+    pub fn lines(&self, functions: &[Placed<'_>]) -> Option<Lines<'a>> {
+        let line = |placed: &Placed<'_>| (placed.0.to_string(), self.lines_of(placed));
+        (self.debug && self.is_macho()).then(|| Lines { functions: functions.iter().map(line).collect() })
     }
 
     /// The object with the positions of the whole program: the tables that
@@ -359,7 +335,7 @@ impl<'a> Groups<'a> {
             module.define_data(id, &table).map_err(failed)?;
         }
         let mut ids = Vec::new();
-        if self.debug && !self.holds_lines() {
+        if self.debug && !self.is_macho() {
             let signature = module.make_signature();
             for (name, ..) in functions {
                 ids.push(module.declare_function(name, Linkage::Import, &signature).map_err(failed)?);
@@ -367,7 +343,7 @@ impl<'a> Groups<'a> {
         }
         let mut product = module.finish();
         if !ids.is_empty() {
-            let lines = self.lines(functions.iter().map(|(_, spans, code)| (*spans, *code)));
+            let lines = functions.iter().map(|placed| self.lines_of(placed));
             debug::emit(&mut product, &ids.into_iter().zip(lines).collect::<Vec<_>>())?;
         }
         product.emit().map_err(|error| error.to_string())

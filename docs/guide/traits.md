@@ -59,6 +59,8 @@ fn main() {
   own.
 - The methods must be the type's own: those in its block, or in a `methods T { ... }`
   block of its module. On a `pub` type they must be `pub`.
+- `type Node: Eq + Hash;` in a trait is a type that each type gives, `type Node = string;`.
+  Generic code writes it `G::Node`, and it has the methods of its bounds.
 - There is no inheritance. Put a value in a field, or share behaviour in a trait.
 
 ## Generics
@@ -165,10 +167,10 @@ fields. A type that can be ordered compares with `a < b`, not only with `cmp`.
 
 ## Iterators
 
-A type with `next` gets the methods of every iterator. `map`, `filter`, `take`,
-`skip`, `enumerate`, `zip` and `chain` do nothing until something walks them.
-`collect`, `fold`, `count`, `find`, `position`, `any`, `all`, `min`, `max`, `nth` and
-`last` walk them.
+A type with `next` gets the methods of every iterator. `map`, `filter`,
+`filter_map`, `take`, `take_while`, `skip`, `skip_while`, `enumerate`, `zip` and `chain`
+do nothing until something walks them. `collect`, `fold`, `sum`, `count`, `find`,
+`position`, `any`, `all`, `min`, `max`, `nth` and `last` walk them.
 
 ```paco
 module main;

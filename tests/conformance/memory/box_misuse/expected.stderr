@@ -1,24 +1,29 @@
 error[PACO-E0504] input.paco:19:9: cannot move out of `*self.held`: it is behind a borrow; borrow it or `clone()` it
   note: `self.held` borrows it and `self.held.clone()` copies it
+  fix (review): use `self.held.clone()`
 error[PACO-E0504] input.paco:28:17: cannot move out of `*b`: it is behind a borrow; borrow it or `clone()` it
   note: `b` borrows it and `b.clone()` copies it
+  fix (review): use `b.clone()`
 error[PACO-E0504] input.paco:29:5: cannot move out of `owner`: it is inside a `Box`; borrow it or `clone()` it
   note: `&owner` borrows it and `owner.clone()` copies it
+  fix (review): use `owner.clone()`
 error[PACO-E0601] input.paco:34:5: borrow of local `b` cannot outlive its owner
   note at input.paco:35:1: `b` is dropped here
 error[PACO-E0504] input.paco:39:17: cannot move out of `b`: it is inside a `Box`; borrow it or `clone()` it
   note: `&b` borrows it and `b.clone()` copies it
+  fix (review): use `b.clone()`
 error[PACO-E0504] input.paco:40:17: cannot move out of `b.s`: it is inside a `Box`; borrow it or `clone()` it
   note: `&b.s` borrows it and `b.s.clone()` copies it
+  fix (review): use `b.s.clone()`
 error[PACO-E0501] input.paco:42:11: use of moved value `b`
   note at input.paco:41:19: value moved here
 error[PACO-E0503] input.paco:44:17: cannot move a field out of `*g`: its type has a `drop` method (moving out of a borrow, an index or a capture is `PACO-E0504`)
 error[PACO-E0504] input.paco:46:19: cannot move out of `*v[0]`: it is an element of a collection; borrow it or `clone()` it
   note: `v[0]` borrows it and `v[0].clone()` copies it
+  fix (review): use `v[0].clone()`
 error[PACO-E0607] input.paco:52:5: cannot assign to `b` while it is borrowed
   note at input.paco:51:18: first borrow is here
   note at input.paco:53:12: borrow is still used here
 error[PACO-E0606] input.paco:55:17: cannot move `b` while it is borrowed
   note at input.paco:54:17: first borrow is here
   note at input.paco:56:11: borrow is still used here
-

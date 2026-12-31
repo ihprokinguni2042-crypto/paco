@@ -261,19 +261,7 @@ pub methods Program {
         let mut out: Vec<Type> = Vec::new();
         for index in 0..(if args.len() < fixed { args.len() } else { fixed }) {
             let arg = &args[index];
-            out.push(match kinds[index] {
-                ParamKind::Const => {
-                    let dimension = self.const_arg_from_ast(arg, scope, reporter);
-                    if scope.is_symbolic(&dimension) {
-                        let message = "a `const` parameter of `" + *key + "` cannot take the run-time dimension `"
-                            + dimension.name() + "`; declare the parameter `dim`";
-                        reporter.push(diag::Diagnostic::error("PACO-E0347", arg.span(), message));
-                    }
-                    dimension
-                }
-                ParamKind::Dim => self.const_arg_from_ast(arg, scope, reporter),
-                _ => self.type_arg_from_ast(arg, scope, reporter),
-            });
+            out.push(self.generic_arg_from_ast(key, kinds[index], arg, scope, reporter));
         }
         if fixed < kinds.len() {
             out.push(self.pack_from_ast(args, fixed, scope, reporter));
@@ -299,6 +287,30 @@ pub methods Program {
             }
         }
         pack_type(pack)
+    }
+
+    /// One argument of the type or trait `key`, for a parameter of `kind`.
+    fn generic_arg_from_ast(
+        &self,
+        key: &string,
+        kind: ParamKind,
+        arg: &ast::Ty,
+        scope: &Scope,
+        reporter: &mut diag::Reporter,
+    ) -> Type {
+        match kind {
+            ParamKind::Const => {
+                let dimension = self.const_arg_from_ast(arg, scope, reporter);
+                if scope.is_symbolic(&dimension) {
+                    let message = "a `const` parameter of `" + *key + "` cannot take the run-time dimension `"
+                        + dimension.name() + "`; declare the parameter `dim`";
+                    reporter.push(diag::Diagnostic::error("PACO-E0347", arg.span(), message));
+                }
+                dimension
+            }
+            ParamKind::Dim => self.const_arg_from_ast(arg, scope, reporter),
+            _ => self.type_arg_from_ast(arg, scope, reporter),
+        }
     }
 
     fn type_arg_from_ast(&self, arg: &ast::Ty, scope: &Scope, reporter: &mut diag::Reporter) -> Type {

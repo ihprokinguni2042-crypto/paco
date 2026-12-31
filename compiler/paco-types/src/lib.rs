@@ -14,6 +14,7 @@ mod cells;
 mod channels;
 mod deprecated;
 mod dims;
+mod fixes;
 mod floats;
 mod layout_queries;
 mod lints;
@@ -22,6 +23,7 @@ pub mod offered;
 mod repr;
 mod scopes;
 mod task_safe;
+mod todo;
 mod traits;
 mod unions;
 mod unsettled;
@@ -42,9 +44,9 @@ pub use traits::{
     AssocEntry, ImplBlock, Projection, TraitCall, TraitId, match_types, names_autodiff_trait, trait_name,
 };
 use traits::{Bound, Bounds, Definers, ImplInfo, Member, TraitHead, match_template, same_type};
-pub use written::written_types;
+pub use written::{Written, written_types};
 
-use paco_diag::{Diagnostic, Reporter, Severity};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter, Severity};
 use paco_match::{Constructor, Shape, Signature, analyze_match, empty_range, missed_by};
 use paco_resolve::LocalId;
 use paco_span::{Definition, Node, NodeId, NodeMap, NodeSet, Span};
@@ -639,6 +641,7 @@ pub fn infer_module_partially<'a>(
 ) -> TypedModule<'a> {
     let mut program = run_checks_with_imports(module, imports, reporter);
     lints::check(module, imports, &program, reporter);
+    todo::report(&program, reporter);
 
     let assoc_types = program.assoc_entries();
     let type_projections = program.own_type_projections();
@@ -932,6 +935,8 @@ struct Binding {
     ty: Type,
     mutable: bool,
     closure: Option<NodeId>,
+    /// Where a `let` without `mut` names it.
+    named_at: Option<Span>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1160,6 +1165,8 @@ struct Program {
     scope_roles: RefCell<NodeMap<ScopeRole>>,
     /// What may be written where an editor's cursor is.
     offered: RefCell<Vec<offered::Offered>>,
+    /// Each `todo()` of the module.
+    todos: RefCell<todo::Todos>,
     /// The functions the module being checked declares.
     own_functions: HashSet<String>,
     /// Receivers whose method borrows the place itself, and whether by `&mut`.
@@ -1185,6 +1192,8 @@ struct Program {
     /// While an imported module's signatures are resolved, its own bare
     /// type names mean its qualified types.
     import_qualifier: RefCell<Option<String>>,
+    /// The bounds of associated types being checked, outermost first.
+    proving: RefCell<Vec<(Type, Bound)>>,
     differentiable: HashSet<String>,
     builtin_grad: HashSet<String>,
     /// Functions marked `#[builtin(assert)]`/`#[builtin(assert_eq)]`/etc.
@@ -1325,8 +1334,13 @@ fn check_bounds(
     let substitutions = &substitutions;
     // `Self::<Iter>::max` is how a trait's default method is stored.
     let what = what.rsplit_once("Self::<").map_or(what.to_string(), |(_, method)| method.replacen('>', "", 1));
+    let mut unmet: Vec<&str> = Vec::new();
     for (param, bounds) in bounds {
         let Some(ty) = substitutions.get(param) else { continue };
+        // `T` lacks its own bound already: what `T::Item` lacks follows from it.
+        if param.rsplit_once("::").is_some_and(|(of, _)| unmet.contains(&of)) {
+            continue;
+        }
         // A parameter nothing has bound yet stands for itself, unless the
         // function being checked has one of the same name.
         let open = |name: &str| {
@@ -1352,6 +1366,7 @@ fn check_bounds(
                 Some(note) => diagnostic.with_note(note),
                 None => diagnostic,
             });
+            unmet.push(param);
             break;
         }
     }
@@ -2098,76 +2113,29 @@ impl Program {
                 extern_abi: None,
             },
         );
-        self.functions.insert(
-            "uint_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Int(IntWidth::U64)],
-                body_params: vec![Type::Int(IntWidth::U64)],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "int_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Int(IntWidth::I64)],
-                body_params: vec![Type::Int(IntWidth::I64)],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "bool_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Bool],
-                body_params: vec![Type::Bool],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "float_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Float(FloatWidth::F64)],
-                body_params: vec![Type::Float(FloatWidth::F64)],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "char_to_string".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: Vec::new(),
-                params: vec![Type::Char],
-                body_params: vec![Type::Char],
-                return_ty: Type::String,
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
+        for (name, params) in [
+            ("uint_to_string", vec![Type::Int(IntWidth::U64)]),
+            ("int_to_string", vec![Type::Int(IntWidth::I64)]),
+            ("bool_to_string", vec![Type::Bool]),
+            ("float_to_string", vec![Type::Float(FloatWidth::F64)]),
+            ("float_to_fixed", vec![Type::Float(FloatWidth::F64), Type::Int(IntWidth::I64)]),
+            ("char_to_string", vec![Type::Char]),
+        ] {
+            self.functions.insert(
+                name.to_string(),
+                FunctionSig {
+                    param_names: Rc::from([]),
+                    generics: Vec::new(),
+                    body_params: params.clone(),
+                    params,
+                    return_ty: Type::String,
+                    receiver: None,
+                    requires_unsafe: false,
+                    requires_comptime: false,
+                    extern_abi: None,
+                },
+            );
+        }
     }
 
     fn register_prelude_arg_builtins(&mut self) {
@@ -3226,38 +3194,81 @@ impl Program {
     /// Reports every bound in the module that `check_bounds_declared` rejects,
     /// once, rather than where the bounds are resolved.
     fn check_generic_bounds_declared(&self, module: &Module, reporter: &mut Reporter) {
-        let check_params =
-            |params: &[ast::GenericParam], reporter: &mut Reporter| self.check_bounds_declared(params, reporter);
+        let none = HashMap::new();
+        let mut quiet = Reporter::new();
         for item in &module.items {
             match item {
-                Item::Fn(decl) => check_params(&decl.generics, reporter),
+                Item::Fn(decl) => self.check_params_declared(&[], &decl.generics, &none, reporter),
                 Item::Struct(decl) => {
-                    check_params(&decl.generics, reporter);
+                    let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
+                    let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
                     }
                 }
                 Item::Enum(decl) => {
-                    check_params(&decl.generics, reporter);
+                    let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
+                    let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
                     }
                 }
                 Item::Trait(decl) => {
-                    check_params(&decl.generics, reporter);
+                    let env = self.self_env(&decl.generics, Type::Generic("Self".to_string()), &[]);
+                    self.check_params_declared(&[], &decl.generics, &env, reporter);
+                    self.check_bounds_declared(decl.assoc_types.iter().map(|assoc| &assoc.bounds), &env, reporter);
                     for method in &decl.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
                     }
                 }
                 Item::Methods(block) => {
-                    check_params(&block.generics, reporter);
+                    let env = generic_substitutions(&ast::generic_names(&block.generics));
+                    let target = self.ty_from_ast(&block.target, &env, &mut quiet);
+                    let env = self.self_env(&block.generics, target, &block.assoc_types);
+                    self.check_params_declared(&[], &block.generics, &env, reporter);
                     for method in &block.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&block.generics, &method.generics, &env, reporter);
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// What `Self` and each `Self::Name` of a declaration with `params` are.
+    fn self_env(
+        &self,
+        params: &[ast::GenericParam],
+        self_ty: Type,
+        assoc_types: &[ast::AssocTypeDecl],
+    ) -> HashMap<String, Type> {
+        let mut env = generic_substitutions(&ast::generic_names(params));
+        env.insert("Self".to_string(), self_ty);
+        let own: Vec<_> = assoc_types
+            .iter()
+            .filter_map(|decl| {
+                let ty = self.ty_from_ast(decl.default.as_ref()?, &env, &mut Reporter::new());
+                Some((format!("Self::{}", decl.name), ty))
+            })
+            .collect();
+        env.extend(own);
+        env
+    }
+
+    fn check_params_declared(
+        &self,
+        owner: &[ast::GenericParam],
+        params: &[ast::GenericParam],
+        outer: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) {
+        let mut env = outer.clone();
+        env.extend(generic_substitutions(&ast::generic_names(params)));
+        let previous = named::set_rigid(named::dim_param_names(owner.iter().chain(params)));
+        self.check_bounds_declared(params.iter().map(|param| &param.bounds), &env, reporter);
+        named::set_rigid(previous);
     }
 
     /// What a name that is not a variable stands for, as a message says it.
@@ -4047,24 +4058,7 @@ impl Program {
         }
         let mut out = Vec::with_capacity(kinds.len());
         for (arg, kind) in args.iter().zip(kinds).take(fixed) {
-            out.push(match kind {
-                ParamKind::Const => {
-                    let dimension = self.const_arg_from_ast(arg, generics, reporter);
-                    if named::is_named(&dimension) {
-                        reporter.push(Diagnostic::error(
-                            "PACO-E0347",
-                            ty_span(arg),
-                            format!(
-                                "a `const` parameter of `{key}` cannot take the run-time dimension `{}`; declare the parameter `dim`",
-                                dimension.name()
-                            ),
-                        ));
-                    }
-                    dimension
-                }
-                ParamKind::Dim => self.const_arg_from_ast(arg, generics, reporter),
-                _ => self.type_arg_from_ast(arg, generics, allow_omitted, reporter),
-            });
+            out.push(self.generic_arg_from_ast(key, *kind, arg, generics, allow_omitted, reporter));
         }
         if let Some(diagnostic) = self.cell_content_error(key, &out, span) {
             reporter.push(diagnostic);
@@ -4096,6 +4090,36 @@ impl Program {
             out.push(pack_type(pack));
         }
         out
+    }
+
+    /// One argument of the type or trait `key`, for a parameter of `kind`.
+    fn generic_arg_from_ast(
+        &self,
+        key: &str,
+        kind: ParamKind,
+        arg: &Ty,
+        generics: &HashMap<String, Type>,
+        allow_omitted: bool,
+        reporter: &mut Reporter,
+    ) -> Type {
+        match kind {
+            ParamKind::Const => {
+                let dimension = self.const_arg_from_ast(arg, generics, reporter);
+                if named::is_named(&dimension) {
+                    reporter.push(Diagnostic::error(
+                        "PACO-E0347",
+                        ty_span(arg),
+                        format!(
+                            "a `const` parameter of `{key}` cannot take the run-time dimension `{}`; declare the parameter `dim`",
+                            dimension.name()
+                        ),
+                    ));
+                }
+                dimension
+            }
+            ParamKind::Dim => self.const_arg_from_ast(arg, generics, reporter),
+            _ => self.type_arg_from_ast(arg, generics, allow_omitted, reporter),
+        }
     }
 
     fn type_arg_from_ast(
@@ -4418,6 +4442,10 @@ struct FunctionContext<'a> {
 struct OpenLets {
     /// This pass's open `let`s: the binding's type over open variables.
     open: Vec<(Option<NodeId>, Type, Span)>,
+    /// Each `if` and `match` with a branch that leaves such a parameter open
+    /// and another that says what it is (`if c { names } else { Vec::new() }`),
+    /// with the type they have together. The second pass expects it of both.
+    branches: Vec<(Option<NodeId>, Type)>,
     /// The previous pass's solutions, read as annotations.
     solved: NodeMap<Type>,
     /// How many names `separate_open_params` has given out.
@@ -5140,6 +5168,7 @@ fn check_function_body(
                     ty,
                     mutable: receiver_from_param(param).is_some_and(|receiver| receiver.mutable),
                     closure: None,
+                    named_at: None,
                 },
             );
         }
@@ -5339,6 +5368,14 @@ fn solve_open_lets(
             ),
         ));
     }
+    if !second_pass {
+        for (branches, ty) in &context.open_lets.branches {
+            let ty = substitute_generics(ty, &bound);
+            if unbound(&ty, &context.generics).is_empty() {
+                solved.insert(*branches, ty);
+            }
+        }
+    }
     for param in context.closure_params.values_mut().flatten() {
         *param = substitute_generics(param, &bound);
     }
@@ -5370,6 +5407,7 @@ fn infer_block(block: &Block, program: &Program, context: &mut FunctionContext<'
             Stmt::Expr(expr) => {
                 context.dims.statement = Some(expr_span(expr));
                 finishes &= infer_expr(expr, program, context, reporter) != Type::Never;
+                todo::expect(expr, &Type::Unit, program);
             }
             Stmt::Item(_) => {}
         }
@@ -5478,6 +5516,26 @@ fn forward_if_hints(expr: &Expr, then_branch: &Block, else_branch: Option<&Expr>
     }
 }
 
+/// Whether the value of `expr`, or a part it is built from (`Some(Vec::new())`),
+/// has a type that still names a callee's parameter.
+fn leaves_open(expr: &Expr, program: &Program, context: &FunctionContext<'_>) -> bool {
+    if program.types.borrow().get(expr).is_some_and(|ty| type_has_foreign_generic(ty, &context.generics)) {
+        return true;
+    }
+    let open = |part: &Expr| leaves_open(part, program, context);
+    match expr {
+        Expr::Block(block) | Expr::Unsafe(block, _) => block.tail.as_deref().is_some_and(open),
+        Expr::If { then_branch, else_branch, .. } => {
+            then_branch.tail.as_deref().is_some_and(open) || else_branch.as_deref().is_some_and(open)
+        }
+        Expr::Match { arms, .. } => arms.iter().any(|arm| open(&arm.body)),
+        Expr::Tuple(items, _) => items.iter().any(open),
+        Expr::Call { args, .. } | Expr::AssociatedCall { args, .. } => args.iter().any(open),
+        Expr::StructLiteral { fields, .. } => fields.iter().any(|(_, value)| open(value)),
+        _ => false,
+    }
+}
+
 fn check_int_literal_range(value: i128, width: IntWidth, span: Span, reporter: &mut Reporter) {
     let (min, max) = width.range();
     if value < min || value > max {
@@ -5529,6 +5587,12 @@ fn check_let(statement: &LetStmt, program: &Program, context: &mut FunctionConte
     bind_let_pattern(&statement.pattern, &binding_ty, statement.mutable, program, context, reporter);
     if reporter.diagnostics().len() == reported {
         check_irrefutable(&statement.pattern, &binding_ty, "`let`", program, reporter);
+    }
+    if let (Pat::Ident(_, span), false) = (&statement.pattern, statement.mutable)
+        && let Some(id) = program.locals.pat(&statement.pattern)
+        && let Some(binding) = context.scopes.last_mut().and_then(|scope| scope.get_mut(&id))
+    {
+        binding.named_at = Some(*span);
     }
     named::bind_witness(statement, program, context);
     if let Some(id) = program.locals.pat(&statement.pattern)
@@ -5613,6 +5677,12 @@ fn infer_expr(expr: &Expr, program: &Program, context: &mut FunctionContext<'_>,
     let reported = reporter.diagnostics().len();
     let ty = infer_expr_uncached(expr, program, context, reporter);
     program.depth.set(depth);
+    if matches!(expr, Expr::If { .. } | Expr::Match { .. })
+        && ty != Type::Never
+        && !type_has_foreign_generic(&ty, &context.generics)
+    {
+        todo::expect(expr, &ty, program);
+    }
     check_arg_names(expr, reported, program, reporter);
     program.see_through.borrow_mut().remove(expr);
     program.seen_through.borrow_mut().remove(expr);
@@ -5702,10 +5772,7 @@ fn infer_expr_uncached(
             infer_block(block, program, context, reporter)
         }
         Expr::Unsafe(block, _) => infer_unsafe(expr, block, program, context, reporter),
-        Expr::If { condition, then_branch, else_branch, span } => {
-            forward_if_hints(expr, then_branch, else_branch.as_deref(), context);
-            infer_if(condition, then_branch, else_branch.as_deref(), *span, program, context, reporter)
-        }
+        Expr::If { .. } | Expr::Match { .. } => infer_branches(expr, program, context, reporter),
         Expr::Loop { body, span } => infer_loop(expr, body, *span, program, context, reporter),
         Expr::While { condition, body, span, .. } => infer_while(condition, body, *span, program, context, reporter),
         Expr::Call { callee, type_args, args, span, .. } => {
@@ -5737,18 +5804,6 @@ fn infer_expr_uncached(
                 reporter.push(Diagnostic::error("PACO-E0308", *span, "continue cannot be used outside of a loop"));
             }
             Type::Never
-        }
-        Expr::Match { scrutinee, arms, span } => {
-            // A hint set on the whole `match` (its `let` target, the
-            // function's return type, ...) applies to every arm's body,
-            // not just the first one `infer_match`'s left-to-right join
-            // happens to see.
-            if let Some(hint) = named::take_hint(expr, context) {
-                for arm in arms {
-                    named::set_hint(&arm.body, hint.clone(), context);
-                }
-            }
-            infer_match(scrutinee, arms, *span, program, context, reporter)
         }
         Expr::Try { expr: inner, span } => {
             named::forward_hint(expr, inner, context);
@@ -5826,6 +5881,19 @@ fn infer_unsafe(
     ty
 }
 
+/// The type of an expression that has to be a `bool`.
+fn infer_condition(
+    condition: &Expr,
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Type {
+    match infer_expr(condition, program, context, reporter) {
+        Type::Never => coerce(condition, &Type::Bool, Type::Never, program, context, reporter),
+        ty => ty,
+    }
+}
+
 fn infer_while(
     condition: &Expr,
     body: &Block,
@@ -5834,7 +5902,7 @@ fn infer_while(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let condition_ty = infer_expr(condition, program, context, reporter);
+    let condition_ty = infer_condition(condition, program, context, reporter);
     if !compatible(&condition_ty, &Type::Bool) {
         reporter.push(Diagnostic::error(
             "PACO-E0303",
@@ -5983,7 +6051,7 @@ fn infer_cast(
                 span,
                 format!("cannot cast {} to char: only a `u8` converts to `char`", source_ty.name()),
             )
-            .with_note("convert to `u8` first if the value fits: `x as u8 as char`"),
+            .with_note("`char::from_u32(x as u32)` gives an `Option<char>`; what fits in a `u8` is `x as u8 as char`"),
         );
         return Type::Error;
     }
@@ -6056,11 +6124,13 @@ fn infer_borrow(
         }
         _ => infer_expr(expr, program, context, reporter),
     };
-    if mutable && !is_mutable_place(expr, program, context) {
-        let name = place_name(expr).unwrap_or("place");
-        let message = format!("cannot take a mutable borrow of immutable `{name}`");
+    if mutable && !is_mutable_place(expr, program, context) && !is_new_value(expr) {
+        let message = match place_name(expr) {
+            Some(name) => format!("cannot take a mutable borrow of immutable `{name}`"),
+            None => "cannot take a mutable borrow of a value that is not in a `mut` variable".to_string(),
+        };
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-        reporter.push(frozen_capture_note(diagnostic, expr, program, context));
+        reporter.push(immutable_place(diagnostic, expr, program, context));
     }
     Type::Borrow { mutable, ty: Box::new(ty) }
 }
@@ -6193,6 +6263,39 @@ fn result_type_args(ty: &Type) -> Option<(Type, Type)> {
     if name == "Result" && args.len() == 2 { Some((args[0].clone(), args[1].clone())) } else { None }
 }
 
+/// An `if` or a `match`. What is expected of the whole is expected of each
+/// branch, and one that leaves its type open takes it from the others.
+fn infer_branches(expr: &Expr, program: &Program, context: &mut FunctionContext<'_>, reporter: &mut Reporter) -> Type {
+    if named::peek_hint(expr, context).is_none()
+        && let Some(ty) = context.open_lets.solved.get(expr).cloned()
+    {
+        named::set_hint(expr, ty, context);
+    }
+    let (ty, open) = match expr {
+        Expr::If { condition, then_branch, else_branch, span } => {
+            let else_branch = else_branch.as_deref();
+            forward_if_hints(expr, then_branch, else_branch, context);
+            let ty = infer_if(condition, then_branch, else_branch, *span, program, context, reporter);
+            let mut branches = then_branch.tail.as_deref().into_iter().chain(else_branch);
+            (ty, branches.any(|branch| leaves_open(branch, program, context)))
+        }
+        Expr::Match { scrutinee, arms, span } => {
+            if let Some(hint) = named::take_hint(expr, context) {
+                for arm in arms {
+                    named::set_hint(&arm.body, hint.clone(), context);
+                }
+            }
+            let ty = infer_match(scrutinee, arms, *span, program, context, reporter);
+            (ty, arms.iter().any(|arm| leaves_open(&arm.body, program, context)))
+        }
+        _ => unreachable!("only an `if` and a `match` have branches"),
+    };
+    if open && ty != Type::Error {
+        context.open_lets.branches.push((expr.node(), ty.clone()));
+    }
+    ty
+}
+
 fn infer_if(
     condition: &Expr,
     then_branch: &Block,
@@ -6202,7 +6305,7 @@ fn infer_if(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let condition_ty = infer_expr(condition, program, context, reporter);
+    let condition_ty = infer_condition(condition, program, context, reporter);
     if !compatible(&condition_ty, &Type::Bool) {
         reporter.push(Diagnostic::error(
             "PACO-E0303",
@@ -6249,7 +6352,7 @@ fn infer_match(
         context.scopes.push(HashMap::new());
         bind_pattern_types(&arm.pattern, &scrutinee_ty, program, context, reporter);
         if let Some(guard) = &arm.guard {
-            let guard_ty = infer_expr(guard, program, context, reporter);
+            let guard_ty = infer_condition(guard, program, context, reporter);
             if !compatible(&guard_ty, &Type::Bool) {
                 reporter.push(Diagnostic::error(
                     "PACO-E0303",
@@ -6905,7 +7008,8 @@ fn check_match_coverage(
         reporter.push(Diagnostic::error("PACO-E0402", pattern_span(&arms[unreachable.index].pattern), message));
     }
     if let Some(witness) = report.missing_witness {
-        reporter.push(Diagnostic::error("PACO-E0401", span, format!("non-exhaustive match: missing `{witness}`")));
+        let error = Diagnostic::error("PACO-E0401", span, format!("non-exhaustive match: missing `{witness}`"));
+        reporter.push(fixes::missing_arms(error, arms, &report.missing));
     }
 }
 
@@ -7302,9 +7406,13 @@ fn infer_closure(
         ret = closure_return(body, ret, program, &inner, reporter);
     } else if ret == Type::Never {
         for_each_exit(body, &mut |_| ret = expected_return.clone());
-    } else if has_unbound_variant_param(&ret) {
-        ret = resolve_against_expected(&expected_return, ret, &inner);
-        recache(program, body, &ret);
+    } else if has_unbound_variant_param(&ret) || type_has_foreign_generic(&ret, &inner.generics) {
+        let open = separate_open_params(ret.clone(), program, &mut inner);
+        let settled = resolve_against_expected(&expected_return, open.clone(), &inner);
+        if settled != open {
+            recache(program, body, &settled);
+            ret = settled;
+        }
     }
     let captures = captures::of_closure(body, is_move, program, &inner);
     program.captures.borrow_mut().insert(expr, captures);
@@ -7501,8 +7609,9 @@ fn is_shared_place(expr: &Expr, program: &Program, context: &FunctionContext<'_>
     borrowed_self || shared || is_shared_place(base, program, context)
 }
 
-/// Adds why a `move` closure can't change `place`, when it captured it.
-fn frozen_capture_note(
+/// Adds to an error about a change of `place` why a `move` closure can't make
+/// it, or the `mut` that allows it.
+fn immutable_place(
     diagnostic: Diagnostic,
     place: &Expr,
     program: &Program,
@@ -7520,9 +7629,14 @@ fn frozen_capture_note(
         .expr(root)
         .is_some_and(|id| context.scopes[..context.frozen_scopes].iter().any(|scope| scope.contains_key(&id)));
     if frozen {
-        diagnostic.with_note("a `move` closure cannot change what it captured; keep the state in a `Mutex`")
-    } else {
-        diagnostic
+        return diagnostic.with_note("a `move` closure cannot change what it captured; keep the state in a `Mutex`");
+    }
+    match fixes::named_at(place, program, context) {
+        Some((name, at)) => {
+            let edit = Edit::new(at.with_range(at.start(), at.start()), "mut ");
+            diagnostic.with_fix(Applicability::Review, format!("declare `{name}` as `mut`"), vec![edit])
+        }
+        None => diagnostic,
     }
 }
 
@@ -7629,7 +7743,7 @@ fn infer_call(
         return match infer_expr(callee, program, context, reporter) {
             ty if matches!(fn_behind(&ty), Type::Fn(..)) => {
                 check_exclusive_call(callee, &ty, program, context, reporter);
-                let binding = Binding { ty, mutable: false, closure: None };
+                let binding = Binding { ty, mutable: false, closure: None, named_at: None };
                 infer_closure_call(&binding, args, span, program, context, reporter)
             }
             Type::Error | Type::Unknown => Type::Error,
@@ -7647,9 +7761,12 @@ fn infer_call(
         }
     } else if name == "spawn_blocking" && !program.functions.contains_key(name) {
         return infer_spawn_blocking(args, span, program, context, reporter);
-    } else if name == "panic" && !program.functions.contains_key(name) {
+    } else if (name == "panic" || name == todo::TODO) && !program.functions.contains_key(name) {
+        if name == todo::TODO {
+            todo::record(call, args, span, program, context);
+        }
         if args.len() > 1 {
-            let message = format!("panic expects at most 1 argument, found {}", args.len());
+            let message = format!("{name} expects at most 1 argument, found {}", args.len());
             reporter.push(Diagnostic::error("PACO-E0305", span, message));
         }
         infer_displayed_args(name, args, span, program, context, reporter);
@@ -8000,13 +8117,30 @@ fn infer_slice_method(
             {
                 let message = "mutable method receiver requires a mutable binding";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-                reporter.push(frozen_capture_note(diagnostic, receiver, program, context));
+                reporter.push(immutable_place(diagnostic, receiver, program, context));
             }
             check_args(args, &[], span, program, context, reporter, &mut HashMap::new(), None);
             Some(Type::RawPointer { mutable, ty: Box::new(elem.clone()) })
         }
         _ => None,
     }
+}
+
+/// Checks the arguments of a call on a value whose type is already an error.
+/// What it would give a closure went with that type.
+fn infer_args_of_unknown(
+    args: &[Expr],
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Type {
+    for arg in args {
+        if let Expr::Closure { params, .. } = arg {
+            context.closure_params.get_or_insert_with(arg, || vec![Type::Error; params.len()]);
+        }
+        infer_expr(arg, program, context, reporter);
+    }
+    Type::Error
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8048,8 +8182,7 @@ fn infer_method_call(
         return infer_pointer_method(&receiver_ty, *mutable, pointee, method, args, span, program, context, reporter);
     }
     if receiver_ty == Type::Error {
-        args.iter().for_each(|arg| drop(infer_expr(arg, program, context, reporter)));
-        return Type::Error;
+        return infer_args_of_unknown(args, program, context, reporter);
     }
     let Some(type_name) = target_type_name(&receiver_ty) else {
         if let Type::Generic(name) = &receiver_ty {
@@ -8309,7 +8442,7 @@ fn infer_member_call(
     {
         let message = "mutable method receiver requires a mutable binding";
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-        reporter.push(frozen_capture_note(diagnostic, receiver, program, context));
+        reporter.push(immutable_place(diagnostic, receiver, program, context));
     }
     let mut substitutions = call_substitutions(&signature.generics);
     substitutions.insert("Self".to_string(), receiver_ty.clone());
@@ -8645,7 +8778,7 @@ fn infer_bound_signature_call(
     {
         let message = "mutable method receiver requires a mutable binding";
         let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-        reporter.push(frozen_capture_note(diagnostic, receiver, program, context));
+        reporter.push(immutable_place(diagnostic, receiver, program, context));
     }
     let mut substitutions = call_substitutions(&signature.generics);
     substitutions.insert("Self".to_string(), Type::Generic(name.to_string()));
@@ -9463,6 +9596,9 @@ fn infer_field(
         program.offer(offered::of_value(&written_ty, &base_ty, program, context));
         return Type::Error;
     }
+    if *strip_borrows(&base_ty) == Type::Error {
+        return Type::Error;
+    }
     let Some(fields) = instantiated_struct_fields(&base_ty, program, reporter) else {
         reporter.push(Diagnostic::error("PACO-E0311", span, format!("unknown field `{field}`")));
         return Type::Error;
@@ -9569,8 +9705,16 @@ fn infer_index(
         Type::Borrow { ty, .. } => ty.as_ref().clone(),
         other => other.clone(),
     };
-    let index_tys: Vec<Type> =
+    let mut index_tys: Vec<Type> =
         index.iter().map(|index_expr| infer_expr(index_expr, program, context, reporter)).collect();
+    if let ([index], [ty @ Type::Never]) = (index, index_tys.as_mut_slice()) {
+        let expected = match program.index_members(&receiver_ty, trait_id).as_slice() {
+            [only] => only.args.first().cloned(),
+            _ => None,
+        };
+        let expected = expected.unwrap_or(Type::Int(IntWidth::I64));
+        *ty = coerce(index, &expected, Type::Never, program, context, reporter);
+    }
 
     if let Some((elem, len)) = receiver_ty.as_array() {
         return arrays::check_index((elem, len), index, &index_tys, borrowed, span, reporter);
@@ -9897,7 +10041,7 @@ fn infer_assigned_name(
     };
     if !binding.mutable {
         let diagnostic = Diagnostic::error("PACO-E0307", span, format!("cannot assign to immutable binding `{name}`"));
-        reporter.push(frozen_capture_note(diagnostic, target, program, context));
+        reporter.push(immutable_place(diagnostic, target, program, context));
     }
     binding.ty
 }
@@ -9918,7 +10062,7 @@ fn infer_assign(
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-                reporter.push(frozen_capture_note(diagnostic, target, program, context));
+                reporter.push(immutable_place(diagnostic, target, program, context));
             }
             field_ty
         }
@@ -9927,7 +10071,7 @@ fn infer_assign(
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
-                reporter.push(frozen_capture_note(diagnostic, target, program, context));
+                reporter.push(immutable_place(diagnostic, target, program, context));
             }
             // `infer_index` is called directly here rather than through
             // `infer_expr` (an assignment target isn't an ordinary
@@ -10011,6 +10155,26 @@ fn infer_assign(
     Type::Unit
 }
 
+/// The types of two operands, where one that never gives a value has the type
+/// that the other needs. `None` when neither gives one.
+fn never_operands(
+    (left, left_ty): (&Expr, Type),
+    (right, right_ty): (&Expr, Type),
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Option<(Type, Type)> {
+    match (left_ty, right_ty) {
+        (Type::Never, Type::Never) => None,
+        (Type::Never, ty) => Some((coerce(left, &ty, Type::Never, program, context, reporter), ty)),
+        (ty, Type::Never) => {
+            let given = coerce(right, &ty, Type::Never, program, context, reporter);
+            Some((ty, given))
+        }
+        types => Some(types),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn infer_binary(
     call: &Expr,
@@ -10023,6 +10187,8 @@ fn infer_binary(
     reporter: &mut Reporter,
 ) -> Type {
     let (left_ty, right_ty) = infer_operands(call, op, left, right, program, context, reporter);
+    let types = never_operands((left, left_ty), (right, right_ty), program, context, reporter);
+    let Some((left_ty, right_ty)) = types else { return Type::Never };
     // An operand that already failed to type-check (e.g. an unresolved
     // identifier) must not cascade into a second, misleading diagnostic here
     // — `compatible` treats `Error`/`Unknown` as a wildcard, but the arms
@@ -10509,8 +10675,12 @@ fn infer_unary(
             _ => {}
         }
     }
-    let ty = infer_expr(expr, program, context, reporter);
+    let ty = match op {
+        UnaryOp::Not => infer_condition(expr, program, context, reporter),
+        _ => infer_expr(expr, program, context, reporter),
+    };
     match op {
+        _ if ty == Type::Never => Type::Never,
         UnaryOp::Not if compatible(&ty, &Type::Bool) => Type::Bool,
         // Cascade-safe: an operand that already failed to type-check must
         // not trigger a second, misleading diagnostic here (see the same
@@ -10725,7 +10895,7 @@ fn check_args_with_secondary(
                 let diagnostic = if diagnostic.code() == "PACO-E0342" {
                     named::argument_fix(diagnostic, arg, &expected_now, &actual, program, context)
                 } else {
-                    diagnostic
+                    fixes::borrow(diagnostic, arg, &expected_now, &actual, program, context)
                 };
                 reporter.push(diagnostic);
             }
@@ -11059,6 +11229,7 @@ fn with_explicit_param_fix(
             .join(", ");
         let insert = call.start() + name.rsplit("::").next().unwrap_or(name).len();
         diagnostic = diagnostic.with_fix(
+            Applicability::Review,
             format!("pass `{param}` explicitly: `{name}<{args}>(..)`"),
             vec![paco_diag::Edit::new(call.with_range(insert, insert), format!("<{args}>"))],
         );
@@ -11709,6 +11880,11 @@ fn is_temporary(expr: &Expr) -> bool {
     )
 }
 
+/// Whether `&mut expr` borrows a value made there: `fill(&mut Vec::new())`.
+fn is_new_value(expr: &Expr) -> bool {
+    is_temporary(expr) || matches!(expr, Expr::Tuple(..) | Expr::Array(..) | Expr::ArrayRepeat { .. })
+}
+
 /// The one borrow that a borrow of a borrow comes to where it is looked
 /// through: `&T` from a `&&T`, and `&mut T` only when every one is `&mut`.
 fn single_borrow(ty: Type) -> Type {
@@ -11767,7 +11943,7 @@ fn is_assignable_field_base(expr: &Expr, program: &Program, context: &FunctionCo
 fn place_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Ident(name, _) => Some(name),
-        Expr::Field { base, .. } => place_name(base),
+        Expr::Field { base, .. } | Expr::Index { base, .. } => place_name(base),
         _ => None,
     }
 }
@@ -11895,7 +12071,7 @@ fn bind_local(pattern: &Pat, ty: Type, mutable: bool, program: &Program, context
             .scopes
             .last_mut()
             .expect("every construct that binds names pushes a scope first")
-            .insert(id, Binding { ty, mutable, closure: None });
+            .insert(id, Binding { ty, mutable, closure: None, named_at: None });
     }
 }
 
@@ -11914,6 +12090,7 @@ fn coerce(
     program.coercions.borrow_mut().remove(expr);
     if actual == Type::Never && !type_has_foreign_generic(expected, &context.generics) {
         // It never gives a value, so any type will do.
+        todo::expect(expr, expected, program);
         return expected.clone();
     }
     if expected.is_exclusive_fn()

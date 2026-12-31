@@ -1,0 +1,10 @@
+module main;
+
+use stdlib::string;
+
+fn main() {
+    print((0..5).map(|_| "-").collect<string>());
+    print((1..=3).map(|n| n.display() + ";").collect<string>());
+    let none = (0..0).map(|n| n.display()).collect<string>();
+    print(none.len());
+}

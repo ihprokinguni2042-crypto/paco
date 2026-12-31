@@ -92,8 +92,8 @@ pub trait IndexMut<Idx> {
 /// A sequence of values, handed out one at a time. A type satisfies it with
 /// `next` alone and gets every other method from here.
 ///
-/// The methods that return another iterator (`map`, `filter`, `take`, `skip`,
-/// `enumerate`, `zip`, `chain`) run nothing and allocate nothing: each `next`
+/// The methods that return another iterator (`map`, `filter`, `filter_map`,
+/// `take`, `take_while`, `skip`, `skip_while`, `enumerate`, `zip`, `chain`) run nothing and allocate nothing: each `next`
 /// of the result pulls only the items it needs. The others run the iterator.
 pub trait Iter {
     type Item;
@@ -109,6 +109,22 @@ pub trait Iter {
     /// The items for which `f` is true.
     fn filter(self, f: fn(&Self::Item) -> bool) -> FilterIter<Self, Self::Item> {
         FilterIter { source: self, f: f }
+    }
+
+    /// What `f` gives for each item, without the `None`s: a `filter` and a `map`
+    /// in one step.
+    fn filter_map<U>(self, f: fn(Self::Item) -> Option<U>) -> FilterMapIter<Self, Self::Item, U> {
+        FilterMapIter { source: self, f: f }
+    }
+
+    /// The items before the first for which `f` is false.
+    fn take_while(self, f: fn(&Self::Item) -> bool) -> TakeWhileIter<Self, Self::Item> {
+        TakeWhileIter { source: self, f: f, done: false }
+    }
+
+    /// The items from the first for which `f` is false, that one included.
+    fn skip_while(self, f: fn(&Self::Item) -> bool) -> SkipWhileIter<Self, Self::Item> {
+        SkipWhileIter { source: self, f: f, started: false }
     }
 
     /// The first `n` items. Panics when `n` is negative.
@@ -156,6 +172,16 @@ pub trait Iter {
             result = f(result, item);
         }
         result
+    }
+
+    /// All the items added up, 0 when there are none. The items are numbers, so
+    /// a loop over borrows needs `map(|x| *x)` first.
+    fn sum(self) -> Self::Item where Self::Item: Numeric + Copy + Add {
+        let mut total = 0 as Self::Item;
+        for item in self {
+            total = total + item;
+        }
+        total
     }
 
     /// How many items there are.

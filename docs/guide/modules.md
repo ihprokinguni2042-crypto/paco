@@ -102,6 +102,7 @@ paco = ">=0.1.0"
 paco get        fetch what paco.mod lists and what that needs, and write paco.lock
 paco mod tidy   list the unused dependencies and the missing ones
 paco mod init   write a paco.mod in a directory that has none
+paco mod migrate  rewrite imports that moved from stdlib to a library
 ```
 
 - Add the line to `paco.mod`, run `paco get`, then `use` the address. Commit

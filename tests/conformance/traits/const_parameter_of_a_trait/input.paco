@@ -1,0 +1,16 @@
+trait Sized<const N: i64> { fn all(&self) -> [i64; N]; }
+trait Source { type Item; fn next(&self) -> Self::Item; }
+trait Holds<T> { fn put(&self, x: T); }
+struct A {}
+struct B {}
+methods A: Sized<3> { fn all(&self) -> [i64; 3] { [1, 2, 3] } }
+methods B: Sized<2> { fn all(&self) -> [i64; 2] { [4, 5] } }
+fn sum<const N: i64, T: Sized<N>>(x: &T) -> i64 { let mut s = 0; for i in x.all() { s += i; } s }
+fn three<T: Sized<3>>(x: &T) -> i64 { x.all()[2] }
+fn main() {
+    print(three(&A {}));
+    print(sum<3, A>(&A {}));
+    print(sum<2, B>(&B {}));
+    print(Sized<3>::all(&A {})[0]);
+    print(A {}.all()[1]);
+}

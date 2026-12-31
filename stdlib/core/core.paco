@@ -9,3 +9,7 @@ module core;
 //
 // `min` and `max` return NaN when either operand is NaN and order `-0.0`
 // below `0.0`. `f16` and `bf16` compute in `f64` and round to their width.
+
+/// Drops `value` now, and not at the end of the block that has it: the last
+/// `Sender` of a channel, so that its receiver ends, or an open connection.
+pub fn drop<T>(_value: T) {}

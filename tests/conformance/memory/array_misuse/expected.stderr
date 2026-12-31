@@ -5,5 +5,6 @@ error[PACO-E0607] input.paco:9:5: cannot assign to `a` while it is borrowed
   note at input.paco:10:11: borrow is still used here
 error[PACO-E0504] input.paco:12:17: cannot move out of `names[0]`: it is an element of a collection; borrow it or `clone()` it
   note: `&names[0]` borrows it and `names[0].clone()` copies it
+  fix (review): use `names[0].clone()`
 error[PACO-E0501] input.paco:14:11: use of moved value `names`
   note at input.paco:13:17: value moved here

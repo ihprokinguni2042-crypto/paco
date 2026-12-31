@@ -14,8 +14,8 @@ use paco_span::{Node, NodeId, Span};
 use paco_syntax::ast::{self, Expr, FnDecl, Item, MethodsBlock, Module, Ty};
 
 use super::{
-    Dim, FunctionContext, FunctionSig, Program, TraitInfo, Type, generic_substitutions, instantiate_ty, is_copy_type,
-    is_open_var, substitute_generics, target_type_name, ty_span,
+    Dim, FunctionContext, FunctionSig, ParamKind, Program, TraitInfo, Type, generic_substitutions, instantiate_ty,
+    is_copy_type, is_open_var, param_kinds, substitute_generics, target_type_name, ty_span,
 };
 
 /// The traits `satisfies` decides without a declaration, so a bound naming
@@ -99,11 +99,19 @@ pub fn trait_name(id: &str) -> &str {
     id.rsplit("::").next().unwrap_or(id)
 }
 
+/// How many associated types deep a bound is followed.
+const MAX_NESTED_BOUNDS: usize = 32;
+
 /// What is known of a trait before any type is resolved.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TraitHead {
     generics: Vec<String>,
+    kinds: Vec<ParamKind>,
     assoc: Vec<String>,
+    /// What the trait requires of its associated types, as written, and the
+    /// module that wrote it (`import_qualifier`).
+    assoc_bounds: Vec<(String, Vec<Ty>)>,
+    qualifier: Option<String>,
     /// Declared by the prelude or by `stdlib::autodiff`: one the compiler
     /// itself looks for by name.
     known: bool,
@@ -117,12 +125,12 @@ pub(crate) struct ImplInfo {
     known: bool,
     pub(crate) target: Type,
     pub(crate) args: Vec<Type>,
-    assoc: Vec<(String, Type)>,
+    pub(crate) assoc: Vec<(String, Type)>,
     /// The key of each method in `Program::methods` or `associated`, by the
     /// name the trait gives it.
     methods: HashMap<String, String>,
     bounds: Bounds,
-    span: Span,
+    pub(crate) span: Span,
     block: Option<NodeId>,
 }
 
@@ -450,7 +458,15 @@ impl Program {
                 };
                 let head = TraitHead {
                     generics: ast::generic_names(&decl.generics),
+                    kinds: param_kinds(&decl.generics),
                     assoc: decl.assoc_types.iter().map(|assoc| assoc.name.clone()).collect(),
+                    assoc_bounds: decl
+                        .assoc_types
+                        .iter()
+                        .filter(|assoc| !assoc.bounds.is_empty())
+                        .map(|assoc| (assoc.name.clone(), assoc.bounds.clone()))
+                        .collect(),
+                    qualifier: qualifier.filter(|name| !name.is_empty()).map(str::to_string),
                     known: !id.contains("::") || is_autodiff(declared),
                 };
                 self.trait_heads.insert(id, head);
@@ -489,46 +505,154 @@ impl Program {
         })
     }
 
-    /// The bounds of `params`, with their arguments resolved. A bound that
-    /// names no trait is left out: `check_generic_bounds_declared` reports it.
+    /// The bounds of `params`, with their arguments resolved, and those that
+    /// their traits put on associated types: `T: Shape` adds what `Shape`
+    /// requires of `T::Unit`. A bound that names no trait is left out:
+    /// `check_generic_bounds_declared` reports it.
     pub(crate) fn resolve_bounds<'p>(
         &self,
         params: impl IntoIterator<Item = &'p ast::GenericParam>,
         env: &HashMap<String, Type>,
     ) -> Bounds {
-        let mut quiet = Reporter::new();
-        params
+        let mut out: Bounds = params
             .into_iter()
             .filter(|param| !param.bounds.is_empty())
-            .map(|param| {
-                let bounds = param.bounds.iter().filter_map(|bound| {
-                    let (path, args): (_, &[Ty]) = match bound {
-                        Ty::Path(path, _) => (path, &[]),
-                        Ty::Generic { path, args, .. } => (path, args),
-                        _ => return None,
-                    };
-                    let mut resolved = Bound { id: self.trait_id(path)?, args: Vec::new(), assoc: Vec::new() };
-                    for arg in args {
-                        match arg {
-                            // `Self::Item` in a bound is the bounded type's.
-                            Ty::AssocBinding(name, ty, _) => {
-                                resolved.assoc.push((name.clone(), self.ty_from_ast(ty, env, &mut quiet)));
-                            }
-                            other => resolved.args.push(self.type_arg_from_ast(other, env, false, &mut quiet)),
-                        }
-                    }
-                    Some(resolved)
-                });
-                (param.name.clone(), bounds.collect())
-            })
-            .collect()
+            .map(|param| (param.name.clone(), self.resolve_bound_list(&param.bounds, env)))
+            .collect();
+        let of_traits: Bounds = out
+            .iter()
+            .flat_map(|(param, bounds)| bounds.iter().map(move |bound| (param, bound)))
+            .flat_map(|(param, bound)| self.assoc_bounds(&Type::Generic(param.clone()), bound))
+            .map(|(assoc, bounds)| (assoc.name(), bounds))
+            .collect();
+        for (name, bounds) in of_traits {
+            match out.iter_mut().find(|(param, _)| *param == name) {
+                Some((_, own)) => {
+                    own.extend(bounds.into_iter().filter(|bound| !own.contains(bound)).collect::<Vec<_>>())
+                }
+                None => out.push((name, bounds)),
+            }
+        }
+        out
+    }
+
+    fn resolve_bound_list(&self, bounds: &[Ty], env: &HashMap<String, Type>) -> Vec<Bound> {
+        let mut quiet = Reporter::new();
+        let bounds = bounds.iter().filter_map(|bound| {
+            let (path, args): (_, &[Ty]) = match bound {
+                Ty::Path(path, _) => (path, &[]),
+                Ty::Generic { path, args, .. } => (path, args),
+                _ => return None,
+            };
+            Some(self.resolve_bound(self.trait_id(path)?, args, env, &mut quiet))
+        });
+        bounds.collect()
+    }
+
+    /// What the trait of `bound` requires of its associated types, each as
+    /// `ty`'s projection and in the terms of `ty` and the bound's arguments.
+    fn assoc_bounds(&self, ty: &Type, bound: &Bound) -> Vec<(Type, Vec<Bound>)> {
+        let Some(head) = self.trait_heads.get(&bound.id).filter(|head| !head.assoc_bounds.is_empty()) else {
+            return Vec::new();
+        };
+        let projection = |assoc: &String| Type::Generic(format!("{}::{assoc}", ty.name()));
+        let mut env: HashMap<String, Type> = head.generics.iter().cloned().zip(bound.args.iter().cloned()).collect();
+        env.insert("Self".to_string(), ty.clone());
+        env.extend(head.assoc.iter().map(|assoc| (format!("Self::{assoc}"), projection(assoc))));
+        // The names in the bounds are those of the trait's module.
+        let outer = self.import_qualifier.replace(head.qualifier.clone());
+        let bounds = head
+            .assoc_bounds
+            .iter()
+            .map(|(assoc, bounds)| (projection(assoc), self.resolve_bound_list(bounds, &env)))
+            .collect();
+        self.import_qualifier.replace(outer);
+        bounds
+    }
+
+    /// The first associated type of `ty` that lacks what the trait of `bound`
+    /// requires of it, with its type and the bound it lacks.
+    fn unmet_assoc_bound(
+        &self,
+        ty: &Type,
+        bound: &Bound,
+        assoc_type: &dyn Fn(&str) -> Option<Type>,
+        scope: &HashMap<String, Vec<Bound>>,
+    ) -> Option<(String, Type, Bound)> {
+        let head = self.trait_heads.get(&bound.id).filter(|head| !head.assoc_bounds.is_empty())?;
+        // `type Next: Node` on a type that is its own `Next`: whether it holds is
+        // the question already being answered, so nothing here says it doesn't.
+        let question = (ty.clone(), bound.clone());
+        if self.proving.borrow().contains(&question) {
+            return None;
+        }
+        self.proving.borrow_mut().push(question);
+        let lacking = self.first_lacking(head, ty, bound, assoc_type, scope);
+        self.proving.borrow_mut().pop();
+        lacking
+    }
+
+    fn first_lacking(
+        &self,
+        head: &TraitHead,
+        ty: &Type,
+        bound: &Bound,
+        assoc_type: &dyn Fn(&str) -> Option<Type>,
+        scope: &HashMap<String, Vec<Bound>>,
+    ) -> Option<(String, Type, Bound)> {
+        let own = Type::Generic("Self".to_string());
+        let known = head.assoc.iter().filter_map(|assoc| Some((format!("Self::{assoc}"), assoc_type(assoc)?)));
+        let mut substitutions: HashMap<String, Type> = known.collect();
+        substitutions.insert("Self".to_string(), ty.clone());
+        self.assoc_bounds(&own, bound).into_iter().find_map(|(projection, bounds)| {
+            let name = projection.name();
+            let found = substitutions.get(&name)?;
+            let bounds = bounds.iter().map(|bound| bound.substituted(&substitutions));
+            // Each `Next` may be a larger type than the last, without an end.
+            let endless = self.proving.borrow().len() > MAX_NESTED_BOUNDS;
+            let lacking = bounds.into_iter().find(|bound| endless || self.holds(found, bound, scope, true).is_err())?;
+            Some((name.trim_start_matches("Self::").to_string(), found.clone(), lacking))
+        })
+    }
+
+    fn resolve_bound(&self, id: TraitId, args: &[Ty], env: &HashMap<String, Type>, reporter: &mut Reporter) -> Bound {
+        let mut assoc = Vec::new();
+        let mut positional = Vec::new();
+        for arg in args {
+            match arg {
+                // `Self::Item` in a bound is the bounded type's.
+                Ty::AssocBinding(name, ty, _) => assoc.push((name.clone(), self.ty_from_ast(ty, env, reporter))),
+                other => positional.push(other),
+            }
+        }
+        let args = self.trait_args(&id, positional, env, reporter);
+        Bound { id, args, assoc }
+    }
+
+    /// The arguments written for the parameters of the trait `id`.
+    fn trait_args<'t>(
+        &self,
+        id: &str,
+        args: impl IntoIterator<Item = &'t Ty>,
+        env: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) -> Vec<Type> {
+        let kinds = self.trait_heads.get(id).map_or(&[][..], |head| &head.kinds);
+        let kinds = kinds.iter().copied().chain(std::iter::repeat(ParamKind::Type));
+        let args = args.into_iter().zip(kinds);
+        args.map(|(arg, kind)| self.generic_arg_from_ast(trait_name(id), kind, arg, env, false, reporter)).collect()
     }
 
     /// Reports each bound in `params` that names no trait, gives one the wrong
-    /// number of arguments, or fixes an associated type it does not have.
-    pub(crate) fn check_bounds_declared(&self, params: &[ast::GenericParam], reporter: &mut Reporter) {
-        for param in params {
-            for bound in &param.bounds {
+    /// arguments, or fixes an associated type it does not have.
+    pub(crate) fn check_bounds_declared<'t>(
+        &self,
+        bounds: impl IntoIterator<Item = &'t Vec<Ty>>,
+        env: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) {
+        for bounds in bounds {
+            for bound in bounds {
                 let (path, args, span): (_, &[Ty], _) = match bound {
                     Ty::Path(path, span) => (path, &[], *span),
                     Ty::Generic { path, args, span } => (path, args, *span),
@@ -542,6 +666,7 @@ impl Program {
                 let Some(head) = self.trait_heads.get(&id) else { continue };
                 let positional = args.iter().filter(|arg| !matches!(arg, Ty::AssocBinding(..))).count();
                 self.check_generic_arity(name, head.generics.len(), positional, span, reporter);
+                self.resolve_bound(id, args, env, reporter);
                 for arg in args {
                     if let Ty::AssocBinding(assoc, _, span) = arg
                         && !head.assoc.contains(assoc)
@@ -770,7 +895,7 @@ impl Program {
         let id = self.trait_id(path)?;
         let expected = self.trait_heads.get(&id).map_or(0, |head| head.generics.len());
         self.check_generic_arity(trait_name(&id), expected, args.len(), span, reporter);
-        let args = args.iter().map(|arg| self.type_arg_from_ast(arg, generics, false, reporter)).collect();
+        let args = self.trait_args(&id, args, generics, reporter);
         Some(Bound { id, args, assoc: Vec::new() })
     }
 
@@ -812,11 +937,44 @@ impl Program {
     /// Records a qualified block of `module`, unless it overlaps one already
     /// recorded.
     pub(crate) fn collect_impl(&mut self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) {
-        let Some(trait_ref) = &block.trait_ref else { return };
+        let Some(info) = self.impl_header(block, own, reporter) else { return };
+        self.collect_impl_methods(block, &info, reporter);
+        if paco_syntax::defaults::is_default_block(block) {
+            self.defaults.push(info);
+        } else {
+            self.impls.push(info);
+        }
+    }
+
+    /// Records the signature of each method of `block`, whose header is `info`.
+    pub(crate) fn collect_impl_methods(&mut self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
+        let ImplInfo { target, assoc, .. } = info;
+        let type_name = if paco_syntax::defaults::is_default_block(block) {
+            default_owner(&info.trait_id)
+        } else {
+            target_type_name(target).expect("`impl_header` accepted the target")
+        };
+        for method in &block.methods {
+            let key = format!("{type_name}::{}", method.name);
+            let bounds = self.record_bounds(key, &block.generics, method, Some(target), assoc);
+            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, assoc, reporter);
+            self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
+            if ast::base_method_name(&method.name) == method.name {
+                let reason = "is of a qualified block, not the type's own";
+                self.uncounted.insert((type_name.clone(), method.name.clone()), reason);
+            }
+            self.insert_attached_signature(&type_name, method, signature, reporter);
+        }
+    }
+
+    /// What the header of a qualified block says, or `None` when it is not
+    /// valid or overlaps a block already recorded.
+    pub(crate) fn impl_header(&self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) -> Option<ImplInfo> {
+        let trait_ref = block.trait_ref.as_ref()?;
         let mut env = generic_substitutions(&ast::generic_names(&block.generics));
         let target = self.ty_from_ast(&block.target, &env, reporter);
         let is_default = paco_syntax::defaults::is_default_block(block);
-        let Some(type_name) = target_type_name(&target).or_else(|| is_default.then(|| "Self".to_string())) else {
+        if target_type_name(&target).is_none() && !is_default {
             if own && matches!(target, Type::Borrow { .. }) {
                 let message = format!("`methods {}` cannot implement a trait", target.name());
                 reporter.push(
@@ -830,15 +988,15 @@ impl Program {
                     "methods block target must be a known nominal type",
                 ));
             }
-            return;
-        };
+            return None;
+        }
         env.insert("Self".to_string(), target.clone());
         let (path, args, span): (_, &[Ty], _) = match trait_ref {
             Ty::Path(path, span) => (path, &[], *span),
             Ty::Generic { path, args, span } => (path, args, *span),
             other => {
                 reporter.push(Diagnostic::error("PACO-E0349", ty_span(other), "expected a trait after `:`"));
-                return;
+                return None;
             }
         };
         let Some(trait_id) = self.trait_id(path) else {
@@ -846,17 +1004,16 @@ impl Program {
             if own {
                 reporter.push(Diagnostic::error("PACO-E0349", span, format!("`{}` is not a trait", path.join("::"))));
             }
-            return;
+            return None;
         };
-        let type_name = if is_default { default_owner(&trait_id) } else { type_name };
-        let args: Vec<Type> = args.iter().map(|arg| self.type_arg_from_ast(arg, &env, false, reporter)).collect();
+        let args = self.trait_args(&trait_id, args, &env, reporter);
         let head = self.trait_heads.get(&trait_id).cloned().unwrap_or_default();
         let known = head.known || is_native(&trait_id);
         if own {
             self.check_generic_arity(trait_name(&trait_id), head.generics.len(), args.len(), span, reporter);
         }
         if args.len() != head.generics.len() || args.contains(&Type::Error) {
-            return;
+            return None;
         }
         let bounds = self.resolve_bounds(&block.generics, &env);
         env.extend(self.projections(&bounds, &env, None));
@@ -891,26 +1048,9 @@ impl Program {
                     .with_note("both would apply to one type, and neither is preferred"),
                 );
             }
-            return;
+            return None;
         }
-        let assoc = info.assoc.clone();
-        let target = info.target.clone();
-        if is_default {
-            self.defaults.push(info);
-        } else {
-            self.impls.push(info);
-        }
-        for method in &block.methods {
-            let key = format!("{type_name}::{}", method.name);
-            let bounds = self.record_bounds(key, &block.generics, method, Some(&target), &assoc);
-            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, &assoc, reporter);
-            self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
-            if ast::base_method_name(&method.name) == method.name {
-                let reason = "is of a qualified block, not the type's own";
-                self.uncounted.insert((type_name.clone(), method.name.clone()), reason);
-            }
-            self.insert_attached_signature(&type_name, method, signature, reporter);
-        }
+        Some(info)
     }
 
     /// Whether `block` was recorded; one that overlaps another is not, and its
@@ -925,24 +1065,11 @@ impl Program {
         for item in &module.items {
             let Item::Methods(block) = item else { continue };
             let Some(info) = self.impls.iter().find(|info| info.block == block.node()) else { continue };
-            let name = trait_name(&info.trait_id);
-            let ty = info.target.name();
-            let is_own_type = match &info.target {
-                Type::Struct(name, _) | Type::Enum(name, _) => self.own_types.contains(name),
-                _ => self.is_prelude,
-            };
-            let is_own_trait = info.trait_id.starts_with("self::") || self.is_prelude;
-            if !is_own_type && !is_own_trait {
-                reporter.push(
-                    Diagnostic::error(
-                        "PACO-E0367",
-                        info.span,
-                        format!("neither `{ty}` nor `{name}` is declared in this module"),
-                    )
-                    .with_note("a `methods T: Trait` block belongs in the module of the type or of the trait, so two modules can't disagree"),
-                );
+            if !self.check_impl_home(info, reporter) {
                 continue;
             }
+            let name = trait_name(&info.trait_id);
+            let ty = info.target.name();
             let context = self.block_context(&info.bounds);
             let bound = info.bound();
             let already = if PROPERTIES.contains(&info.trait_id.as_str()) {
@@ -965,7 +1092,29 @@ impl Program {
         }
     }
 
-    fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
+    /// Whether this module declares the type or the trait of `info`, and an
+    /// error when it declares neither.
+    pub(crate) fn check_impl_home(&self, info: &ImplInfo, reporter: &mut Reporter) -> bool {
+        let is_own_type = match &info.target {
+            Type::Struct(name, _) | Type::Enum(name, _) => self.own_types.contains(name),
+            _ => self.is_prelude,
+        };
+        let is_own = is_own_type || info.trait_id.starts_with("self::") || self.is_prelude;
+        if !is_own {
+            let (ty, name) = (info.target.name(), trait_name(&info.trait_id));
+            reporter.push(
+                Diagnostic::error(
+                    "PACO-E0367",
+                    info.span,
+                    format!("neither `{ty}` nor `{name}` is declared in this module"),
+                )
+                .with_note("a `methods T: Trait` block belongs in the module of the type or of the trait, so two modules can't disagree"),
+            );
+        }
+        is_own
+    }
+
+    pub(crate) fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
         let Some(declared) = self.trait_info(&info.trait_id) else { return };
         let name = trait_name(&info.trait_id);
         let mut fail = |span: Span, message: String| reporter.push(Diagnostic::error("PACO-E0340", span, message));
@@ -1002,6 +1151,12 @@ impl Program {
             return;
         }
         let assoc = |assoc: &str| self.impl_assoc(info, &info.target, assoc, &HashMap::new());
+        let scope = self.block_context(&info.bounds);
+        if let Some((assoc, found, lacking)) = self.unmet_assoc_bound(&info.target, &info.bound(), &assoc, &scope) {
+            let span = block.assoc_types.iter().find(|decl| decl.name == assoc).map_or(block.span, |decl| decl.span);
+            let (found, lacking) = (found.name(), lacking.text());
+            fail(span, format!("{header}: `{name}` requires `{assoc}: {lacking}`, and `{found}` does not satisfy it"));
+        }
         for method in &block.methods {
             let method_name = ast::base_method_name(&method.name);
             let Some(own) = self.signature_of(&info.target, &method.name) else { continue };
@@ -1017,6 +1172,18 @@ impl Program {
                 );
             }
         }
+    }
+
+    /// What the trait of `info` asks of each method of `block`, by its name.
+    pub(crate) fn wanted_texts(&self, block: &MethodsBlock, info: &ImplInfo) -> Vec<(String, String)> {
+        let Some(declared) = self.trait_info(&info.trait_id) else { return Vec::new() };
+        let assoc = |assoc: &str| self.impl_assoc(info, &info.target, assoc, &HashMap::new());
+        let methods = block.methods.iter().filter_map(|method| {
+            let name = ast::base_method_name(&method.name);
+            let wanted = self.wanted(declared, name, &info.target, &info.args, &assoc)?;
+            Some((name.to_string(), signature_text(&wanted)))
+        });
+        methods.collect()
     }
 
     /// Whether the `next` of an `Iter` block lends from the iterator.
@@ -1409,6 +1576,9 @@ impl Program {
             }
         }
         let assoc = |assoc: &str| self.assoc_type_in(ty, bound, assoc, Some(scope));
+        if let Some((name, found, lacking)) = self.unmet_assoc_bound(ty, bound, &assoc, scope) {
+            return unmet(format!("its `type {name}` is `{}`, which is not `{}`", found.name(), lacking.text()));
+        }
         for method in methods {
             let (Some(own), Some(mut wanted)) =
                 (self.signature_of(ty, method), self.wanted(declared, method, ty, &bound.args, &assoc))
@@ -1892,5 +2062,7 @@ fn signature_text(signature: &FunctionSig) -> String {
     let params: Vec<String> = receiver.into_iter().chain(signature.params.iter().map(Type::name)).collect();
     let result =
         if signature.return_ty == Type::Unit { String::new() } else { format!(" -> {}", signature.return_ty.name()) };
-    format!("fn({}){result}", params.join(", "))
+    let is_unsafe = if signature.requires_unsafe { "unsafe " } else { "" };
+    let is_comptime = if signature.requires_comptime { "comptime " } else { "" };
+    format!("{is_unsafe}{is_comptime}fn({}){result}", params.join(", "))
 }

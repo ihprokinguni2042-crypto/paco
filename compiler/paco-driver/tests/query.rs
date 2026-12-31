@@ -201,3 +201,33 @@ fn the_language_server_and_the_queries_agree() {
     }
     client.finish();
 }
+
+#[test]
+fn the_todos_of_a_project_and_of_a_file() {
+    let geo = Geo::new();
+    let root = geo.root.path();
+    std::fs::write(
+        root.join("shape/shape.paco"),
+        "/// Area of a rectangle.\npub fn area(w: i64, h: i64) -> i64 {\n    todo(\"multiply\")\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.paco"),
+        "use geo/shape;\n\nfn main() {\n    let side = 3;\n    let name: string = todo();\n    print(name);\n    \
+         print(shape::area(side, 4));\n}\n",
+    )
+    .unwrap();
+
+    let found = answer(&geo, &["query", "todos"]);
+    let todos = found["todos"].as_array().expect("a list");
+    let places: Vec<String> = todos.iter().map(|todo| at(&todo["location"])).collect();
+    assert_eq!(places, ["main.paco:5:24", "shape/shape.paco:3:5"]);
+    let fields = |todo: &Value| json!([todo["message"], todo["expected_type"], todo["function"]]);
+    assert_eq!(fields(&todos[0]), json!([null, "string", "geo::main"]));
+    assert_eq!(fields(&todos[1]), json!(["multiply", "i64", "geo/shape::area"]));
+
+    for path in ["shape", "shape/shape.paco"] {
+        assert_eq!(answer(&geo, &["query", "todos", path])["todos"], json!([todos[1]]), "{path}");
+    }
+    failure(&geo, &["query", "todos", "nowhere"]);
+}

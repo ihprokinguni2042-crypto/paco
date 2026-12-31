@@ -1,3 +1,3 @@
 error[PACO-E0504] input.paco:6:21: cannot move out of `v[0]`: it is an element of a collection; borrow it or `clone()` it
   note: `&v[0]` borrows it and `v[0].clone()` copies it
-
+  fix (review): use `v[0].clone()`

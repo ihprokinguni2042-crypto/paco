@@ -345,7 +345,12 @@ impl<'s, 'm> Session<'s, 'm> {
         let (type_name, method) = method_name.rsplit_once("::")?;
         let local_type_name = |context: &ModuleContext<'_>| {
             let prefix = if context.qualifier.is_empty() { &context.symbol_prefix } else { &context.qualifier };
-            if prefix.is_empty() { Some(type_name) } else { type_name.strip_prefix(&format!("{prefix}::")) }
+            // The methods of a primitive belong to no module.
+            if prefix.is_empty() || paco_mir::is_primitive_type_name(type_name) {
+                Some(type_name)
+            } else {
+                type_name.strip_prefix(&format!("{prefix}::"))
+            }
         };
         let Some((function, generics, context)) = self.contexts.iter().find_map(|context| {
             module_owns_method(context.module, local_type_name(context)?, method)

@@ -1,4 +1,4 @@
-use paco_diag::Reporter;
+use paco_diag::{Applicability, Reporter};
 use paco_span::SourceMap;
 use paco_syntax::{
     ast::{BinaryOp, Expr, Item, Literal, Pat, Stmt, Ty, UsePathKind, VariantFields},
@@ -265,6 +265,20 @@ fn parser_parses_an_aliased_use_import() {
     let module = parse_source("use example.com/team/json as parser;");
     let Item::Use(decl) = &module.items[0] else { panic!("expected use") };
     assert_eq!(decl.alias.as_deref(), Some("parser"));
+}
+
+#[test]
+fn only_a_trait_bounds_its_associated_types() {
+    let module = parse_source("trait Graph { type Node: Eq + Into<i64>; type Edge; }");
+    let Item::Trait(decl) = &module.items[0] else { panic!("expected a trait") };
+    assert_eq!(decl.assoc_types.iter().map(|assoc| assoc.bounds.len()).collect::<Vec<_>>(), [2, 0]);
+
+    let mut sources = SourceMap::new();
+    let file = sources.add_file("main.paco", "methods Roads: Graph { type Node: Eq = i64; }");
+    let mut reporter = Reporter::new();
+    let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
+    let _ = parse_unplaced(&tokens, &mut reporter);
+    assert!(reporter.has_errors());
 }
 
 #[test]
@@ -1345,9 +1359,9 @@ fn a_missing_semicolon_is_reported_at_the_end_of_the_previous_statement() {
     assert_eq!(diagnostic.code(), "PACO-E0115");
     let end = source.find("&mut y").unwrap() + "&mut y".len();
     assert_eq!((diagnostic.primary().span.start(), diagnostic.primary().span.end()), (end, end));
-    let suggestion = diagnostic.suggestion().expect("a `;` suggestion");
-    assert_eq!(suggestion.replacement, ";");
-    assert_eq!(suggestion.span.start(), end);
+    let [fix] = diagnostic.fixes() else { panic!("one fix: {diagnostic:?}") };
+    assert_eq!(fix.applicability, Applicability::Mechanical);
+    assert_eq!((fix.edits[0].replacement.as_str(), fix.edits[0].span.start()), (";", end));
 }
 
 #[test]

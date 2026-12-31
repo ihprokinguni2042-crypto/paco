@@ -1,0 +1,11 @@
+module main;
+
+fn numbers(found: Option<Vec<string>>) -> Vec<string> {
+    found.unwrap_or_else(|| [1].into_iter().collect<Vec<i64>>())
+}
+
+fn map(found: Option<Vec<string>>) -> Vec<string> {
+    found.unwrap_or_else(|| Map::new())
+}
+
+fn main() {}

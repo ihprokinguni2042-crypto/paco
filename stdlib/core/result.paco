@@ -74,6 +74,23 @@ pub enum Result<T, E> {
         }
     }
 
+    /// The result itself when it is `Ok`, what `f` makes of the error when it
+    /// isn't: a second try.
+    pub fn or_else<F>(self, f: fn(E) -> Result<T, F>) -> Result<T, F> {
+        match self {
+            Result::Ok(value) => Result::Ok(value),
+            Result::Err(err) => f(err),
+        }
+    }
+
+    /// The error, or `None` for an `Ok`.
+    pub fn err(self) -> Option<E> {
+        match self {
+            Result::Ok(_) => Option::None,
+            Result::Err(err) => Option::Some(err),
+        }
+    }
+
     /// `Some` with the value, or `None` on an error, which is dropped.
     pub fn ok(self) -> Option<T> {
         match self {

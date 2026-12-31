@@ -160,6 +160,24 @@ struct Poly {
         false
     }
 
+    fn substitute(&self, bound: &Map<string, Type>) -> Option<Poly> {
+        let mut total = Poly::lit(0);
+        for term in &self.terms {
+            let mut product = Poly::lit(term.coefficient);
+            for power in &term.powers {
+                let value = match &power.atom {
+                    Atom::Param(name) => param_value(name, bound)?,
+                    Atom::Opaque(op, left, right) => apply(*op, &left.substitute(bound)?, &right.substitute(bound)?),
+                };
+                for _ in 0..power.exponent {
+                    product = apply(DimOp::Mul, &product, &value);
+                }
+            }
+            total = apply(DimOp::Add, &total, &product);
+        }
+        Some(total)
+    }
+
     /// Every name the polynomial mentions, including inside opaque terms.
     fn names(&self) -> Vec<string> {
         let mut names: Vec<string> = Vec::new();
@@ -219,6 +237,16 @@ fn render_powers(powers: &Vec<Power>, is_alone: bool) -> string {
 fn render_operand(poly: &Poly) -> string {
     let text = poly.render();
     if text.contains(&" ") || text.starts_with(&"-") { "(" + text + ")" } else { text }
+}
+
+/// The dimension that the parameter `name` stands for, `None` for `Dyn`.
+fn param_value(name: &string, bound: &Map<string, Type>) -> Option<Poly> {
+    match bound.get(name) {
+        Some(Type::Dim(Dim::Const(expr))) => Some(expr.poly.clone()),
+        Some(Type::Dim(Dim::Dyn)) => None,
+        Some(Type::Generic(other)) => Some(Poly::atom(Atom::Param(other.clone()))),
+        _ => Some(Poly::atom(Atom::Param(name.clone()))),
+    }
 }
 
 fn apply(op: DimOp, left: &Poly, right: &Poly) -> Poly {
@@ -373,6 +401,19 @@ pub struct ConstExpr {
     /// Whether any name the expression mentions satisfies `test`.
     pub fn any_name(&self, test: fn(&string) -> bool) -> bool {
         self.poly.any_name(test)
+    }
+
+    fn is_same(&self, other: &ConstExpr) -> bool {
+        self.poly == other.poly
+    }
+
+    /// The expression with what `bound` has in place of each parameter. `None`
+    /// means one is `Dyn`, which makes the whole expression `Dyn`.
+    fn substitute(&self, bound: &Map<string, Type>) -> Option<ConstExpr> {
+        if !self.poly.any_name(|name| bound.contains_key(name)) {
+            return Some(self.clone());
+        }
+        Some(ConstExpr { poly: self.poly.substitute(bound)?, form: None })
     }
 
     pub fn normal_form(&self) -> string {

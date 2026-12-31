@@ -37,7 +37,7 @@ fn formats_a_trait_with_abstract_method_default_method_and_assoc_type() {
                 },
             ],
             consts: Vec::new(),
-            assoc_types: vec![AssocTypeDecl { name: "Output".to_string(), default: None, span }],
+            assoc_types: vec![AssocTypeDecl { name: "Output".to_string(), bounds: Vec::new(), default: None, span }],
             is_pub: false,
             attrs: Vec::new(),
             span,
@@ -259,6 +259,12 @@ fn qualified_methods_blocks_round_trip_through_parse_and_fmt() {
 }
 
 #[test]
+fn associated_type_bounds_round_trip_through_parse_and_fmt() {
+    let source = "trait Graph {\n    type Node: Eq + Into<i64>;\n    type Edge;\n}\n";
+    assert_eq!(format_module(&parse_source(source), Some(source)), source);
+}
+
+#[test]
 fn associated_type_bindings_round_trip_through_parse_and_fmt() {
     let source = "fn total<I: Iter<Item = i64>>(items: I) -> i64 {\n    0\n}\n";
     assert_eq!(format_module(&parse_source(source), Some(source)), source);
@@ -401,4 +407,26 @@ fn a_constant_keeps_its_attributes() {
     let mut reporter = Reporter::new();
     let module = parse_unplaced(&lex(source, file, &mut reporter), &mut reporter).unwrap();
     assert_eq!(format_module(&module, Some(source)), source);
+}
+
+#[test]
+fn an_arm_that_goes_on_after_a_block_keeps_its_parentheses() {
+    let source = "fn f(n: i64) -> i64 {\n    match n {\n        0 => (if true {\n            1\n        } else {\n            2\n        } + 3),\n        _ => 1,\n    }\n}\n";
+    assert_eq!(format_module(&parse_source(source), Some(source)), source);
+}
+
+#[test]
+fn an_arm_that_goes_on_after_a_block_through_a_chain_round_trips() {
+    for body in [
+        "(if a { 1 } else { 2 }).max(3) + 3",
+        "(if a { x } else { y })[0]",
+        "(if a { f } else { g })(1)",
+        "(if a { f } else { g })(1).abs()",
+        "if a { x } else { y }.len()",
+        "if a { x } else { y }.items[0]",
+    ] {
+        let source = format!("fn f() {{\n    match n {{\n        0 => {body},\n        _ => 1,\n    }}\n}}\n");
+        let once = format_module(&parse_source(&source), None);
+        assert_eq!(format_module(&parse_source(&once), None), once, "{body}");
+    }
 }

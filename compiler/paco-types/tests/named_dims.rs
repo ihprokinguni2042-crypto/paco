@@ -182,7 +182,7 @@ fn a_const_parameter_rejects_a_named_dimension_with_the_dim_fix() {
         "fn f<const N: int>(g: &Grid<f32, N, 4>) {} fn main(x: Grid<f32, Dyn, 4>) { let n = x.dim(0); let y: Grid<f32, n, 4> = Grid<f32, 3, 4>::zeros(); f(&x); }",
     );
     assert!(error.contains("PACO-E0347"), "{error}");
-    assert!(error.contains("fix 1: declare it `dim N`"), "{error}");
+    assert!(error.contains("fix (review): declare it `dim N`"), "{error}");
     accepts("fn f<const N: int>(g: &Grid<f32, N, 4>) {} fn main(x: Grid<f32, Dyn, 4>) { f(&x); }");
 }
 
@@ -264,8 +264,8 @@ fn main() {}
 ",
     );
     assert!(error.contains("PACO-E0343"), "{error}");
-    assert!(error.contains("fix 1: name the extent in the signature: `?n`"), "{error}");
-    assert!(error.contains("fix 2: forget the name explicitly with `.erase_dims()`"), "{error}");
+    assert!(error.contains("fix (review): name the extent in the signature: `?n`"), "{error}");
+    assert!(error.contains("fix (review): forget the name explicitly with `.erase_dims()`"), "{error}");
     accepts(
         "
 fn g(x: Grid<f32, Dyn>) -> Grid<f32, Dyn> {

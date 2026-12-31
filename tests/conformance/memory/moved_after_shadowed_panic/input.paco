@@ -1,0 +1,28 @@
+module main;
+
+// A local named `panic` or `todo` is an ordinary function: what follows runs.
+
+fn take(s: string) {
+    print(s);
+}
+
+fn first() {
+    let s = "a" + "b";
+    let panic = || {};
+    take(s);
+    panic();
+    print(s);
+}
+
+fn second() {
+    let s = "a" + "b";
+    let todo = || {};
+    take(s);
+    todo();
+    print(s);
+}
+
+fn main() {
+    first();
+    second();
+}

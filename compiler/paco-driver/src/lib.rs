@@ -10,6 +10,7 @@ mod analysis;
 mod bodies;
 pub mod cache;
 mod deep_stack;
+mod fixes;
 pub mod git;
 mod guide;
 mod json;
@@ -33,7 +34,7 @@ pub use json::{RUN_HAS_NO_JSON, run_json, usage_error};
 pub use query::QueryCommands;
 
 use clap::{Parser, Subcommand};
-use paco_diag::{Diagnostic, Reporter, Severity};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter, Severity};
 use paco_span::{SourceMap, Span};
 use paco_syntax::{
     ast::{AttributeArg, Expr, FnDecl, GenericParam, GenericParamKind, Item, Literal, Module, Ty, UsePathKind},
@@ -191,13 +192,14 @@ pub enum Commands {
         #[command(subcommand)]
         command: ModCommands,
     },
-    /// Rewrites `use stdlib::numerics`, `stdlib::math` and `stdlib::blas`, which
-    /// are libraries now, and the calls their move affects, and adds each
-    /// library to `paco.mod`.
+    /// Makes the fixes that `paco check` calls mechanical, until none is left.
     Fix {
-        /// The `paco.mod` file to read; defaults to `paco.mod` in the
-        /// current directory.
-        path: Option<PathBuf>,
+        /// The file or directory to fix.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Print the same lines and change no file.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -212,15 +214,43 @@ pub enum ModCommands {
         /// current directory.
         path: Option<PathBuf>,
     },
+    /// Rewrites `use stdlib::numerics`, `stdlib::math` and `stdlib::blas`, which
+    /// are libraries now, and the calls their move affects, and adds each
+    /// library to `paco.mod`.
+    Migrate {
+        /// The `paco.mod` file to read; defaults to `paco.mod` in the
+        /// current directory.
+        path: Option<PathBuf>,
+    },
 }
 
 /// The diagnostics as text, or nothing after reporting them with `--json`.
 fn emit(reporter: &Reporter, sources: &SourceMap) -> String {
+    let settled = fixes::settled(reporter, sources);
+    let reporter = settled.as_ref().unwrap_or(reporter);
     if json::active() {
         json::diagnostics(reporter, sources);
         return String::new();
     }
     reporter.emit_to_string(sources)
+}
+
+thread_local! {
+    static EXPECTS_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a panic on this thread now is one the compiler recovers from.
+pub fn expects_panics() -> bool {
+    EXPECTS_PANICS.get()
+}
+
+/// Runs `work` on a program with errors, where a pass may meet what it never
+/// does in a correct one. It must not let a panic through.
+fn expecting_panics<T>(work: impl FnOnce() -> T) -> T {
+    let before = EXPECTS_PANICS.replace(true);
+    let done = work();
+    EXPECTS_PANICS.set(before);
+    done
 }
 
 impl Commands {
@@ -325,6 +355,24 @@ fn reject_warnings(reporter: &Reporter, sources: &SourceMap) -> Result<(), Strin
     }
     let prefix = if json::active() { "" } else { "error: " };
     Err(format!("{}{prefix}`--deny-warnings` makes the warnings errors", emit(reporter, sources)))
+}
+
+fn require_main(module: &Module, reporter: &mut Reporter, sources: &SourceMap) -> Result<(), String> {
+    if lowering::entry_function(module).is_some() {
+        return Ok(());
+    }
+    reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
+    Err(emit(reporter, sources))
+}
+
+/// Makes each `todo()` an error, for a release build.
+fn refuse_todos(reporter: &mut Reporter, sources: &SourceMap) -> Result<(), String> {
+    let mut found = false;
+    for diagnostic in reporter.diagnostics_mut().iter_mut().filter(|it| it.code() == "PACO-L0004") {
+        diagnostic.refuse("PACO-E1011", "`todo()` cannot be compiled in a release build");
+        found = true;
+    }
+    if found { Err(emit(reporter, sources)) } else { Ok(()) }
 }
 
 /// `emit` after the hints that need to see past the failing file (`apply_stdlib_method_hint`).
@@ -583,7 +631,8 @@ fn run_command(cli: Cli) -> Result<DriverOutput, String> {
         Commands::New { name } => run_new(&name),
         Commands::Mod { command: ModCommands::Init { module_path } } => run_mod_init(&module_path),
         Commands::Mod { command: ModCommands::Tidy { path } } => run_mod_tidy(path),
-        Commands::Fix { path } => run_fix(path),
+        Commands::Mod { command: ModCommands::Migrate { path } } => run_migrate(path),
+        Commands::Fix { path, dry_run } => fixes::run(&path, dry_run),
     }
 }
 
@@ -1033,7 +1082,7 @@ fn use_path_to_file(path: &[String], base_dir: &std::path::Path) -> PathBuf {
 
 /// The modules that left `stdlib` for a library of their own, as `(old
 /// `stdlib` name, library name)`. The old path is an error that names the new
-/// one, and `paco fix` rewrites it.
+/// one, and `paco mod migrate` rewrites it.
 const MOVED_STD_MODULES: &[(&str, &str)] = &[("numerics", "tensor"), ("math", "math"), ("blas", "blas")];
 
 /// `new_module`'s own repository's domain-path segments
@@ -1080,12 +1129,12 @@ fn moved_std_module_error(
     let moved = format!("`use stdlib::{old_module}` has moved to `{library_path}`");
     if project.is_some() && !declares_library_module(project, new_module) {
         return Diagnostic::error("PACO-E0902", use_span, format!("{moved}, which `paco.mod` does not declare"))
-            .with_note("run `paco fix` to declare it and rewrite this line, then `paco get` to fetch it");
+            .with_note("run `paco mod migrate` to declare it and rewrite this line, then `paco get` to fetch it");
     }
     let note = if project.is_some() {
-        "run `paco fix` to rewrite it"
+        "run `paco mod migrate` to rewrite it"
     } else {
-        "a library needs a `paco.mod`: run `paco mod init <name>`, then `paco fix` and `paco get`"
+        "a library needs a `paco.mod`: run `paco mod init <name>`, then `paco mod migrate` and `paco get`"
     };
     Diagnostic::error(
         "PACO-E0901",
@@ -1288,12 +1337,20 @@ fn qualified_heads(tokens: &[Token], module: &Module) -> Vec<(String, Span)> {
         .collect()
 }
 
+/// Whether `use stdlib::name;` would import a module that isn't also the name
+/// of a type every file sees.
+fn is_std_module(name: &str) -> bool {
+    let is_type = matches!(name, "string" | "core");
+    !is_type && stdlib_root().join(name).with_extension("paco").is_file()
+}
+
 /// A module reached only through another module's imports lends its types to
 /// the signatures that mention them, but its name is not bound here.
 fn report_unimported_modules(
     heads: &[(String, Span)],
     module: &Module,
     discovered: &[DiscoveredFile],
+    sources: &SourceMap,
     reporter: &mut Reporter,
 ) {
     let bound: HashSet<&str> = module
@@ -1309,13 +1366,23 @@ fn report_unimported_modules(
         .chain(module.name.as_ref().map(|decl| decl.name.as_str()))
         .collect();
     for (head, span) in heads {
-        if !bound.contains(head.as_str()) && discovered.iter().any(|file| &file.qualifier == head) {
-            reporter.push(Diagnostic::error(
-                "PACO-E1001",
-                *span,
-                format!("module `{head}` is not imported in this file; add a `use` declaration for it"),
-            ));
+        if bound.contains(head.as_str()) {
+            continue;
         }
+        let known = discovered.iter().find(|file| &file.qualifier == head);
+        let is_std = known.map_or_else(|| is_std_module(head), |file| file.is_std);
+        if known.is_none() && !is_std {
+            continue;
+        }
+        let message = format!("module `{head}` is not imported in this file; add a `use` declaration for it");
+        let mut error = Diagnostic::error("PACO-E1001", *span, message);
+        if let Some(source) = sources.source(span.file_id()).filter(|_| is_std) {
+            let import = format!("stdlib::{head}");
+            let (at, text) = analysis::complete::import_edit(source, &import);
+            let edit = Edit::new(Span::new(span.file_id(), at, at), text);
+            error = error.with_fix(Applicability::Mechanical, format!("import `{import}`"), vec![edit]);
+        }
+        reporter.push(error);
     }
 }
 
@@ -1332,14 +1399,14 @@ fn parse_source(
     let is_unreadable = reporter.diagnostics().len() > errors_before;
     let recovers = analysis::is_running();
     if reporter.has_errors() && !recovers {
-        return Err(reporter.emit_to_string(sources));
+        return Err(emit(reporter, sources));
     }
     let mut module = if recovers {
         // What a character that isn't Paco does to the parser says nothing new.
         let mut unread = Reporter::new();
         parse_module_recovering(&tokens, if is_unreadable { &mut unread } else { reporter })
     } else {
-        parse_unplaced(&tokens, reporter).map_err(|_| reporter.emit_to_string(sources))?
+        parse_unplaced(&tokens, reporter).map_err(|_| emit(reporter, sources))?
     };
     for span in paco_syntax::doc_comments::misplaced_doc_comments(&module, source_ref, &comments) {
         reporter.push(Diagnostic::error(
@@ -1349,7 +1416,7 @@ fn parse_source(
         ));
     }
     if reporter.has_errors() && !recovers {
-        return Err(reporter.emit_to_string(sources));
+        return Err(emit(reporter, sources));
     }
     let heads = qualified_heads(&tokens, &module);
     bodies::note(path, source_ref, &tokens, &bodies, &module);
@@ -1442,10 +1509,10 @@ fn discover_program(
     reporter: &mut Reporter,
 ) -> Result<(Vec<DiscoveredFile>, Vec<PathBuf>), String> {
     let (discovered, uses) = discover_used_files(entry_dir, module, project, sources, reporter)?;
-    report_unimported_modules(qualified_heads, module, &discovered, reporter);
+    report_unimported_modules(qualified_heads, module, &discovered, sources, reporter);
     validate_test_attribute_placement(module, sources, reporter);
     for file in &discovered {
-        report_unimported_modules(&file.qualified_heads, &file.module, &discovered, reporter);
+        report_unimported_modules(&file.qualified_heads, &file.module, &discovered, sources, reporter);
         validate_test_attribute_placement(&file.module, sources, reporter);
     }
     if reporter.has_errors() { Err(emit(reporter, sources)) } else { Ok((discovered, uses)) }
@@ -2304,9 +2371,8 @@ fn compile_again(
     key: &cache::Key,
 ) -> Result<Compilation, String> {
     let work = || compile(file, options.clone(), output);
-    // Another backend makes one object of the whole program, and the lines of a
-    // Mach-O are in the objects with its code.
-    let has_groups = options.backend == BackendChoice::Cranelift && !options.release && !cfg!(target_os = "macos");
+    // Another backend makes one object of the whole program.
+    let has_groups = options.backend == BackendChoice::Cranelift && !options.release;
     let Some(cache) = cache.filter(|_| has_groups) else { return work() };
     let mut key = key.clone();
     key.settings.push("plan".to_string());
@@ -2421,11 +2487,7 @@ fn compile_parsed_module(
     apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
     let checked = checked.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
 
-    if lowering::entry_function(&module).is_none() {
-        reporter.push(Diagnostic::error("PACO-E0001", module.span, "main function was not found"));
-        return Err(emit(&reporter, &sources));
-    }
-
+    require_main(&module, &mut reporter, &sources)?;
     let (link_mode, triple) =
         resolve_link_target(&module, &discovered, requested_target.as_deref(), link, &sources, &mut reporter)?;
 
@@ -2435,6 +2497,9 @@ fn compile_parsed_module(
     let mut externs = program_extern_signatures(&module, &discovered, &layouts);
     let mut module_contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
         .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
+    if release {
+        refuse_todos(&mut reporter, &sources)?;
+    }
     label_origins(&mut module_contexts, &sources);
     layouts.set_impls(module_contexts[0].registry.shared_impls());
     let mut modules: Vec<&Module> = vec![&module];
@@ -2471,7 +2536,7 @@ fn compile_parsed_module(
     let target = paco_mir::Target { triple: Some(triple.clone()), profile };
     let last = last.as_ref().and_then(|(kept, _)| kept.plan());
     let program = CodeInput { layouts: &layouts, sources: &sources, bodies: &bodies, target: &target, output };
-    let objects = write_object_files(backend, externs, &program, outline, last)?;
+    let objects = write_object_files(backend, &externs, &program, outline, last)?;
 
     let link_request = collect_link_request(&modules, search_dirs);
     let links_more =
@@ -2487,7 +2552,7 @@ fn compile_parsed_module(
             extra_search_dirs: &link_request.search_dirs,
             target: &triple,
             sysroot: sysroot.as_deref(),
-            debug: profile == paco_mir::Profile::Debug,
+            debug: profile == paco_mir::Profile::Debug && objects.lines.is_none(),
             strip: strip_of(release, symbols),
         },
     )?;
@@ -2508,14 +2573,20 @@ fn strip_of(release: bool, symbols: bool) -> paco_link::Strip {
     }
 }
 
-/// Links the program and removes the objects that aren't in the cache.
-fn link_objects(objects: &ObjectFiles, request: &paco_link::LinkRequest<'_>) -> Result<(), String> {
+/// Links the program, writes its lines when no object has them, and removes the
+/// objects that aren't in the cache.
+fn link_objects(objects: &ObjectFiles<'_>, request: &paco_link::LinkRequest<'_>) -> Result<(), String> {
     let result = paco_link::link_program(request)
         .map_err(|error| if error.starts_with("error[") { error } else { format!("link error: {error}") });
     for path in &objects.temporary {
         let _ = fs::remove_file(path);
     }
     result?;
+    if let Some(lines) = &objects.lines {
+        let failed = |error: std::io::Error| format!("failed to write debug info: {error}");
+        let lines = lines.write(&fs::read(request.output).map_err(failed)?)?;
+        fs::write(cache::debug_file(request.output), lines).map_err(failed)?;
+    }
     LINKS.with(|links| links.set(links.get() + 1));
     Ok(())
 }
@@ -2569,13 +2640,15 @@ fn resolve_link_target(
 
 /// The object files of a program, in the order they are linked in.
 #[derive(Default)]
-struct ObjectFiles {
+struct ObjectFiles<'a> {
     all: Vec<PathBuf>,
     /// The ones that aren't in the cache, to remove after linking.
     temporary: Vec<PathBuf>,
+    /// The lines to write next to the binary, when no object has them.
+    lines: Option<paco_codegen_cranelift::Lines<'a>>,
 }
 
-impl ObjectFiles {
+impl ObjectFiles<'_> {
     fn write(&mut self, path: PathBuf, bytes: &[u8]) -> Result<(), String> {
         fs::write(&path, bytes).map_err(|error| format!("failed to write object file: {error}"))?;
         self.all.push(path.clone());
@@ -2593,17 +2666,17 @@ struct CodeInput<'a> {
     output: &'a std::path::Path,
 }
 
-fn write_object_files(
+fn write_object_files<'a>(
     backend: BackendChoice,
-    externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
-    program: &CodeInput<'_>,
+    externs: &'a [paco_codegen_cranelift::Extern],
+    program: &CodeInput<'a>,
     outline: Option<plan::Outline>,
     last: Option<&plan::Plan>,
-) -> Result<ObjectFiles, String> {
+) -> Result<ObjectFiles<'a>, String> {
     if backend == BackendChoice::Cranelift {
-        return write_groups(&externs, program, outline, last);
+        return write_groups(externs, program, outline, last);
     }
-    let object = llvm_object(externs, program.layouts, program.sources, program.bodies, program.target);
+    let object = llvm_object(externs.to_vec(), program.layouts, program.sources, program.bodies, program.target);
     let mut files = ObjectFiles::default();
     files.write(program.output.with_extension("o"), &object.map_err(|error| format!("codegen error: {error}"))?)?;
     Ok(files)
@@ -2623,12 +2696,12 @@ fn cached_group(
 /// Generates the groups of the program that aren't in the cache, and the
 /// object with the positions of all of them. `outline` is what the program is
 /// made of, for the next build, and says when `program` has only a part of it.
-fn write_groups(
-    externs: &[paco_codegen_cranelift::Extern],
-    program: &CodeInput<'_>,
+fn write_groups<'a>(
+    externs: &'a [paco_codegen_cranelift::Extern],
+    program: &CodeInput<'a>,
     mut outline: Option<plan::Outline>,
     last: Option<&plan::Plan>,
-) -> Result<ObjectFiles, String> {
+) -> Result<ObjectFiles<'a>, String> {
     let failed = |error: String| format!("codegen error: {error}");
     let CodeInput { layouts, sources, bodies, target, output } = *program;
     let cache = build_cache();
@@ -2673,7 +2746,7 @@ fn write_groups(
             let code = functions.values().flat_map(|(_, code)| code);
             let placed: Vec<_> =
                 positions.iter().zip(code).map(|((name, positions), code)| (*name, positions.spans(), code)).collect();
-            groups.positions(&placed)
+            positions_of(&groups, &placed)
         }
     };
     for (group, (object, _)) in functions {
@@ -2682,13 +2755,15 @@ fn write_groups(
             GroupObject::New(bytes) => files.write(output.with_extension(format!("{group}.o")), &bytes)?,
         }
     }
-    files.write(output.with_extension("o"), &positions.map_err(failed)?)?;
+    let (positions, lines) = positions.map_err(failed)?;
+    files.write(output.with_extension("o"), &positions)?;
+    files.lines = lines;
     if let Some(cache) = &cache
         && generated > 0
     {
         cache.prune_if_due();
     }
-    if let Some(mut plan) = plan.take().filter(|_| !groups.holds_lines()) {
+    if let Some(mut plan) = plan.take() {
         plan.keys = keys;
         bodies::keep(plan);
     }
@@ -2744,12 +2819,22 @@ fn write_group(
     Ok((object, code.functions))
 }
 
-/// The object with the positions of the functions of `plan`.
-fn write_positions(
-    groups: &paco_codegen_cranelift::Groups<'_>,
+/// The object with the positions of a program, and the lines it can't have.
+type PositionsCode<'a> = (Vec<u8>, Option<paco_codegen_cranelift::Lines<'a>>);
+
+fn positions_of<'a>(
+    groups: &paco_codegen_cranelift::Groups<'a>,
+    functions: &[paco_codegen_cranelift::Placed<'_>],
+) -> Result<PositionsCode<'a>, String> {
+    Ok((groups.positions(functions)?, groups.lines(functions)))
+}
+
+/// The positions of the functions of `plan`.
+fn write_positions<'a>(
+    groups: &paco_codegen_cranelift::Groups<'a>,
     plan: &plan::Plan,
     functions: &BTreeMap<u32, GroupCode>,
-) -> Result<Vec<u8>, String> {
+) -> Result<PositionsCode<'a>, String> {
     let symbols = plan.groups();
     let placed: Vec<_> = symbols
         .iter()
@@ -2757,7 +2842,7 @@ fn write_positions(
         .flatten()
         .map(|(symbol, code)| (symbol.name.as_str(), symbol.spans.as_slice(), code))
         .collect();
-    groups.positions(&placed)
+    positions_of(groups, &placed)
 }
 
 /// Gives every dimension name the `file:line` a run-time `DimError` names.
@@ -3920,21 +4005,21 @@ fn collect_domain_use_paths(dir: &std::path::Path, out: &mut Vec<(Vec<String>, S
     Ok(())
 }
 
-/// The version `paco fix` declares when it adds one of the three moved
+/// The version `paco mod migrate` declares when it adds one of the three moved
 /// libraries as a dependency: the first tag an official library gets
 /// (docs/ecosystem.md, "Versioning").
 const LIBRARY_DEFAULT_VERSION: &str = "v0.1.0-rc.1";
 
-/// `paco fix`: rewrites every `use` of a module that left `stdlib` to its
+/// `paco mod migrate`: rewrites every `use` of a module that left `stdlib` to its
 /// library, keeping an `as` alias, and the `numerics::` qualifier to `tensor::`;
 /// rewrites `.add`/`.sub`/`.mul` calls on a `Tensor` to `.checked_add`,
 /// `.checked_sub` and `.checked_mul`; and declares in `paco.mod` each library
 /// the project needs for it. A second run changes nothing.
-fn run_fix(path: Option<PathBuf>) -> Result<DriverOutput, String> {
+fn run_migrate(path: Option<PathBuf>) -> Result<DriverOutput, String> {
     let manifest_path = path.unwrap_or_else(|| PathBuf::from("paco.mod"));
     if !manifest_path.is_file() {
         return Err(format!(
-            "no `paco.mod` found at `{}`; `paco fix` needs a manifest to migrate",
+            "no `paco.mod` found at `{}`; `paco mod migrate` needs a manifest to migrate",
             manifest_path.display()
         ));
     }
@@ -5100,7 +5185,7 @@ mod domain_resolution_tests {
         assert!(reporter.diagnostics()[0].notes().is_empty(), "{:?}", reporter.diagnostics()[0].notes());
     }
 
-    // --- `extract-domain-libraries` task 4.3: `paco fix` ---
+    // --- `extract-domain-libraries` task 4.3: `paco mod migrate` ---
 
     #[test]
     fn add_dependency_line_inserts_right_after_an_existing_dependencies_header() {

@@ -10,6 +10,9 @@ fn main() {
     // A panic here is a compiler bug, never the user's program (that runs as its own process).
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if paco_driver::expects_panics() {
+            return;
+        }
         default_hook(info);
         eprintln!(
             "error: internal compiler error in paco {}: this is a bug in the compiler, not in your program\n\

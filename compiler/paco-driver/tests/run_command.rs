@@ -9,8 +9,8 @@ fn paco(cache: &Path, args: &[&str]) -> Command {
 }
 
 /// The files in `index` for one program: the manifest of its binary, and what
-/// the build keeps for the next one, which on macOS is nothing (#670).
-const INDEXED: usize = if cfg!(target_os = "macos") { 1 } else { 2 };
+/// the build keeps for the next one.
+const INDEXED: usize = 2;
 
 /// The entries in `dir`, not counting the `.dwarf` line tables macOS keeps
 /// beside each cached binary (checked to match the binaries one to one).

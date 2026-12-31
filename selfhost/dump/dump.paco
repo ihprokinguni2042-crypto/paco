@@ -2,6 +2,7 @@ module dump;
 
 use pacoc/lex;
 use pacoc/resolve;
+use pacoc/span;
 use pacoc/text;
 use pacoc/types;
 
@@ -56,17 +57,50 @@ fn compare_occurrences(a: &resolve::Occurrence, b: &resolve::Occurrence) -> i64 
 }
 
 /// One type per line, in source order: `<start>..<end> <type>`. Below it, two
-/// spaces deeper, the canonical form of each dimension expression in it.
-pub fn dump_types(written: &Vec<types::WrittenType>) -> string {
+/// spaces deeper, the canonical form of each dimension expression in it. A
+/// bound is `<start>..<end> <parameter>: <trait's identity>`, with each type in
+/// it on a line below: ` <type>` or ` <name> = <type>`. A `methods T: Trait` block
+/// is `<start>..<end> methods <target>: <trait's identity>`, with the same lines
+/// below, and one for each method that it defines, ` <name>: fn(..) -> <type>`, as
+/// the trait asks for it.
+pub fn dump_types(written: &Vec<(span::Span, types::Written)>) -> string {
     let mut out = StringBuf::new();
-    for found in written {
-        push_range(&mut out, found.span.start(), found.span.end());
+    for (span, found) in written {
+        push_range(&mut out, span.start(), span.end());
         out.push(' ');
-        out.push_str(found.ty.name());
-        out.push('\n');
-        dump_dims(&mut out, &found.ty);
+        match found {
+            types::Written::Type(ty) => dump_type(&mut out, ty),
+            types::Written::Bound { param, bound } => {
+                out.push_str(param.clone());
+                dump_bound(&mut out, bound);
+            }
+            types::Written::Impl { target, bound, wanted } => {
+                out.push_str("methods " + target.name());
+                dump_bound(&mut out, bound);
+                for (name, signature) in wanted {
+                    out.push_str(" " + *name + ": " + *signature + "\n");
+                }
+            }
+        }
     }
     out.to_string()
+}
+
+fn dump_bound(out: &mut StringBuf, bound: &types::Bound) {
+    out.push_str(": " + bound.id + "\n");
+    for arg in &bound.args {
+        out.push(' ');
+        dump_type(out, arg);
+    }
+    for (name, ty) in &bound.assoc {
+        out.push_str(" " + *name + " = ");
+        dump_type(out, ty);
+    }
+}
+
+fn dump_type(out: &mut StringBuf, ty: &types::Type) {
+    out.push_str(ty.name() + "\n");
+    dump_dims(out, ty);
 }
 
 fn dump_dims(out: &mut StringBuf, ty: &types::Type) {

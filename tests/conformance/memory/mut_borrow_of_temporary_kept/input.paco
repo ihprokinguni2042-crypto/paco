@@ -1,0 +1,19 @@
+module main;
+
+fn returned() -> &mut Vec<i64> {
+    &mut Vec::new()
+}
+
+fn same(rows: &mut Vec<i64>) -> &mut Vec<i64> {
+    rows
+}
+
+fn main() {
+    let array = &mut [1, 2];
+    array[0] = 3;
+    let passed = same(&mut Vec::new());
+    passed.push(2);
+    let mut kept: Vec<&mut Vec<i64>> = Vec::new();
+    kept.push(&mut Vec::new());
+    kept[0].push(1);
+}

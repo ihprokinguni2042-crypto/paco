@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use paco_diag::{Diagnostic, Edit, Reporter};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter};
 use paco_span::{Definition, Span};
 use paco_syntax::ast::{
     self, Attribute, AttributeArg, BinaryOp, Block, ConstDecl, Expr, FnDecl, Item, Literal, Module, Pat, Stmt, Ty,
@@ -367,7 +367,11 @@ impl Lints<'_> {
                     .with_note("handle it with `?` or `match`, or write `let _ = ..` to discard it on purpose");
                 if is_statement {
                     let start = span.with_range(span.start(), span.start());
-                    lint = lint.with_fix("discard it on purpose", vec![Edit::new(start, "let _ = ")]);
+                    lint = lint.with_fix(
+                        Applicability::Review,
+                        "discard it on purpose",
+                        vec![Edit::new(start, "let _ = ")],
+                    );
                 }
                 self.found.push(lint);
             }
@@ -470,7 +474,7 @@ impl Lints<'_> {
             self.found.push(
                 Diagnostic::lint("PACO-L0008", NEEDLESS_MOVE_SELF, *span, message)
                     .with_note("take `&self`, so that the caller keeps the value")
-                    .with_fix("borrow it", vec![Edit::new(*span, "&self")]),
+                    .with_fix(Applicability::Review, "borrow it", vec![Edit::new(*span, "&self")]),
             );
         }
     }
@@ -538,10 +542,11 @@ impl Visit for Lints<'_> {
             Expr::Unsafe(_, span) if !self.program.unsafe_operations.borrow().iter().any(|at| contains(*span, *at)) => {
                 let message = "nothing in this block needs `unsafe`";
                 let keyword = span.with_range(span.start(), span.start() + "unsafe ".len());
-                self.found.push(
-                    Diagnostic::lint("PACO-L0010", NEEDLESS_UNSAFE, *span, message)
-                        .with_fix("remove `unsafe`", vec![Edit::new(keyword, "")]),
-                );
+                self.found.push(Diagnostic::lint("PACO-L0010", NEEDLESS_UNSAFE, *span, message).with_fix(
+                    Applicability::Mechanical,
+                    "remove `unsafe`",
+                    vec![Edit::new(keyword, "")],
+                ));
             }
             Expr::MethodCall { receiver, method, args, span, .. } => {
                 if let ("get", [Expr::AssociatedCall { ty: Ty::Path(path, _), args: bounds, .. }]) =

@@ -1,0 +1,16 @@
+error[PACO-E0602] input.paco:12:5: borrow of local `late` is stored in `slot`, which outlives it; `late` is dropped at the end of this scope
+  note at input.paco:16:5: `late` is dropped here
+error[PACO-E0602] input.paco:23:5: borrow of local `late` is stored in `slot`, which outlives it; `late` is dropped at the end of this scope
+  note at input.paco:27:5: `late` is dropped here
+error[PACO-E0601] input.paco:33:5: borrow of local `local` cannot outlive its owner
+  note at input.paco:34:1: `local` is dropped here
+error[PACO-E0601] input.paco:38:5: borrow of local `local` cannot outlive its owner
+  note at input.paco:39:1: `local` is dropped here
+error[PACO-E0602] input.paco:42:5: borrow of local `name` is stored in `kept`, which outlives it
+  note at input.paco:43:1: `name` is dropped here
+error[PACO-E0607] input.paco:50:5: cannot assign to `slot` while it is borrowed
+  note at input.paco:49:19: first borrow is here
+  note at input.paco:51:11: borrow is still used here
+error[PACO-E0602] input.paco:60:5: borrow of local `person` is stored in `kept`, which outlives it; `person` is dropped at the end of this scope
+  note at input.paco:64:5: `person` is dropped here
+

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use paco_resolve::{LocalId, Locals};
 
-use paco_diag::{Diagnostic, Reporter};
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter};
 use paco_span::{Node, NodeId, NodeMap, NodeSet, Span};
 use paco_syntax::ast::{
     self, Block, ClosureParam, Expr, FnDecl, Item, LetStmt, Literal, MatchArm, Module, Pat, QuoteBody, SelectArm,
@@ -1050,14 +1050,18 @@ struct Owner {
     path: Vec<String>,
     /// The local holding the `&mut` that the borrow went through. It is `id`
     /// itself for the part of that local's referent that is borrowed, which
-    /// stays borrowed only while the local is used and may outlive it.
+    /// stays borrowed only while the local is used and may outlive it. That
+    /// local may also hold a `&`, when what it points to is no local here.
     via: Option<LocalId>,
+    /// Whether `id` is a reference and the borrow is of that local itself, as
+    /// in `&reference`, and not of what it points to.
+    is_reference: bool,
 }
 
 impl Owner {
     /// All of a local.
     fn local(id: Option<LocalId>, name: String) -> Self {
-        Self { id, name, path: Vec::new(), via: None }
+        Self { id, name, path: Vec::new(), via: None, is_reference: false }
     }
 
     fn temporary() -> Self {
@@ -1078,8 +1082,8 @@ impl Owner {
         self.via.is_some() && self.via == other.via && self.id != self.via
     }
 
-    /// Whether this is what a `&mut` local points to, not the local: a borrow
-    /// of it may outlive the local.
+    /// Whether this is what a reference local points to, not the local: a
+    /// borrow of it may outlive the local.
     fn is_referent(&self) -> bool {
         self.id.is_some() && self.id == self.via
     }
@@ -1456,6 +1460,7 @@ fn binding_is_reference(binding: &BindingState) -> bool {
 fn origin_is_local(origin: &BorrowOrigin, state: &OwnershipState) -> bool {
     origin.local_escape
         || origin.owner.is_temporary()
+        || origin.owner.is_reference
         || !origin.owner.is_referent()
             && state.binding_by_id(origin.owner.id).is_some_and(|binding| !binding_is_reference(binding))
 }
@@ -1681,7 +1686,12 @@ fn store_borrows(
         if holder.is_temporary() {
             continue;
         }
-        let external = state.binding_by_id(holder.id).is_none_or(binding_is_reference);
+        let holding = state.binding_by_id(holder.id);
+        // What a `&mut` in the root points to takes only what it has room for.
+        if holder.id != Some(root_id) && holding.is_some_and(|holding| is_full(&holder, holding, program)) {
+            continue;
+        }
+        let external = holding.is_none_or(binding_is_reference);
         for origin in origins {
             // The same `&mut` variable, which the root already keeps: using it
             // again was reported.
@@ -1745,6 +1755,23 @@ fn store_borrows(
             }));
         }
     }
+}
+
+/// Whether what a `&mut` to `owner` changes, the local `binding`, can't hold a
+/// borrow.
+fn is_full(owner: &Owner, binding: &BindingState, program: &Program) -> bool {
+    binding.ty.as_ref().is_some_and(|ty| match ty {
+        Ty::Borrow { ty, .. } if !owner.is_reference => has_no_room(ty, program),
+        // The reference itself may be pointed at something else.
+        ty => has_no_room(ty, program),
+    })
+}
+
+/// Whether a `ty` can't hold a borrow. A type that leaves out an argument, as
+/// that of `(Vec::new(), 1)` does, doesn't say.
+fn has_no_room(ty: &Ty, program: &Program) -> bool {
+    !ty_may_hold_borrow_or_generic(ty, program)
+        && !ty_reaches(ty, program, &|ty| matches!(ty, Ty::Infer(_)) || omits_arguments(ty, program))
 }
 
 /// Whether `owner` is reached through a field that is a shared borrow, so that
@@ -1877,10 +1904,13 @@ fn ty_reaches(ty: &Ty, program: &Program, holds: &dyn Fn(&Ty) -> bool) -> bool {
 }
 
 fn ty_may_hold_borrow_or_generic(ty: &Ty, program: &Program) -> bool {
-    let generic = matches!(ty, Ty::Path(path, _) if path.len() == 1
+    names_parameter(ty, program) || ty_may_hold_borrow(ty, program)
+}
+
+fn names_parameter(ty: &Ty, program: &Program) -> bool {
+    matches!(ty, Ty::Path(path, _) if path.len() == 1
         && !program.type_params.contains_key(&path[0])
-        && path[0].starts_with(char::is_uppercase));
-    generic || ty_may_hold_borrow(ty, program)
+        && path[0].starts_with(char::is_uppercase))
 }
 
 fn is_variant_constructor(name: &str, program: &Program) -> bool {
@@ -2015,7 +2045,8 @@ fn check_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, report
         Expr::Call { callee, args, .. } => {
             check_channel_crossing(expr, program, reporter);
             check_call(callee, args, program, state, reporter);
-            if matches!(callee.as_ref(), Expr::Ident(name, _) if name == "panic" && !program.functions.contains_key(name))
+            if matches!(callee.as_ref(), Expr::Ident(name, _) if (name == "panic" || name == "todo") && !program.functions.contains_key(name))
+                && state.get(callee).is_none()
             {
                 state.reachable = false;
             }
@@ -2220,13 +2251,17 @@ fn check_assign(
     state: &mut OwnershipState,
     reporter: &mut Reporter,
 ) {
-    let assigned_borrows = target_identifier(target)
+    // `self = value` writes what a `&mut self` points to, as `*reference = value` does.
+    let through_self = state
+        .get(target)
+        .is_some_and(|binding| binding.name == "self" && matches!(binding.ty, Some(Ty::Borrow { .. })));
+    let mut assigned_borrows = target_identifier(target)
         .map(|target| borrow_bindings_for_name(value, current_last_use(target, state), program, state));
-    if !matches!(target, Expr::Ident(..)) {
-        let origins = borrow_origins_from_expr(value, program, state);
-        let attach_to_root = !matches!(target, Expr::Field { .. });
-        store_borrows(target, &origins, attach_to_root, span, program, state, reporter);
-    }
+    let mut stored = match target {
+        Expr::Ident(..) if !through_self => Vec::new(),
+        _ => borrow_origins_from_expr(value, program, state),
+    };
+    let attach_to_root = !matches!(target, Expr::Field { .. });
     // The call that gives the place runs before `value`, and its borrow lasts until the store.
     let held = place_source(target).map_or_else(Vec::new, |source| temporary_borrows_for_expr(source, program, state));
     let held_from = state.temporary_borrows.len();
@@ -2246,6 +2281,7 @@ fn check_assign(
                 consume_expr(right, program, state, reporter);
             }
             state.temporary_borrows.truncate(held_from);
+            store_borrows(target, &stored, attach_to_root, span, program, state, reporter);
             return;
         }
         // `place op= value` reads the place only after `value` has run.
@@ -2262,8 +2298,30 @@ fn check_assign(
             state.temporary_borrows.truncate(held_from);
         }
     }
+    // What the statements of a block in `value` gave its result is known only now.
+    if !matches!(target, Expr::Ident(..)) || through_self {
+        for origin in borrow_origins_from_expr(value, program, state) {
+            if !stored.iter().any(|known| {
+                known.owner == origin.owner
+                    && known.mutable == origin.mutable
+                    && known.created_at == origin.created_at
+                    && known.field_path == origin.field_path
+            }) {
+                stored.push(origin);
+            }
+        }
+    }
+    if let (Some(target), Some(borrows)) = (target_identifier(target), &mut assigned_borrows) {
+        for borrow in borrow_bindings_for_name(value, current_last_use(target, state), program, state) {
+            if !holds_borrow(borrows, &borrow) {
+                borrows.push(borrow);
+            }
+        }
+    }
+    // Only now does the place keep what `value` borrows.
+    store_borrows(target, &stored, attach_to_root, span, program, state, reporter);
     match target {
-        Expr::Ident(_, span) => {
+        Expr::Ident(_, span) if !through_self => {
             check_assignment_while_borrowed(target, *span, state, reporter);
             if assigned_borrows.iter().flatten().any(|borrow| borrow.owner.is_temporary()) {
                 reporter.push(escaped_borrow(TEMPORARY_BORROW_OWNER, *span, None));
@@ -2675,10 +2733,16 @@ fn check_iteration(
 /// returns whether there was a new one.
 fn carry_borrows<'a>(entry: &mut OwnershipState, ends: impl Iterator<Item = &'a OwnershipState>) -> bool {
     let mut carried = false;
+    // The next iteration has a new `&mut` in each of its own locals, and what
+    // the old one was made from is held apart.
+    let outer: HashSet<LocalId> = entry.scopes.iter().flat_map(|scope| scope.keys().copied()).collect();
+    let is_from_iteration =
+        |borrow: &BorrowBinding| borrow.owner.is_referent() && borrow.owner.id.is_some_and(|id| !outer.contains(&id));
     for end in ends.filter(|end| end.reachable) {
         for (before, after) in entry.scopes.iter_mut().zip(&end.scopes) {
             for (id, binding) in before {
-                for borrow in after.get(id).into_iter().flat_map(|after| &after.borrows) {
+                let held = after.get(id).into_iter().flat_map(|after| &after.borrows);
+                for borrow in held.filter(|borrow| !is_from_iteration(borrow)) {
                     if !holds_borrow(&binding.borrows, borrow) {
                         binding.borrows.push(borrow.clone());
                         carried = true;
@@ -2715,7 +2779,7 @@ fn check_call(callee: &Expr, args: &[Expr], program: &Program, state: &mut Owner
         check_result_crossing(work, span, program, reporter);
     }
     let temporaries = check_argument_temporary_borrow_conflicts(args, program, state, reporter);
-    if is_builtin("print") || is_builtin("panic") || program.test_asserts.contains(name) {
+    if is_builtin("print") || is_builtin("panic") || is_builtin("todo") || program.test_asserts.contains(name) {
         for arg in args {
             check_expr_with_temporary_borrows(arg, &temporaries, program, state, reporter);
         }
@@ -2953,7 +3017,8 @@ fn check_argument_temporary_borrow_conflicts_with(
         for (borrow, is_kept) in
             kept.into_iter().map(|borrow| (borrow, true)).chain(referents.map(|lent| (lent, false)))
         {
-            let others = if is_kept { temporaries.len() } else { kept_before };
+            // The borrows that one variable holds were checked when it took them.
+            let others = if is_kept && place_root(arg).is_none() { temporaries.len() } else { kept_before };
             if let Some(existing) = temporaries[..others]
                 .iter()
                 .chain(&lent[..lent_before])
@@ -3188,7 +3253,8 @@ fn report_bindings_moved_by_guard(
                 moved_at,
                 format!("cannot move out of `{name}`: it is bound by an arm this guard may reject; borrow it or `clone()` it"),
             )
-            .with_note(format!("`&{name}` borrows it and `{name}.clone()` copies it")),
+            .with_note(format!("`&{name}` borrows it and `{name}.clone()` copies it"))
+            .with_fix(Applicability::Review, "clone it", vec![after(moved_at, ".clone()")]),
         );
     }
 }
@@ -3302,7 +3368,8 @@ fn report_move_out_of_shared(receiver: &Expr, reporter: &mut Reporter) {
         format!("cannot move the value out of `{place}`: other owners may share it; borrow it or `clone()` it");
     reporter.push(
         Diagnostic::error("PACO-E0504", expr_span(receiver), message)
-            .with_note(format!("`{place}.get()` borrows it and `{place}.get().clone()` copies it")),
+            .with_note(format!("`{place}.get()` borrows it and `{place}.get().clone()` copies it"))
+            .with_fix(Applicability::Review, "clone it", vec![after(expr_span(receiver), ".get().clone()")]),
     );
 }
 
@@ -3348,8 +3415,18 @@ fn report_method_moves_out_of_borrow(receiver: &Expr, method: &str, reporter: &m
     let message = format!("cannot move out of `{moved}{place}`: it is behind a borrow; borrow it or `clone()` it");
     reporter.push(
         Diagnostic::error("PACO-E0504", expr_span(receiver), message)
-            .with_note(format!("`{method}` takes `self` by value; `{place}.clone()` copies it")),
+            .with_note(format!("`{method}` takes `self` by value; `{place}.clone()` copies it"))
+            .with_fix(
+                Applicability::Review,
+                format!("use `{place}.clone()`"),
+                vec![Edit::new(expr_span(receiver), format!("{place}.clone()"))],
+            ),
     );
+}
+
+/// `text` written right after `span`.
+fn after(span: Span, text: &str) -> Edit {
+    Edit::new(span.with_range(span.end(), span.end()), text)
 }
 
 fn report_move_out_of_place(expr: &Expr, reason: &str, reporter: &mut Reporter) {
@@ -3367,7 +3444,8 @@ fn report_move_out_of_place(expr: &Expr, reason: &str, reporter: &mut Reporter) 
             expr_span(expr),
             format!("cannot move out of `{place}`: it is {reason}; borrow it or `clone()` it"),
         )
-        .with_note(format!("`{borrow}` borrows it and `{clone}` copies it")),
+        .with_note(format!("`{borrow}` borrows it and `{clone}` copies it"))
+        .with_fix(Applicability::Review, format!("use `{clone}`"), vec![Edit::new(expr_span(expr), clone)]),
     );
 }
 
@@ -3408,7 +3486,7 @@ fn consume_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, repo
             if moves_borrowed_self(expr, program, state) {
                 check_expr(expr, program, state, reporter);
                 report_move_out_of_place(expr, "behind a borrow", reporter);
-            } else if state.get(expr).is_some_and(|binding| binding.copy) {
+            } else if state.get(expr).is_some_and(|binding| binding.copy) || reads_copy(expr, program, state) {
                 check_expr(expr, program, state, reporter);
             } else if let Some(id) = state.id(expr) {
                 consume_local(id, *span, state, reporter);
@@ -3958,7 +4036,7 @@ struct BorrowOrigin {
 
 fn borrow_origins_from_expr(expr: &Expr, program: &Program, state: &OwnershipState) -> Vec<BorrowOrigin> {
     match expr {
-        Expr::Borrow { mutable, expr, span } => places::place_borrow_origins(expr, *mutable, *span, program, state),
+        Expr::Borrow { mutable, expr, span } => places::borrow_expr_origins(expr, *mutable, *span, program, state),
         Expr::Ident(..) => state
             .get(expr)
             .filter(|binding| {
@@ -4193,6 +4271,13 @@ fn held_borrow_origins(
         } else {
             borrow_origins_from_expr(receiver, program, state)
         };
+        // `&self` lends the `&mut` a receiver is or holds as shared, unless the
+        // result may give it back, as a lock's guard does.
+        if matches!(signature.params.first(), Some(Ty::Borrow { mutable: false, .. }))
+            && expr_ty(call, program, state).is_some_and(|ty| !ty_may_hold_mutable_borrow(&ty, program))
+        {
+            origins.iter_mut().for_each(|origin| origin.mutable = false);
+        }
         origins.extend(lent_by_receiver(receiver, method, signature, program, state));
         origins
     });
@@ -4242,8 +4327,8 @@ fn lent_by_receiver(
         (None, _) if matches!(receiver, Expr::Borrow { expr, .. } if place_root(expr).is_some()) => Vec::new(),
         (None, _) if !takes_mut && is_static_string(receiver, program, state) => Vec::new(),
         (None, _) => vec![(Owner::temporary(), mutable)],
-        (Some(root), _) if matches!(expr_ty(root, program, state), Some(Ty::Borrow { .. })) => {
-            borrow_owners(receiver, mutable, state)
+        (Some(root), _) if places::is_reference(root, program, state) => {
+            places::owners_behind(receiver, borrow_owners(receiver, mutable, state), program, state)
         }
         (Some(_), _) => state.place(receiver).map(|owner| (owner, mutable)).into_iter().collect(),
     };
@@ -4580,6 +4665,9 @@ fn holds_by_value(binding: &BindingState) -> bool {
 }
 
 fn check_borrow_conflict(span: Span, new_borrow: &BorrowBinding, state: &OwnershipState, reporter: &mut Reporter) {
+    if was_checked_at_via(&new_borrow.owner, state) {
+        return;
+    }
     let through = reached_through(&new_borrow.owner, state);
     let holders = state.scopes.iter().flat_map(|scope| scope.values());
     let lenders: Vec<&BorrowBinding> =
@@ -4602,6 +4690,16 @@ fn check_borrow_conflict(span: Span, new_borrow: &BorrowBinding, state: &Ownersh
             state,
         ));
     }
+}
+
+/// Whether `owner` is reached through a live `&mut` that keeps it from being
+/// used in any other way. What that `&mut` conflicts with was reported when it
+/// was made, and what it lent is found in the borrows of its own referent.
+fn was_checked_at_via(owner: &Owner, state: &OwnershipState) -> bool {
+    owner.id != owner.via
+        && state
+            .binding_by_id(owner.via)
+            .is_some_and(|via| via.borrows.iter().any(|held| held.mutable && held.owner.id == owner.id))
 }
 
 fn with_borrow_labels(diagnostic: Diagnostic, borrow: &BorrowBinding, state: &OwnershipState) -> Diagnostic {
@@ -4905,6 +5003,12 @@ fn typed_copy(expr: &Expr, program: &Program, state: &OwnershipState) -> Option<
     type_is_copy(program.expr_types.get(expr)?, &state.copy_names)
 }
 
+/// Whether the type checker says that `expr` copies. A binding made by a
+/// pattern, as in `for i in 1..=3`, may not have a type of its own here.
+fn reads_copy(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
+    typed_copy(expr, program, state) == Some(true)
+}
+
 fn expr_is_copy(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
     if let Some(copy) = typed_copy(expr, program, state) {
         return copy;
@@ -4974,10 +5078,11 @@ fn used_type<'p>(expr: &Expr, program: &'p Program) -> Option<&'p paco_types::Ty
 }
 
 /// The type of a variable that starts as `value`. `Vec::new()` doesn't say what
-/// the `Vec` holds, and the checked type does.
+/// the `Vec` holds and `collect` returns its own `C`, and the checked type says
+/// both.
 fn value_ty(value: &Expr, program: &Program, state: &OwnershipState) -> Option<Ty> {
     let ty = expr_ty(value, program, state)?;
-    if !omits_arguments(&ty, program) {
+    if !omits_arguments(&ty, program) && !names_parameter(&ty, program) {
         return Some(ty);
     }
     let checked = program.expr_types.get(value);

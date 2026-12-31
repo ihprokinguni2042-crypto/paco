@@ -623,6 +623,17 @@ pub unsafe extern "C" fn paco_float_to_string(value: f64, code: i32, out: *mut P
     write_str(unsafe { &mut *out }, paco_runtime::format_float_code(value, code).as_bytes());
 }
 
+/// `_code` is the float's format, which generated code passes with every float.
+///
+/// # Safety
+/// `out` must point to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn paco_float_to_fixed(value: f64, _code: i32, digits: i64, out: *mut PacoStr) {
+    // SAFETY: the caller guarantees `out` points to writable `PacoStr`
+    // storage, which nothing else refers to during this call.
+    write_str(unsafe { &mut *out }, text::float_to_fixed(value, digits).as_bytes());
+}
+
 /// # Safety
 /// `out` must point to writable memory.
 #[unsafe(no_mangle)]

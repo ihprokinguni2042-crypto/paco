@@ -1,0 +1,39 @@
+(65, 1)
+(233, 2)
+(8364, 3)
+(128512, 4)
+(0, 1)
+(55295, 3)
+no character
+no character
+(57344, 3)
+(1114111, 4)
+no character
+Some(é)
+((false, false, false), true, true, false)
+((true, false, true), false, true, false)
+((false, true, true), false, true, false)
+((false, false, false), false, false, true)
+((false, false, false), false, false, true)
+((false, false, false), false, false, false)
+((false, false, false), false, false, false)
+[Some(7), Some(8), Some(15), Some(15), None, None]
+[Some(1), None, None]
+Some(35)
+[30, 60, 90]
+[1, 2]
+[5, 1]
+(Some(1), None, None)
+10
+0.75
+0
+true
+false
+true
+(Some(1), Some(2), Some(1), Some(3))
+3
+Some(three)
+None
+[(Caio, 10), (Ana, 31), (Bia, 40), (Rui, 41)]
+[Ana, Bia, Rui]
+(0, true, true)

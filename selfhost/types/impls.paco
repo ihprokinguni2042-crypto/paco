@@ -1,0 +1,407 @@
+module types;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/span;
+use stdlib::string;
+
+/// The header of a qualified block, `methods<T> Target: Trait<Args> { .. }`.
+#[derive(Clone)]
+pub struct ImplInfo {
+    pub target: Type,
+    /// The trait and its arguments, with the associated types the block
+    /// declares.
+    pub bound: Bound,
+    pub span: span::Span,
+
+    /// `methods T: Trait<Args>`, as diagnostics name the block.
+    fn text(&self) -> string {
+        let mut text = "methods " + self.target.name() + ": " + trait_name(&self.bound.id);
+        if !self.bound.args.is_empty() {
+            text = text + "<" + names_of(&self.bound.args) + ">";
+        }
+        text
+    }
+
+    /// Whether both blocks can apply to one type.
+    fn overlaps(&self, other: &ImplInfo) -> bool {
+        let mut left = renamed_all(&self.bound.args, &"<");
+        left.push(renamed(&self.target, &"<"));
+        let mut right = renamed_all(&other.bound.args, &">");
+        right.push(renamed(&other.target, &">"));
+        self.bound.id == other.bound.id && Bindings { types: Map::new() }.unify_all(&left, &right)
+    }
+}
+
+/// The `methods T: Trait` blocks that `module_` writes.
+fn trait_blocks(module_: &ast::Module) -> Vec<&ast::MethodsBlock> {
+    let mut blocks: Vec<&ast::MethodsBlock> = Vec::new();
+    for item in &module_.items {
+        match item {
+            ast::Item::Methods(block) if block.trait_ref.is_some() && !is_default_block(block) => blocks.push(block),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// Whether `block` holds a trait's default methods. The name `Self` is
+/// reserved, so no block in the source has this target.
+fn is_default_block(block: &ast::MethodsBlock) -> bool {
+    match &block.target {
+        ast::Ty::Path(path, _) => path.len() == 1 && path[0] == "Self",
+        _ => false,
+    }
+}
+
+/// The plain name of the trait `id`.
+fn trait_name(id: &string) -> string {
+    if !id.starts_with(&"self::") {
+        return id.clone();
+    }
+    let start = "self::".len();
+    match id.get(start..id.len()) {
+        Some(name) => name.clone(),
+        None => id.clone(),
+    }
+}
+
+pub methods Program {
+    fn import_impls(&mut self, module_: &ast::Module) {
+        let mut quiet = diag::Reporter::new();
+        for block in trait_blocks(module_) {
+            if let Some(info) = self.impl_header(block, false, &mut quiet) {
+                self.collect_impl_methods(block, &info);
+                self.impls.push(info);
+            }
+        }
+    }
+
+    /// Records and checks the trait blocks of the module being checked, and
+    /// returns those that are in the right module, each with the signature its
+    /// trait asks of each method it defines, `fn(&self) -> i64`.
+    pub fn collect_impls(
+        &mut self,
+        module_: &ast::Module,
+        reporter: &mut diag::Reporter,
+    ) -> Vec<(ImplInfo, Vec<(string, string)>)> {
+        let mut own: Vec<(&ast::MethodsBlock, ImplInfo)> = Vec::new();
+        for block in trait_blocks(module_) {
+            if let Some(info) = self.impl_header(block, true, reporter) {
+                self.collect_impl_methods(block, &info);
+                if self.check_impl_home(&info, reporter) {
+                    own.push((block, info.clone()));
+                }
+                self.impls.push(info);
+            }
+        }
+        let mut out: Vec<(ImplInfo, Vec<(string, string)>)> = Vec::new();
+        for (block, info) in own {
+            self.check_impl_members(block, &info, reporter);
+            let wanted = self.wanted_texts(block, &info);
+            out.push((info, wanted));
+        }
+        out
+    }
+
+    fn wanted_texts(&self, block: &ast::MethodsBlock, info: &ImplInfo) -> Vec<(string, string)> {
+        let mut texts: Vec<(string, string)> = Vec::new();
+        for method in &block.fns {
+            let name = ast::base_method_name(&method.name);
+            if let Some(wanted) = self.wanted(block, info, &name) {
+                texts.push((name, wanted.text()));
+            }
+        }
+        texts
+    }
+
+    /// What the header of a qualified block says, or `None` when it is not
+    /// valid or overlaps a block already recorded.
+    fn impl_header(&self, block: &ast::MethodsBlock, own: bool, reporter: &mut diag::Reporter) -> Option<ImplInfo> {
+        let trait_ref = match &block.trait_ref {
+            Some(trait_ref) => trait_ref,
+            None => return None,
+        };
+        let mut scope = scope_of(&block.generics);
+        let target = self.ty_from_ast(&block.target, &scope, reporter);
+        if !can_have_methods(&target) {
+            report_impl_target(&target, block.target.span(), own, reporter);
+            return None;
+        }
+        scope.bind("Self", target.clone());
+        let written = match written_bound(trait_ref) {
+            Some(written) => written,
+            None => {
+                reporter.push(diag::Diagnostic::error("PACO-E0349", trait_ref.span(), "expected a trait after `:`"));
+                return None;
+            }
+        };
+        let id = match self.trait_id(written.path) {
+            Some(id) => id,
+            None => {
+                if own {
+                    let message = "`" + written.path.join(&"::") + "` is not a trait";
+                    reporter.push(diag::Diagnostic::error("PACO-E0349", written.span, message));
+                }
+                return None;
+            }
+        };
+        let mut positional: Vec<&ast::Ty> = Vec::new();
+        if let Some(written_args) = written.args {
+            for arg in written_args {
+                positional.push(arg);
+            }
+        }
+        let args = self.trait_args(&id, &positional, &scope, reporter);
+        let expected = match self.trait_heads.get(&id) {
+            Some(head) => head.generics.len(),
+            None => 0,
+        };
+        if own {
+            check_generic_arity(&trait_name(&id), expected, args.len(), written.span, reporter);
+        }
+        if args.len() != expected || has_error(&args) {
+            return None;
+        }
+        let mut params: Vec<&ast::GenericParam> = Vec::new();
+        for param in &block.generics {
+            params.push(param);
+        }
+        self.bind_projections(&params, &mut scope);
+        let mut assoc: Vec<(string, Type)> = Vec::new();
+        for decl in &block.assoc_types {
+            if let Some(ty) = &decl.default {
+                assoc.push((decl.name.clone(), self.ty_from_ast(ty, &scope, reporter)));
+            }
+        }
+        let info = ImplInfo { target, bound: Bound { id, args, assoc }, span: block.span };
+        for other in &self.impls {
+            if other.overlaps(&info) {
+                if own {
+                    let message = "`" + info.text() + "` overlaps `" + other.text() + "`";
+                    reporter.push(
+                        diag::Diagnostic::error("PACO-E0368", info.span, message)
+                            .with_secondary(other.span, "the other block")
+                            .with_note("both would apply to one type, and neither is preferred"),
+                    );
+                }
+                return None;
+            }
+        }
+        Some(info)
+    }
+
+    /// Whether this module declares the type or the trait of `info`, and an
+    /// error when it declares neither.
+    fn check_impl_home(&self, info: &ImplInfo, reporter: &mut diag::Reporter) -> bool {
+        let is_own_type = match &info.target {
+            Type::Struct(name, _) | Type::Enum(name, _) => self.own_types.contains(name),
+            _ => false,
+        };
+        let is_own = is_own_type || info.bound.id.starts_with(&"self::");
+        if !is_own {
+            let message = "neither `" + info.target.name() + "` nor `" + trait_name(&info.bound.id)
+                + "` is declared in this module";
+            let note = "a `methods T: Trait` block belongs in the module of the type or of the trait, so two modules can't disagree";
+            reporter.push(diag::Diagnostic::error("PACO-E0367", info.span, message).with_note(note));
+        }
+        is_own
+    }
+}
+
+/// Whether a `methods` block may have the target `ty`.
+fn can_have_methods(ty: &Type) -> bool {
+    match ty {
+        Type::Struct(_, _) | Type::Enum(_, _) | Type::Slice(_) | Type::Array(_) => true,
+        Type::Int(_) | Type::Float(_) | Type::Bool | Type::String | Type::Char | Type::Code => true,
+        _ => false,
+    }
+}
+
+fn report_impl_target(target: &Type, span: span::Span, own: bool, reporter: &mut diag::Reporter) {
+    match target {
+        Type::Borrow { .. } if own => {
+            let message = "`methods " + target.name() + "` cannot implement a trait";
+            let note = "a block names a type, not a borrow of it: a `&T` already has the methods of `T`";
+            reporter.push(diag::Diagnostic::error("PACO-E0368", span, message).with_note(note));
+        }
+        Type::Error => {}
+        _ => {
+            let message = "methods block target must be a known nominal type";
+            reporter.push(diag::Diagnostic::error("PACO-E0310", span, message));
+        }
+    }
+}
+
+fn has_error(types: &Vec<Type>) -> bool {
+    for ty in types {
+        match ty {
+            Type::Error => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `ty` with `side` before the name of each of its parameters, so that two
+/// blocks never share one.
+fn renamed(ty: &Type, side: &string) -> Type {
+    match ty {
+        Type::Generic(name) => Type::Generic(*side + *name),
+        Type::Spread(name) => Type::Spread(*side + *name),
+        Type::Struct(name, args) => Type::Struct(name.clone(), renamed_all(args, side)),
+        Type::Enum(name, args) => Type::Enum(name.clone(), renamed_all(args, side)),
+        Type::Tuple(items) => Type::Tuple(renamed_all(items, side)),
+        Type::Array(args) => Type::Array(renamed_all(args, side)),
+        Type::Pack(items) => Type::Pack(renamed_all(items, side)),
+        Type::Slice(ty) => Type::Slice(Box::new(renamed(ty, side))),
+        Type::Borrow { mutable, ty } => Type::Borrow { mutable: *mutable, ty: Box::new(renamed(ty, side)) },
+        Type::RawPointer { mutable, ty } => Type::RawPointer { mutable: *mutable, ty: Box::new(renamed(ty, side)) },
+        Type::Fn { params, return_ty, abi, is_unsafe, is_move } => {
+            Type::Fn {
+                params: renamed_all(params, side),
+                return_ty: Box::new(renamed(return_ty, side)),
+                abi: abi.clone(),
+                is_unsafe: *is_unsafe,
+                is_move: *is_move
+            }
+        }
+        _ => ty.clone(),
+    }
+}
+
+fn renamed_all(types: &Vec<Type>, side: &string) -> Vec<Type> {
+    let mut out: Vec<Type> = Vec::new();
+    for ty in types {
+        out.push(renamed(ty, side));
+    }
+    out
+}
+
+/// What the parameters of two block headers stand for where both are the same.
+struct Bindings {
+    types: Map<string, Type>,
+
+    fn resolved(&self, ty: &Type) -> Type {
+        let mut ty = ty.clone();
+        loop {
+            let next = match &ty {
+                Type::Generic(name) => self.types.get(name),
+                _ => None,
+            };
+            match next {
+                Some(next) => ty = next.clone(),
+                None => return ty,
+            }
+        }
+    }
+
+    fn occurs(&self, name: &string, ty: &Type) -> bool {
+        match &self.resolved(ty) {
+            Type::Generic(other) => *other == *name,
+            Type::Struct(_, args) | Type::Enum(_, args) => self.occurs_in(name, args),
+            Type::Tuple(args) | Type::Array(args) | Type::Pack(args) => self.occurs_in(name, args),
+            Type::Slice(ty) => self.occurs(name, ty),
+            Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => self.occurs(name, ty),
+            Type::Fn { params, return_ty, .. } => self.occurs_in(name, params) || self.occurs(name, return_ty),
+            _ => false,
+        }
+    }
+
+    fn occurs_in(&self, name: &string, types: &Vec<Type>) -> bool {
+        for ty in types {
+            if self.occurs(name, ty) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn bind(&mut self, name: &string, ty: &Type) -> bool {
+        if self.occurs(name, ty) {
+            return false;
+        }
+        self.types.insert(name.clone(), ty.clone());
+        true
+    }
+
+    fn unify_all(&mut self, left: &Vec<Type>, right: &Vec<Type>) -> bool {
+        left.len() == right.len() && self.unify_first(left.len(), left, right)
+    }
+
+    fn unify_first(&mut self, count: i64, left: &Vec<Type>, right: &Vec<Type>) -> bool {
+        for index in 0..count {
+            if !self.unify(&left[index], &right[index]) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Two packs: one that ends in `R...` takes any number of dimensions.
+    fn unify_packs(&mut self, left: &Vec<Type>, right: &Vec<Type>) -> bool {
+        if !is_open_pack(left) && !is_open_pack(right) {
+            return self.unify_all(left, right);
+        }
+        let shorter = if left.len() < right.len() { left.len() } else { right.len() };
+        self.unify_first(if shorter > 0 { shorter - 1 } else { 0 }, left, right)
+    }
+
+    fn unify(&mut self, left: &Type, right: &Type) -> bool {
+        let left = self.resolved(left);
+        let right = self.resolved(right);
+        match (&left, &right) {
+            (Type::Generic(a), Type::Generic(b)) if *a == *b => true,
+            (Type::Generic(name), other) => self.bind(name, other),
+            (other, Type::Generic(name)) => self.bind(name, other),
+            (Type::Struct(a, a_args), Type::Struct(b, b_args)) => *a == *b && self.unify_all(a_args, b_args),
+            (Type::Enum(a, a_args), Type::Enum(b, b_args)) => *a == *b && self.unify_all(a_args, b_args),
+            (Type::Tuple(a), Type::Tuple(b)) => self.unify_all(a, b),
+            (Type::Array(a), Type::Array(b)) => self.unify_all(a, b),
+            (Type::Pack(a), Type::Pack(b)) => self.unify_packs(a, b),
+            (Type::Slice(a), Type::Slice(b)) => self.unify(a, b),
+            (Type::Borrow { mutable: a, ty: a_ty }, Type::Borrow { mutable: b, ty: b_ty }) => {
+                *a == *b && self.unify(a_ty, b_ty)
+            }
+            (Type::RawPointer { mutable: a, ty: a_ty }, Type::RawPointer { mutable: b, ty: b_ty }) => {
+                *a == *b && self.unify(a_ty, b_ty)
+            }
+            (
+                Type::Fn { params: a, return_ty: a_ty, abi: a_abi, is_move: a_move, .. },
+                Type::Fn { params: b, return_ty: b_ty, abi: b_abi, is_move: b_move, .. },
+            ) => *a_abi == *b_abi && *a_move == *b_move && self.unify_all(a, b) && self.unify(a_ty, b_ty),
+            (Type::Dim(Dim::Const(a)), Type::Dim(Dim::Const(b))) => may_be_equal(a, b),
+            _ => is_same_leaf(&left, &right),
+        }
+    }
+}
+
+fn is_open_pack(items: &Vec<Type>) -> bool {
+    match items.last() {
+        Some(Type::Spread(_)) => true,
+        _ => false,
+    }
+}
+
+/// Only two literals are known to differ.
+fn may_be_equal(a: &ConstExpr, b: &ConstExpr) -> bool {
+    match (a.as_lit(), b.as_lit()) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
+/// Whether two types with no type inside them are one.
+fn is_same_leaf(a: &Type, b: &Type) -> bool {
+    match (a, b) {
+        (Type::Int(a), Type::Int(b)) => a.name() == b.name(),
+        (Type::Float(a), Type::Float(b)) => a.name() == b.name(),
+        (Type::Dyn(a), Type::Dyn(b)) => *a == *b,
+        (Type::Spread(a), Type::Spread(b)) => *a == *b,
+        (Type::Dim(Dim::Dyn), Type::Dim(Dim::Dyn)) => true,
+        (Type::Bool, Type::Bool) | (Type::String, Type::String) | (Type::Char, Type::Char) => true,
+        (Type::Unit, Type::Unit) | (Type::Code, Type::Code) => true,
+        (Type::Unknown, Type::Unknown) | (Type::Error, Type::Error) => true,
+        _ => false,
+    }
+}

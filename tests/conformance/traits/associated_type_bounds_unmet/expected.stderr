@@ -1,0 +1,7 @@
+error[PACO-E0340] input.paco:15:5: `methods Loose: Shape`: `Shape` requires `Unit: Hash`, and `float` does not satisfy it
+error[PACO-E0301] input.paco:40:5: type mismatch: expected compatible numeric types, found S::Unit and S::Unit
+error[PACO-E0349] input.paco:44:16: `Missing` is not a trait
+error[PACO-E0349] input.paco:48:21: `Iter` has no associated type `Thing`
+error[PACO-E0340] input.paco:52:11: `Own` does not satisfy `Shape`, required by `S` in `count`
+  note: its `type Unit` is `float`, which is not `Hash`
+

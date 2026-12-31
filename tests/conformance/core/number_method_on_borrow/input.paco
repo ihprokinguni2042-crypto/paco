@@ -1,0 +1,15 @@
+module main;
+
+// A method of the prelude's `methods f64`, called through a borrow.
+
+fn price(value: &f64) -> string {
+    value.to_fixed(2)
+}
+
+fn main() {
+    print(price(&1.5));
+    let sizes: [f32; 2] = [2.5, -2.5];
+    for size in &sizes {
+        print((size.floor(), size.abs(), size.to_fixed(1)));
+    }
+}

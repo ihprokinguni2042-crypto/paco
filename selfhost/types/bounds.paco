@@ -1,0 +1,258 @@
+module types;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/span;
+use stdlib::string;
+
+/// A bound as the declaration of `param` writes it: its trait and its arguments.
+struct WrittenBound {
+    path: &Vec<string>,
+    args: Option<&Vec<ast::Ty>>,
+    span: span::Span,
+}
+
+fn written_bound(bound: &ast::Ty) -> Option<WrittenBound> {
+    match bound {
+        ast::Ty::Path(path, span) => Some(WrittenBound { path, args: None, span: *span }),
+        ast::Ty::Generic { path, args, span } => Some(WrittenBound { path, args: Some(args), span: *span }),
+        _ => None,
+    }
+}
+
+pub methods Program {
+    /// The bounds of each of `params`, with their arguments resolved, and those
+    /// that their traits give its associated types, as `T::Item`. A bound that
+    /// names no trait is left out: `check_bounds_declared` reports it.
+    pub fn resolve_bounds(&self, params: &Vec<&ast::GenericParam>, scope: &Scope) -> Vec<(string, Vec<Bound>)> {
+        let mut out: Vec<(string, Vec<Bound>)> = Vec::new();
+        for param in params {
+            if !param.bounds.is_empty() {
+                out.push((param.name.clone(), self.resolve_bound_list(&param.bounds, scope)));
+            }
+        }
+        let mut of_traits: Vec<(string, Vec<Bound>)> = Vec::new();
+        for (param, bounds) in &out {
+            for bound in bounds {
+                self.assoc_bounds(param, bound, &mut of_traits);
+            }
+        }
+        for (name, bounds) in of_traits {
+            let mut found = out.len();
+            for index in 0..out.len() {
+                let (param, _) = &out[index];
+                if found == out.len() && *param == name {
+                    found = index;
+                }
+            }
+            if found == out.len() {
+                out.push((name, bounds));
+            } else {
+                let (_, own) = &mut out[found];
+                self.add_missing(own, bounds);
+            }
+        }
+        out
+    }
+
+    /// Adds to `own` each of `bounds` that it did not have.
+    fn add_missing(&self, own: &mut Vec<Bound>, bounds: Vec<Bound>) {
+        let mut missing: Vec<Bound> = Vec::new();
+        for bound in bounds {
+            let mut known = false;
+            for other in &*own {
+                known = known || self.same_bound(other, &bound);
+            }
+            if !known {
+                missing.push(bound);
+            }
+        }
+        for bound in missing {
+            own.push(bound);
+        }
+    }
+
+    fn same_bound(&self, a: &Bound, b: &Bound) -> bool {
+        if a.id != b.id || a.assoc.len() != b.assoc.len() || !self.same_types(&a.args, &b.args) {
+            return false;
+        }
+        for index in 0..a.assoc.len() {
+            let (name, ty) = &a.assoc[index];
+            let (other, fixed) = &b.assoc[index];
+            if *name != *other || !self.same_type(ty, fixed) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn resolve_bound_list(&self, bounds: &Vec<ast::Ty>, scope: &Scope) -> Vec<Bound> {
+        let mut quiet = diag::Reporter::new();
+        let mut out: Vec<Bound> = Vec::new();
+        for bound in bounds {
+            if let Some(written) = written_bound(bound) {
+                if let Some(id) = self.trait_id(written.path) {
+                    out.push(self.resolve_bound(id, &written, scope, &mut quiet));
+                }
+            }
+        }
+        out
+    }
+
+    /// Adds to `out` what the trait of `bound` requires of its associated
+    /// types, each as the projection of the parameter `param`.
+    fn assoc_bounds(&self, param: &string, bound: &Bound, out: &mut Vec<(string, Vec<Bound>)>) {
+        let head = match self.trait_heads.get(&bound.id) {
+            Some(head) => head,
+            None => return,
+        };
+        if head.assoc_bounds.is_empty() {
+            return;
+        }
+        // shortcut: #551, the names in the bounds are read in the module being
+        // checked; those of an imported trait need its module.
+        let mut scope = Scope::new();
+        for index in 0..head.generics.len() {
+            if index < bound.args.len() {
+                scope.bind(head.generics[index].clone(), bound.args[index].clone());
+            }
+        }
+        scope.bind("Self", Type::Generic(param.clone()));
+        for assoc in &head.assoc {
+            scope.bind("Self::" + *assoc, Type::Generic(*param + "::" + *assoc));
+        }
+        for (assoc, bounds) in &head.assoc_bounds {
+            out.push((*param + "::" + *assoc, self.resolve_bound_list(bounds, &scope)));
+        }
+    }
+
+    fn resolve_bound(&self, id: string, bound: &WrittenBound, scope: &Scope, reporter: &mut diag::Reporter) -> Bound {
+        let mut resolved = Bound { id, args: Vec::new(), assoc: Vec::new() };
+        let mut positional: Vec<&ast::Ty> = Vec::new();
+        if let Some(args) = bound.args {
+            for arg in args {
+                match arg {
+                    ast::Ty::AssocBinding(name, ty, _) => {
+                        resolved.assoc.push((name.clone(), self.ty_from_ast(ty, scope, reporter)));
+                    }
+                    _ => positional.push(arg),
+                }
+            }
+        }
+        resolved.args = self.trait_args(&resolved.id, &positional, scope, reporter);
+        resolved
+    }
+
+    /// The arguments written for the parameters of the trait `id`.
+    pub fn trait_args(
+        &self,
+        id: &string,
+        args: &Vec<&ast::Ty>,
+        scope: &Scope,
+        reporter: &mut diag::Reporter,
+    ) -> Vec<Type> {
+        let mut kinds: Vec<ParamKind> = Vec::new();
+        if let Some(head) = self.trait_heads.get(id) {
+            kinds = head.kinds.clone();
+        }
+        let name = trait_name(id);
+        let mut out: Vec<Type> = Vec::new();
+        for index in 0..args.len() {
+            let kind = if index < kinds.len() { kinds[index] } else { ParamKind::Type };
+            out.push(self.generic_arg_from_ast(&name, kind, args[index], scope, reporter));
+        }
+        out
+    }
+
+    /// Reports each bound in `params` that names no trait, gives one the wrong
+    /// arguments, or fixes an associated type it does not have.
+    pub fn check_bounds_declared(
+        &self,
+        params: &Vec<ast::GenericParam>,
+        scope: &Scope,
+        reporter: &mut diag::Reporter,
+    ) {
+        for param in params {
+            self.check_bound_list(&param.bounds, scope, reporter);
+        }
+    }
+
+    /// The same for the bounds of one parameter or associated type.
+    pub fn check_bound_list(&self, bounds: &Vec<ast::Ty>, scope: &Scope, reporter: &mut diag::Reporter) {
+        for bound in bounds {
+            if let Some(written) = written_bound(bound) {
+                self.check_bound_declared(&written, scope, reporter);
+            }
+        }
+    }
+
+    fn check_bound_declared(&self, bound: &WrittenBound, scope: &Scope, reporter: &mut diag::Reporter) {
+        let name = &bound.path[bound.path.len() - 1];
+        let id = match self.trait_id(bound.path) {
+            Some(id) => id,
+            None => {
+                let message = "`" + *name + "` is not a trait";
+                reporter.push(diag::Diagnostic::error("PACO-E0349", bound.span, message));
+                return;
+            }
+        };
+        let head = match self.trait_heads.get(&id) {
+            Some(head) => head,
+            None => return,
+        };
+        let mut positional = 0;
+        let mut unknown: Vec<(&string, span::Span)> = Vec::new();
+        if let Some(args) = bound.args {
+            for arg in args {
+                match arg {
+                    ast::Ty::AssocBinding(assoc, _, span) => {
+                        if !head.assoc.contains(assoc) {
+                            unknown.push((assoc, *span));
+                        }
+                    }
+                    _ => positional += 1,
+                }
+            }
+        }
+        check_generic_arity(name, head.generics.len(), positional, bound.span, reporter);
+        let _ = self.resolve_bound(id, bound, scope, reporter);
+        for (assoc, span) in unknown {
+            let message = "`" + *name + "` has no associated type `" + *assoc + "`";
+            reporter.push(diag::Diagnostic::error("PACO-E0349", span, message));
+        }
+    }
+
+    /// Binds `P::Name` in `scope` for each associated type that the bounds of
+    /// `params` give a parameter: what a bound fixes it to, or itself.
+    pub fn bind_projections(&self, params: &Vec<&ast::GenericParam>, scope: &mut Scope) {
+        // shortcut: #551, a parameter stands for itself wherever a declaration
+        // is read, so a fixed type needs no substitution; an instance of the
+        // declaration will.
+        let mut found: Vec<(string, Type)> = Vec::new();
+        for (param, bounds) in self.resolve_bounds(params, scope) {
+            for bound in bounds {
+                if let Some(head) = self.trait_heads.get(&bound.id) {
+                    for assoc in &head.assoc {
+                        let name = param + "::" + *assoc;
+                        found.push((name.clone(), bound.fixed(assoc).unwrap_or(Type::Generic(name))));
+                    }
+                }
+            }
+        }
+        for (name, ty) in found {
+            scope.bind(name, ty);
+        }
+    }
+}
+
+methods Bound {
+    /// What the bound fixes the associated type `name` to.
+    fn fixed(&self, name: &string) -> Option<Type> {
+        for (assoc, ty) in &self.assoc {
+            if *assoc == *name {
+                return Some(ty.clone());
+            }
+        }
+        None
+    }
+}

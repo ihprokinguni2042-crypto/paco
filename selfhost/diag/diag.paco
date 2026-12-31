@@ -7,10 +7,12 @@ pub struct Label {
     pub message: string,
 }
 
-pub struct Suggestion {
+/// A change that repairs the program. The front end only has fixes that are
+/// certain, which the Rust compiler calls mechanical.
+pub struct Fix {
+    pub title: string,
     pub span: span::Span,
     pub replacement: string,
-    pub message: string,
 }
 
 /// An error, the only severity the lexer and the parser report.
@@ -19,7 +21,7 @@ pub struct Diagnostic {
     primary: Label,
     secondary: Vec<Label>,
     notes: Vec<string>,
-    suggestion: Option<Suggestion>,
+    fixes: Vec<Fix>,
 
     pub fn error(code: string, span: span::Span, message: string) -> Diagnostic {
         Diagnostic {
@@ -27,7 +29,7 @@ pub struct Diagnostic {
             primary: Label { span, message },
             secondary: Vec::new(),
             notes: Vec::new(),
-            suggestion: None
+            fixes: Vec::new()
         }
     }
 
@@ -43,9 +45,9 @@ pub struct Diagnostic {
         diagnostic
     }
 
-    pub fn with_suggestion(self, suggestion: Suggestion) -> Diagnostic {
+    pub fn with_fix(self, fix: Fix) -> Diagnostic {
         let mut diagnostic = self;
-        diagnostic.suggestion = Some(suggestion);
+        diagnostic.fixes.push(fix);
         diagnostic
     }
 }
@@ -115,7 +117,7 @@ fn render_diagnostic(output: &mut StringBuf, sources: &span::SourceMap, diagnost
     for note in &diagnostic.notes {
         output.push_str("  note: " + *note + "\n");
     }
-    if let Some(suggestion) = &diagnostic.suggestion {
-        output.push_str("  help: " + suggestion.message + " -> `" + suggestion.replacement + "`\n");
+    for fix in &diagnostic.fixes {
+        output.push_str("  fix (mechanical): " + fix.title + "\n");
     }
 }

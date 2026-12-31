@@ -10,10 +10,18 @@ prints it.
 
 ### Changed
 
+- The command that rewrites the imports of `stdlib::numerics`, `math` and `blas` is
+  `paco mod migrate`; it was `paco fix`, which does something else now
+  ([#285](https://github.com/pacolang/paco/issues/285)).
+- A module of the standard library used without its `use` is `PACO-E1001`, not
+  `PACO-E0306` ([#285](https://github.com/pacolang/paco/issues/285)).
 - After an edit in the body of a function, `paco build` and `paco run` check and compile
   only that function and the ones that share its machine code file. With 4,000
-  functions, a build takes about 210 ms instead of 780. Not on macOS yet
+  functions, a build takes about 210 ms instead of 780
   ([#647](https://github.com/pacolang/paco/issues/647)).
+- On macOS, an edit that adds a line no longer compiles every function below it again, and
+  `paco build` writes the lines that a backtrace shows without running `dsymutil`
+  ([#670](https://github.com/pacolang/paco/issues/670)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
@@ -26,8 +34,8 @@ prints it.
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
-  reports a dependency that only another one needs as redundant, and `paco fix` no
-  longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
+  reports a dependency that only another one needs as redundant, and
+  `paco mod migrate` no longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
 - Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
@@ -43,6 +51,38 @@ prints it.
 
 ### Added
 
+- Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
+  `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
+  `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
+  like, `to_digit` and `len_utf8` on `char`
+  ([#699](https://github.com/pacolang/paco/issues/699)).
+- Integers have `min`, `max`, `clamp` and `pow`, and signed ones also `abs`, `signum` and
+  `rem_euclid`. `f64` and
+  `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
+  the text with that many decimals. `collect` joins an iterator of `string` into one
+  `string` ([#704](https://github.com/pacolang/paco/issues/704)).
+- A trait can say what its associated type satisfies, `type Node: Eq + Hash;`. Generic code
+  over the trait uses it without a `where`, and a type whose `Node` lacks a bound is
+  refused where it says so ([#707](https://github.com/pacolang/paco/issues/707)).
+- `drop(value)` drops a value before the end of its block, such as the last sender of a
+  channel ([#702](https://github.com/pacolang/paco/issues/702)).
+- `char::from_u32(code)` gives the character of a code point, or `None`
+  ([#649](https://github.com/pacolang/paco/issues/649)).
+- `paco fix` makes the fixes that can only be right, until none is left, and says what
+  it did; `--dry-run` changes nothing. Every fix now says whether it is `mechanical`,
+  `review` or `placeholder`, in `paco check` and in its JSON, and an editor prefers the
+  mechanical ones ([#285](https://github.com/pacolang/paco/issues/285)).
+- More errors come with a fix: a missing `use` of the standard library, an argument that
+  lacks `&` or `&mut`, a binding that lacks `mut`, a move that a `clone()` avoids, the
+  missing arms of a `match`, and a function that doesn't exist yet, created from its
+  call ([#285](https://github.com/pacolang/paco/issues/285)).
+- `todo()` stands for code that is not written yet, wherever a value is expected. The
+  program compiles and runs, each one is the warning `PACO-L0004` with the type that
+  belongs there and the names in scope, reaching one panics, and `paco build --release`
+  refuses it. An operator, an index and a condition now accept any expression that never
+  gives a value, `panic(..)` too ([#284](https://github.com/pacolang/paco/issues/284)).
+- `paco query todos` lists them
+  ([#281](https://github.com/pacolang/paco/issues/281)).
 - In VS Code, `.paco` files have the Paco face as their icon, and so has the extension
   ([#688](https://github.com/pacolang/paco/issues/688)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
@@ -68,6 +108,35 @@ prints it.
 
 ### Fixed
 
+- A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
+  of the value it was called on, and no longer that of a copy that is gone
+  ([#734](https://github.com/pacolang/paco/issues/734)).
+- `self = value` in a method that takes `&mut self` writes the value. It did nothing
+  ([#735](https://github.com/pacolang/paco/issues/735)).
+- The build cache stays near its limit of 1 GiB however many programs run in a day. It was
+  checked once a day, and could fill the disk before that
+  ([#712](https://github.com/pacolang/paco/issues/712)).
+- `let names = if ready { load() } else { Vec::new() };` needs no type annotation: a branch
+  that leaves the type of its value open takes it from another, in a `match` too
+  ([#711](https://github.com/pacolang/paco/issues/711)).
+- `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
+  constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
+- Calling a method added with `methods f64` no longer crashes the compiler
+  ([#706](https://github.com/pacolang/paco/issues/706)).
+- `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
+  `place` that is not in the program
+  ([#701](https://github.com/pacolang/paco/issues/701)).
+- A function that a `methods` block gives a primitive can be generic or return a type with
+  arguments, such as `Option<char>`. It crashed the compiler
+  ([#700](https://github.com/pacolang/paco/issues/700)).
+- A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
+  another iterator gives can be used again after it went into a tuple or an array
+  ([#696](https://github.com/pacolang/paco/issues/696)).
+- A closure can build an empty collection for a generic function:
+  `found.unwrap_or_else(|| Vec::new())`
+  ([#697](https://github.com/pacolang/paco/issues/697)).
+- An unknown method in a chain is one error. The closures and fields that came after it
+  were reported too ([#698](https://github.com/pacolang/paco/issues/698)).
 - The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
   standard library, not a line of the program that has nothing to do with it
   ([#647](https://github.com/pacolang/paco/issues/647)).
@@ -77,6 +146,31 @@ prints it.
 - A function can return what `filter` or `find` leaves, `names.iter().filter(|n| ..)
   .collect()`, with a closure that isn't `move`
   ([#687](https://github.com/pacolang/paco/issues/687)).
+- A loop over a reference that a local holds, as in `if let Some(names) = found { for name
+  in names { .. } }`, can keep the items after the local is gone: they borrow what the
+  reference points to ([#679](https://github.com/pacolang/paco/issues/679)).
+- A loop over `iter_mut` can keep its items in a `Vec`
+  ([#680](https://github.com/pacolang/paco/issues/680)) and have another loop over its
+  item: `for row in rows.iter_mut() { for cell in row.iter_mut() { .. } }`
+  ([#683](https://github.com/pacolang/paco/issues/683)).
+- A variable that is a reference can't be made to point, through a `&mut` to it, to a local
+  that is dropped first, and a borrow of that variable can't outlive it. Both compiled, and
+  the program read a value that was gone
+  ([#692](https://github.com/pacolang/paco/issues/692)).
+- A loop can keep a borrow of a field of its item, as in `kept.push(&person.name)`
+  ([#693](https://github.com/pacolang/paco/issues/693)).
+- A `&mut` can be stored through another one: `through.numbers = &mut other`
+  ([#694](https://github.com/pacolang/paco/issues/694)).
+- The error for a method of a `methods T: Trait` block that isn't what the trait declares
+  says when it is `unsafe` or `comptime`
+  ([#726](https://github.com/pacolang/paco/issues/726)).
+- A trait's constant parameter takes a number, as a struct's does: `methods A: Sized<3>`
+  and `T: Sized<3>` ([#725](https://github.com/pacolang/paco/issues/725)).
+- A bound's arguments are checked: `T: Holds<Missing>` was accepted, and so was a number
+  where the trait takes a type ([#727](https://github.com/pacolang/paco/issues/727)).
+- A `match` or `select` arm whose body is a block ends with the block, as a statement
+  does, so the next pattern may start with `(`, `[`, `-` or `&`. It was read as part of
+  the body, a call for `(` ([#685](https://github.com/pacolang/paco/issues/685)).
 - A struct that holds a borrow can lend a local to its methods, when its type has no room
   for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
   caller ([#531](https://github.com/pacolang/paco/issues/531)).

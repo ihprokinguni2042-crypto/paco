@@ -1,0 +1,27 @@
+error[PACO-E0604] input.paco:4:13: cannot borrow `numbers` as mutable because it is already borrowed by `kept`
+  note at input.paco:4:23: first borrow is here
+  note at input.paco:8:5: borrow is still used here
+error[PACO-E0604] input.paco:4:23: cannot borrow `numbers` as mutable because it is already borrowed by `kept`
+  note at input.paco:4:23: first borrow is here
+  note at input.paco:8:5: borrow is still used here
+error[PACO-E0604] input.paco:14:22: cannot borrow `numbers` as mutable because it is already borrowed by `kept`
+  note at input.paco:14:22: first borrow is here
+  note at input.paco:17:5: borrow is still used here
+error[PACO-E0607] input.paco:24:9: cannot assign to `number` while it is borrowed
+  note at input.paco:23:19: first borrow is here
+  note at input.paco:26:5: borrow is still used here
+error[PACO-E0604] input.paco:31:13: cannot borrow `rows` as mutable because it is already borrowed by the `for` loop
+  note at input.paco:30:16: first borrow is here
+  note at input.paco:35:5: borrow is still used here
+error[PACO-E0604] input.paco:32:13: cannot borrow `row` as mutable because it is already borrowed by the `for` loop
+  note at input.paco:31:21: first borrow is here
+  note at input.paco:34:9: borrow is still used here
+error[PACO-E0604] input.paco:40:13: cannot borrow `rows` as mutable because it is already borrowed by the `for` loop
+  note at input.paco:39:16: first borrow is here
+  note at input.paco:44:5: borrow is still used here
+error[PACO-E0604] input.paco:41:13: cannot borrow `rows` as mutable because it is already borrowed by the `for` loop
+  note at input.paco:39:16: first borrow is here
+  note at input.paco:44:5: borrow is still used here
+error[PACO-E0602] input.paco:50:5: borrow of local `late` is stored in `lists`, which outlives it; `late` is dropped at the end of this scope
+  note at input.paco:55:5: `late` is dropped here
+
