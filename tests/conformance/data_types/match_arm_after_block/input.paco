@@ -1,0 +1,28 @@
+fn sum(a: Option<i64>, b: Option<i64>) -> i64 {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            x + y
+        }
+        (Some(x), None) => if x > 10 { 10 } else { x }
+        (None, Some(y)) => match y {
+            -1 => { 1 }
+            -2 => { 2 }
+            _ => y,
+        }
+        (None, None) => { [7] }.len()
+    }
+}
+
+fn main() {
+    print(sum(Some(1), Some(2)));
+    print(sum(Some(11), None));
+    print(sum(None, Some(-2)));
+    print(sum(None, None));
+    let (tx, rx) = channel(1);
+    tx.send(5).unwrap();
+    let got = select {
+        value = rx.recv() => { value.unwrap_or(0) }
+        default => { 0 }
+    };
+    print(got);
+}

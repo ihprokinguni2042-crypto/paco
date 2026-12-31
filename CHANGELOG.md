@@ -84,6 +84,9 @@ prints it.
   ([#693](https://github.com/pacolang/paco/issues/693)).
 - A `&mut` can be stored through another one: `through.numbers = &mut other`
   ([#694](https://github.com/pacolang/paco/issues/694)).
+- A `match` or `select` arm whose body is a block ends with the block, as a statement
+  does, so the next pattern may start with `(`, `[`, `-` or `&`. It was read as part of
+  the body, a call for `(` ([#685](https://github.com/pacolang/paco/issues/685)).
 - A struct that holds a borrow can lend a local to its methods, when its type has no room
   for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
   caller ([#531](https://github.com/pacolang/paco/issues/531)).
