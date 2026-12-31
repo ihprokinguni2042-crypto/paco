@@ -30,7 +30,7 @@ fn compiled_objects_allocate_through_the_runtime_not_libc() {
             }
         }
         let target = Target { triple: None, profile: Profile::Debug };
-        let groups = Groups::new(&bodies, &[], &layouts, &sources, &target, "test").unwrap();
+        let groups = Groups::new(&bodies, &[], &layouts, &sources, &target, "test", None).unwrap();
         assert_eq!(groups.len(), 1);
         let bytes = groups.generate(0).unwrap().object;
         let object = object::File::parse(&*bytes).unwrap();
