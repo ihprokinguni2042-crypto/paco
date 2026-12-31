@@ -40,6 +40,8 @@ mod http_server_example;
 mod incremental;
 mod iterator_protocol;
 mod iterator_protocol_compiled;
+#[cfg(target_os = "linux")]
+mod lazy_runtime;
 mod leak_check;
 mod lints;
 mod lsp;
