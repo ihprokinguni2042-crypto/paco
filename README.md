@@ -156,7 +156,7 @@ Add `compiler/target/release` to `PATH` and keep `paco` and `paco-compile` toget
 
 ### Editors and coding agents
 
-`paco query` answers one question about a program in JSON, such as `paco query sig Vec::push` or `paco query refs geo/shape::area`, and `paco rename` renames a definition in the whole project. They are for scripts and coding agents, and give the same answers as the editor.
+`paco query` answers one question about a program in JSON, such as `paco query sig Vec::push` or `paco query refs geo/shape::area`, and `paco rename` renames a definition in the whole project. They are for scripts and coding agents, and give the same answers as the editor. `paco fix` makes the fixes that can only be right, such as a missing import or `&`.
 
 `paco lsp` is a language server: any editor that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) can start it to complete code, show errors while you type, types and documentation on hover, definitions, references and formatting, and to rename a name in the whole project. The [VS Code extension](editors/vscode) does it for you.
 

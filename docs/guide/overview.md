@@ -77,10 +77,14 @@ fn main() {
 
 ```
 paco check --json main.paco   types and borrows, as one JSON object per line
+paco fix                      make the fixes marked `mechanical`: imports, `&`, `;`
 paco explain PACO-E0504       what a diagnostic means, its cause and its fix
 paco fmt --write main.paco    the only formatting there is
 paco test                     the #[test] functions of every _test.paco file
 ```
+
+A fix marked `review` is a decision, and `placeholder` leaves a `todo()`: read those
+and make them yourself.
 
 For `paco explain`, diagnostic codes are case-insensitive and the `PACO-` prefix
 is optional.

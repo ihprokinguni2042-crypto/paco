@@ -2925,6 +2925,14 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   that isn't imported also the edit that adds its `use`. A rename that would change
   what a name means, or stop the program from compiling, is refused. The server writes
   no file.
+- `paco fix [path]` — makes the fixes that can only be right, until none is left: a
+  missing `use`, `,` or `;`, the `&` of an argument that is borrowed, the new name of
+  something deprecated, an `unsafe` that nothing needs. The others that `paco check`
+  shows are marked `review`, when they are a decision, or `placeholder`, when they
+  leave something to write, and are never made. It prints a line for each fix, at its
+  place in the file as it was, and fails when an error is left. `--dry-run` changes no file.
+- `paco mod migrate [paco.mod]` — rewrites the imports of the modules that left the
+  standard library for libraries, and adds those to `paco.mod`.
 - `paco query` — one question about a program, answered in the JSON of `--json` from the
   analysis `paco lsp` uses: `type <position>`, `def`, `refs`, `sig` and `doc` of a
   symbol, `outline <file>`, and `todos [path]`, which lists each `todo()` (§4). A position is `<file>:<line>:<column>`, as diagnostics

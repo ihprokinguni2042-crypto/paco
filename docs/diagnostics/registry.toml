@@ -880,8 +880,8 @@ explanation = """
 A qualified name (`io::write`) resolves only through a module this file \
 imports itself. A module that is imported by one of this file's imports lends \
 its types to the signatures that mention them, but its name is not bound here."""
-cause = "A path is qualified by a module that only another imported module brings in."
-fix = "Add `use` for that module (for example `use stdlib::io`) to this file."
+cause = "A path is qualified by a module that no `use` of this file names, such as one of the standard library or one that only another import brings in."
+fix = "Run `paco fix`, or add `use` for that module (for example `use stdlib::io`) to this file."
 spec_ref = "docs/design/spec.md"
 adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0012-modules-and-visibility.md"
 introduced_in = "phase-13"

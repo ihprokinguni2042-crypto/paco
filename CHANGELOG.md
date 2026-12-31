@@ -10,6 +10,11 @@ prints it.
 
 ### Changed
 
+- The command that rewrites the imports of `stdlib::numerics`, `math` and `blas` is
+  `paco mod migrate`; it was `paco fix`, which does something else now
+  ([#285](https://github.com/pacolang/paco/issues/285)).
+- A module of the standard library used without its `use` is `PACO-E1001`, not
+  `PACO-E0306` ([#285](https://github.com/pacolang/paco/issues/285)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
@@ -22,8 +27,8 @@ prints it.
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
-  reports a dependency that only another one needs as redundant, and `paco fix` no
-  longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
+  reports a dependency that only another one needs as redundant, and
+  `paco mod migrate` no longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
 - Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
@@ -39,6 +44,14 @@ prints it.
 
 ### Added
 
+- `paco fix` makes the fixes that can only be right, until none is left, and says what
+  it did; `--dry-run` changes nothing. Every fix now says whether it is `mechanical`,
+  `review` or `placeholder`, in `paco check` and in its JSON, and an editor prefers the
+  mechanical ones ([#285](https://github.com/pacolang/paco/issues/285)).
+- More errors come with a fix: a missing `use` of the standard library, an argument that
+  lacks `&` or `&mut`, a binding that lacks `mut`, a move that a `clone()` avoids, the
+  missing arms of a `match`, and a function that doesn't exist yet, created from its
+  call ([#285](https://github.com/pacolang/paco/issues/285)).
 - `todo()` stands for code that is not written yet, wherever a value is expected. The
   program compiles and runs, each one is the warning `PACO-L0004` with the type that
   belongs there and the names in scope, reaching one panics, and `paco build --release`
