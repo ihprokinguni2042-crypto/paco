@@ -2302,7 +2302,8 @@ fn check_assign(
     if !matches!(target, Expr::Ident(..)) || through_self {
         for origin in borrow_origins_from_expr(value, program, state) {
             if !stored.iter().any(|known| {
-                known.owner.id == origin.owner.id
+                known.owner == origin.owner
+                    && known.mutable == origin.mutable
                     && known.created_at == origin.created_at
                     && known.field_path == origin.field_path
             }) {
