@@ -90,6 +90,9 @@ prints it.
   ([#693](https://github.com/pacolang/paco/issues/693)).
 - A `&mut` can be stored through another one: `through.numbers = &mut other`
   ([#694](https://github.com/pacolang/paco/issues/694)).
+- The error for a method of a `methods T: Trait` block that isn't what the trait declares
+  says when it is `unsafe` or `comptime`
+  ([#726](https://github.com/pacolang/paco/issues/726)).
 - A `match` or `select` arm whose body is a block ends with the block, as a statement
   does, so the next pattern may start with `(`, `[`, `-` or `&`. It was read as part of
   the body, a call for `(` ([#685](https://github.com/pacolang/paco/issues/685)).

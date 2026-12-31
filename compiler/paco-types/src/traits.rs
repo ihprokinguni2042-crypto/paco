@@ -813,20 +813,26 @@ impl Program {
     /// recorded.
     pub(crate) fn collect_impl(&mut self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) {
         let Some(info) = self.impl_header(block, own, reporter) else { return };
-        let assoc = info.assoc.clone();
-        let target = info.target.clone();
-        let type_name = if paco_syntax::defaults::is_default_block(block) {
-            let owner = default_owner(&info.trait_id);
+        self.collect_impl_methods(block, &info, reporter);
+        if paco_syntax::defaults::is_default_block(block) {
             self.defaults.push(info);
-            owner
         } else {
             self.impls.push(info);
-            target_type_name(&target).expect("`impl_header` accepted the target")
+        }
+    }
+
+    /// Records the signature of each method of `block`, whose header is `info`.
+    pub(crate) fn collect_impl_methods(&mut self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
+        let ImplInfo { target, assoc, .. } = info;
+        let type_name = if paco_syntax::defaults::is_default_block(block) {
+            default_owner(&info.trait_id)
+        } else {
+            target_type_name(target).expect("`impl_header` accepted the target")
         };
         for method in &block.methods {
             let key = format!("{type_name}::{}", method.name);
-            let bounds = self.record_bounds(key, &block.generics, method, Some(&target), &assoc);
-            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, &assoc, reporter);
+            let bounds = self.record_bounds(key, &block.generics, method, Some(target), assoc);
+            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, assoc, reporter);
             self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
             if ast::base_method_name(&method.name) == method.name {
                 let reason = "is of a qualified block, not the type's own";
@@ -983,7 +989,7 @@ impl Program {
         is_own
     }
 
-    fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
+    pub(crate) fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
         let Some(declared) = self.trait_info(&info.trait_id) else { return };
         let name = trait_name(&info.trait_id);
         let mut fail = |span: Span, message: String| reporter.push(Diagnostic::error("PACO-E0340", span, message));
@@ -1035,6 +1041,18 @@ impl Program {
                 );
             }
         }
+    }
+
+    /// What the trait of `info` asks of each method of `block`, by its name.
+    pub(crate) fn wanted_texts(&self, block: &MethodsBlock, info: &ImplInfo) -> Vec<(String, String)> {
+        let Some(declared) = self.trait_info(&info.trait_id) else { return Vec::new() };
+        let assoc = |assoc: &str| self.impl_assoc(info, &info.target, assoc, &HashMap::new());
+        let methods = block.methods.iter().filter_map(|method| {
+            let name = ast::base_method_name(&method.name);
+            let wanted = self.wanted(declared, name, &info.target, &info.args, &assoc)?;
+            Some((name.to_string(), signature_text(&wanted)))
+        });
+        methods.collect()
     }
 
     /// Whether the `next` of an `Iter` block lends from the iterator.
@@ -1910,5 +1928,7 @@ fn signature_text(signature: &FunctionSig) -> String {
     let params: Vec<String> = receiver.into_iter().chain(signature.params.iter().map(Type::name)).collect();
     let result =
         if signature.return_ty == Type::Unit { String::new() } else { format!(" -> {}", signature.return_ty.name()) };
-    format!("fn({}){result}", params.join(", "))
+    let is_unsafe = if signature.requires_unsafe { "unsafe " } else { "" };
+    let is_comptime = if signature.requires_comptime { "comptime " } else { "" };
+    format!("{is_unsafe}{is_comptime}fn({}){result}", params.join(", "))
 }

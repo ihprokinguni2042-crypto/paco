@@ -58,7 +58,7 @@ pub methods MethodsBlock {
 }
 
 /// The name a method is written with, without the trait of its block.
-fn base_method_name(name: &string) -> string {
+pub fn base_method_name(name: &string) -> string {
     if !name.starts_with(&"<") {
         return name.clone();
     }

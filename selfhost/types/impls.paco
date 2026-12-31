@@ -71,24 +71,48 @@ pub methods Program {
         let mut quiet = diag::Reporter::new();
         for block in trait_blocks(module_) {
             if let Some(info) = self.impl_header(block, false, &mut quiet) {
+                self.collect_impl_methods(block, &info);
                 self.impls.push(info);
             }
         }
     }
 
-    /// Records the trait blocks of the module being checked, and returns those
-    /// that are in the right module.
-    pub fn collect_impls(&mut self, module_: &ast::Module, reporter: &mut diag::Reporter) -> Vec<ImplInfo> {
-        let mut own: Vec<ImplInfo> = Vec::new();
+    /// Records and checks the trait blocks of the module being checked, and
+    /// returns those that are in the right module, each with the signature its
+    /// trait asks of each method it defines, `fn(&self) -> i64`.
+    pub fn collect_impls(
+        &mut self,
+        module_: &ast::Module,
+        reporter: &mut diag::Reporter,
+    ) -> Vec<(ImplInfo, Vec<(string, string)>)> {
+        let mut own: Vec<(&ast::MethodsBlock, ImplInfo)> = Vec::new();
         for block in trait_blocks(module_) {
             if let Some(info) = self.impl_header(block, true, reporter) {
+                self.collect_impl_methods(block, &info);
                 if self.check_impl_home(&info, reporter) {
-                    own.push(info.clone());
+                    own.push((block, info.clone()));
                 }
                 self.impls.push(info);
             }
         }
-        own
+        let mut out: Vec<(ImplInfo, Vec<(string, string)>)> = Vec::new();
+        for (block, info) in own {
+            self.check_impl_members(block, &info, reporter);
+            let wanted = self.wanted_texts(block, &info);
+            out.push((info, wanted));
+        }
+        out
+    }
+
+    fn wanted_texts(&self, block: &ast::MethodsBlock, info: &ImplInfo) -> Vec<(string, string)> {
+        let mut texts: Vec<(string, string)> = Vec::new();
+        for method in &block.fns {
+            let name = ast::base_method_name(&method.name);
+            if let Some(wanted) = self.wanted(block, info, &name) {
+                texts.push((name, wanted.text()));
+            }
+        }
+        texts
     }
 
     /// What the header of a qualified block says, or `None` when it is not

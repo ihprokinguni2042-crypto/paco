@@ -10,8 +10,9 @@ pub enum Written {
     /// `param: Trait<args, Name = Type>`.
     Bound { param: string, bound: Bound },
     /// `methods target: Trait<args> { type Name = Type; .. }`, which overlaps
-    /// no block before it.
-    Impl { target: Type, bound: Bound },
+    /// no block before it. `wanted` has the signature that the trait asks of
+    /// each method the block defines, `fn(&self) -> i64`.
+    Impl { target: Type, bound: Bound, wanted: Vec<(string, string)> },
 }
 
 /// Every type and every bound that the declarations of `module_` write, outside
@@ -29,9 +30,9 @@ pub fn written_types(
         walk.item(item);
     }
     let mut written = walk.written;
-    for info in program.collect_impls(module_, reporter) {
+    for (info, wanted) in program.collect_impls(module_, reporter) {
         let ImplInfo { target, bound, span: at } = info;
-        written.push((at, Written::Impl { target, bound }));
+        written.push((at, Written::Impl { target, bound, wanted }));
     }
     written
 }
