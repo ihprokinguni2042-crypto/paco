@@ -96,7 +96,9 @@ pub(crate) fn restore(report: &crate::cache::Report) {
 /// Runs a command given `--json`: everything it says, and its exit status.
 /// What it would have printed to stdout for a person is dropped.
 pub fn run_json(cli: Cli) -> (DriverOutput, i32) {
-    crate::deep_stack::with_deep_stack(|| run_reporting(cli))
+    crate::deep_stack::with_deep_stack(|| run_reporting(cli)).unwrap_or_else(|error| {
+        (DriverOutput { stdout: usage_error(error.trim_start_matches("error: ")), stderr: String::new() }, 1)
+    })
 }
 
 fn run_reporting(cli: Cli) -> (DriverOutput, i32) {
@@ -118,7 +120,7 @@ fn run_reporting(cli: Cli) -> (DriverOutput, i32) {
     (DriverOutput { stdout, stderr }, status)
 }
 
-/// What `--json` prints when the arguments themselves are wrong.
+/// What `--json` prints when the command did not start, as when its arguments are wrong.
 pub fn usage_error(message: &str) -> String {
     document(&[], Some(message), Map::new(), false)
 }

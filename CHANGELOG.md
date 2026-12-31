@@ -122,6 +122,9 @@ prints it.
   ([#734](https://github.com/pacolang/paco/issues/734)).
 - `self = value` in a method that takes `&mut self` writes the value. It did nothing
   ([#735](https://github.com/pacolang/paco/issues/735)).
+- A limit on address space, such as `ulimit -v`, no longer gives an internal compiler
+  error: `paco` says how much it needs, and a release build of it needs 128 MiB of stack
+  in place of 1 GiB ([#748](https://github.com/pacolang/paco/issues/748)).
 - The build cache stays near its limit of 1 GiB however many programs run in a day. It was
   checked once a day, and could fill the disk before that
   ([#712](https://github.com/pacolang/paco/issues/712)).

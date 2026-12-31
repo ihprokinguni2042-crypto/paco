@@ -143,6 +143,7 @@ fn the_front_end_in_paco_prints_what_the_rust_one_does() {
                             runs.filter_map(|(command, file)| difference(&pacoc, command, file, &prelude))
                                 .collect::<Vec<_>>()
                         })
+                        .expect("a deep stack")
                     })
                 })
                 .collect();
