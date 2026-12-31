@@ -41,7 +41,7 @@ fn generate(source: &str, triple: &str) -> Generated {
     let groups = Groups::new(&bodies, &[], &layouts, &sources, &target, "test", None).expect("the target is known");
     assert_eq!(groups.len(), 1);
     assert_eq!(groups.functions(0).map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["main", "right"]);
-    let code = groups.generate(0).expect("the group has code");
+    let code = groups.generate(0, &layouts, &paco_mir::SourceLocator::new(&sources)).expect("the group has code");
     let spans: Vec<_> = groups.functions(0).map(|(_, body)| Positions::of(body).spans().to_vec()).collect();
     let placed: Vec<Placed<'_>> = groups
         .functions(0)
