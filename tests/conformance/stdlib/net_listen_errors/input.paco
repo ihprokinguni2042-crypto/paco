@@ -6,8 +6,8 @@ fn describe(result: Result<net::Listener, net::NetError>) {
         Ok(_) => print("listening"),
         Err(e) => match e.kind {
             io::ErrorKind::AddrInUse => print("address in use"),
-            io::ErrorKind::InvalidInput => print("invalid input: " + e.message),
-            _ => print(e.message),
+            io::ErrorKind::InvalidInput => print("invalid input: " + e.display()),
+            _ => print(e.display()),
         },
     }
 }

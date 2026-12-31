@@ -4,7 +4,7 @@ error[PACO-E0340] input.paco:56:17: `LendingGenerator<&string>` does not satisfy
   note: it lends each item only until the next one: use `for` or `next`, or have the `iter fn` yield values
 error[PACO-E0340] input.paco:57:18: `LendingGenerator<&i64>` does not satisfy `Iter`
   note: it lends each item only until the next one: use `for` or `next`, or have the `iter fn` yield values
-error[PACO-E0302] input.paco:58:5: type mismatch: expected Generator<&i64>, found LendingGenerator<&i64>
+error[PACO-E0302] input.paco:58:13: type mismatch: expected Generator<&i64>, found LendingGenerator<&i64>
 error[PACO-E0304] input.paco:59:18: if branches have incompatible types: Generator<&i64> and LendingGenerator<&i64>
 error[PACO-E0314] input.paco:60:16: method `clone` not found for `Generator`
 

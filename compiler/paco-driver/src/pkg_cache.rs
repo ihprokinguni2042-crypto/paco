@@ -62,6 +62,13 @@ pub enum RefKind {
     Commit,
 }
 
+/// Whether joining `text`, which may come from the `paco.mod` of a dependency,
+/// to a directory gives a path inside it, on any system.
+fn stays_inside(text: &str) -> bool {
+    text.split(['/', '\\'])
+        .all(|segment| !matches!(segment, "" | "." | "..") && segment.as_bytes().get(1) != Some(&b':'))
+}
+
 fn unique_suffix() -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos =
@@ -96,6 +103,9 @@ pub fn fetch_into_cache(
     url: &str,
     locked_commit: Option<&str>,
 ) -> Result<Fetched, String> {
+    if !stays_inside(dependency_path) || !stays_inside(key) {
+        return Err(format!("`{dependency_path}` at `{key}` is not a module path and a version"));
+    }
     let target = cache_dir_for(root, dependency_path, key);
     if target.is_dir() {
         let commit = match locked_commit {

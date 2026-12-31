@@ -1,1 +1,2 @@
 error[PACO-E0302] input.paco:2:5: type mismatch: expected Vec<i64>, found [i64; 3]
+  note: an array is not a `Vec`; collect it into one: `[a, b].into_iter().collect<Vec<i64>>()`

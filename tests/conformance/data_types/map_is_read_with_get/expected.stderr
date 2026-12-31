@@ -1,0 +1,6 @@
+error[PACO-E0355] input.paco:3:5: `Map<string, i64>` does not support index assignment: it does not satisfy `IndexMut`
+  note: write a key with `map.insert(key, value)`
+error[PACO-E0332] input.paco:4:11: `Map<string, i64>` does not support indexing: it does not satisfy `Index`
+  note: a key may be missing, so read it with `map.get(&key)`, which returns an `Option`
+error[PACO-E0302] input.paco:5:31: type mismatch: expected string, found &string
+  note: a `&string` is part of another string; `.clone()` copies it into its own

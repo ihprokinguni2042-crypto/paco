@@ -1154,13 +1154,15 @@ status = "active"
 lint = false
 
 [E0302]
-message_template = "pattern does not match the scrutinee type"
+message_template = "type mismatch: expected {expected}, found {found}"
 severity = "error"
 explanation = """
-A pattern's shape must agree with the type of the value it is matched against: an enum pattern needs an enum value of that enum, a range pattern needs an integer or a `char`, and `&pat` (`&mut pat`) needs a shared (mutable) borrow `&T` (`&mut T`), whose referent it matches `pat` against. A `union` matches no pattern, because nothing says which of its fields was written."""
-cause = "The pattern names a different enum, or uses an enum, range or reference pattern against a value of an incompatible type."
-fix = "Match against the scrutinee's own type: use its enum's variants, or a pattern that fits its type. Through a `&mut T`, write `&mut pat`; on an owned value, drop the `&`."
-spec_ref = "docs/design/spec.md#5-pattern-matching-and-strong-enums"
+A value has another type than the one its place asks for: a parameter, the annotation of a `let`, a field, the declared return type, the other branches of an `if` or a `match`. The message names both types, and for an argument it points at the argument. Paco converts almost nothing on its own: `T` and `&T` are different types, an integer doesn't become a `string`, and an array `[T; N]` doesn't become a `Vec<T>`.
+
+A pattern is checked in the same way against the value it is matched with: an enum pattern needs a value of that enum, a range pattern needs an integer or a `char`, and `&pat` (`&mut pat`) needs a shared (mutable) borrow `&T` (`&mut T`), whose referent it matches `pat` against. A `union` matches no pattern, because nothing says which of its fields was written."""
+cause = "The value, or the pattern, is of a type that its place doesn't accept."
+fix = "Convert the value to the expected type or change the declared one. Borrow with `&x` where a `&T` is expected, and copy with `x.clone()` where a `T` is expected and you have a `&T`. Convert numbers with `as` and make text with `x.to_string()`. Turn an array into a `Vec` with `[1, 2].into_iter().collect<Vec<i64>>()`. In a pattern, use the variants of the value's own enum, and drop the `&` on an owned value."
+spec_ref = "docs/design/spec.md#2-basic-syntax-and-mental-model"
 introduced_in = "phase-3"
 status = "active"
 lint = false

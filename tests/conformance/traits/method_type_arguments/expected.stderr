@@ -1,4 +1,4 @@
 error[PACO-E0316] input.paco:18:11: generic arity mismatch for `plain`: expected 0, found 1
-error[PACO-E0302] input.paco:19:11: type mismatch: expected string, found i64
+error[PACO-E0302] input.paco:19:26: type mismatch: expected string, found i64
 error[PACO-E0316] input.paco:20:11: generic arity mismatch for `pick`: expected 1, found 2
 

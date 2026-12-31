@@ -1068,7 +1068,7 @@ program's.
 
 A test's `status` is `pass`, `fail` or `bench`. A dependency's `action` is
 `fetched` or `unchanged` for `get`; for `mod tidy`, `added` is one the code uses
-and `paco.mod` doesn't declare, and `removed` one that nothing uses.
+and `paco.mod` doesn't declare, and `removed` one that `paco.mod` doesn't need.
 
 A diagnostic:
 
@@ -1209,7 +1209,8 @@ While the hashes are the same, the next one with the same options prints the
 report and does nothing else.
 
 - The files include each `paco.mod` that was looked for and wasn't there, up to
-  the root of the project, and the listing of each directory with a source.
+  the root of the project, the one of each module the project needs, and the
+  listing of each directory with a source.
 - `paco check` keeps its errors too, except those from before every file is
   found and parsed, because such an error can be about a file that isn't there.
 - `paco build` keeps a report only when it succeeds. The binary is one of the

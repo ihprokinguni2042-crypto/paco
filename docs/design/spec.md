@@ -262,7 +262,8 @@ its own pattern bound, since the guard may still reject the arm. `print`, the
 
 `let b = a;` moves a `&mut T` binding. Passing one as an argument or using it as
 a receiver reborrows it for the call, so it stays usable afterwards: with
-`v: &mut Vec<i64>`, `g(v); g(v);` is accepted.
+`v: &mut Vec<i64>`, `g(v); g(v);` is accepted, also when the parameter of `g` is a
+`&Vec<i64>`. A variable or a field of type `&T` takes `&*v`.
 
 To take a value out of a place that cannot be moved from, such as a field
 reached through `&mut`, put another one in: `mem::replace(&mut self.name, name)`
@@ -675,7 +676,9 @@ fn eval(e: &Expr) -> i64 {
 2. `Box::new(value)` makes a box and `b.into_inner()` takes the value back out.
 3. A box is used like the value in it. Field access, method calls and indexing
    see through it, and where a type is expected `&Box<T>` is accepted as `&T` and
-   `&mut Box<T>` as `&mut T`. Changing the value, or calling a `&mut self` method
+   `&mut Box<T>` as `&mut T`. In the same places `&Rc<T>` and `&Arc<T>` are accepted
+   as `&T`, and pointers inside pointers are all looked through, so `&Arc<Box<T>>` is
+   a `&T` too. An `Rc<dyn Trait>` or `Arc<dyn Trait>` is not. Changing the value, or calling a `&mut self` method
    on it, needs a `mut` binding of the box (`PACO-E0307`).
 4. `*b` is the value itself, a place of type `T`. `*b = v` replaces it.
    `let x = *b;` moves it out and uses the box up, like `into_inner`, when `b` is
@@ -1879,6 +1882,10 @@ to the values still queued:
 | The receiving side goes away: the last `Receiver` is dropped | dropped at that moment | `Err(SendError)`; the value is dropped | cannot happen |
 | Both sides are gone | whatever is left is dropped, once | | |
 
+`tx.clone()` makes another `Sender` of the same channel, so several tasks can send to
+it, and `Sender<T>` is `Clone` for every `T`. `tx.close()` closes the channel for all of
+them. A `Receiver` has no `clone`.
+
 A channel holds at least one value. A constant `capacity` below 1 is `PACO-E0372`, and
 any other panics with `channel capacity must be at least 1`.
 
@@ -2896,6 +2903,26 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   dependency that uses `extern` or `unsafe` must be listed in `ffi` (§18). See
   [RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md).
 
+### Which version of a dependency
+
+`paco get` reads the `paco.mod` of the project and of each module it leads to, and
+writes one version of each module to `paco.lock`.
+
+1. Two tags are compatible when they have the same major version, or the same minor
+   version while the major is 0. A pre-release is lower than its release. A tag that
+   is not a semantic version is compatible only with itself.
+2. Of the compatible tags that are asked for, the highest is used. A higher tag that
+   exists but that no `paco.mod` asks for is never used.
+3. Two incompatible tags of one module are an error that names both and the modules
+   that lead to each. An error writes nothing.
+4. A tag in the project's own `paco.mod` is raised when a dependency asks for a
+   higher compatible one, and `paco get` says so.
+5. `branch`, `rev` and `path` count only in the project's own `paco.mod`, where they
+   replace every other request for that module. In a dependency's they are an error,
+   unless the project lists the module itself.
+6. A `use` in the project's own files names a module of the project's own
+   `[dependencies]`, even when a dependency brings the module in.
+
 ### What a release may change
 
 1. A version is `MAJOR.MINOR.PATCH`. The compiler, the runtime and the standard
@@ -3476,8 +3503,8 @@ ffi = ["example.com/team/fastlib"]
 "example.com/team/fastlib" = "v1.2.0"
 ```
 
-- `ffi` is optional. Each entry equals a key of `[dependencies]`; any other entry
-  makes the manifest malformed.
+- `ffi` is optional. Each entry equals a key of `[dependencies]`, or a module that a
+  dependency needs; any other entry makes the manifest malformed.
 - A program that imports, directly or through another module, a module with an
   `extern` or `unsafe` token from a dependency that is not listed is an error
   (`PACO-E1010`). A token in a `quote` template counts. The words in a comment or a

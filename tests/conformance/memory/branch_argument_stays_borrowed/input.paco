@@ -1,0 +1,68 @@
+struct Store {
+    n: i64,
+    v: Vec<i64>,
+
+    fn front(&mut self) -> &i64 {
+        &self.v[0]
+    }
+}
+
+fn first(s: &mut Store) -> &i64 {
+    &s.v[0]
+}
+
+fn both(a: &mut Store, b: &mut Store) {
+    a.n = b.n;
+}
+
+fn in_if(c: bool, a: &mut Store, b: &mut Store) {
+    let r = first(if c { a } else { b });
+    a.v = Vec::new();
+    print(*r);
+}
+
+fn in_else(c: bool, a: &mut Store, b: &mut Store) {
+    let r = first(if c { a } else { b });
+    b.v = Vec::new();
+    print(*r);
+}
+
+fn in_match(c: bool, a: &mut Store, b: &mut Store) {
+    let r = first(match c { true => a, false => b });
+    a.v = Vec::new();
+    print(*r);
+}
+
+fn in_block(a: &mut Store) {
+    let r = first({ a });
+    a.v = Vec::new();
+    print(*r);
+}
+
+fn as_receiver(c: bool, a: &mut Store, b: &mut Store) {
+    let r = (if c { a } else { b }).front();
+    a.v = Vec::new();
+    print(*r);
+}
+
+fn as_base(c: bool, a: &mut Store, b: &mut Store) {
+    let r = &(if c { a } else { b }).v[0];
+    a.v = Vec::new();
+    print(*r);
+}
+
+fn with_another(c: bool, a: &mut Store, b: &mut Store) {
+    both(if c { a } else { b }, a);
+}
+
+fn shared(s: &Store) -> &i64 {
+    &s.v[0]
+}
+
+fn lent_as_shared(c: bool, a: &mut Store, b: &mut Store) {
+    let r = shared(if c { a } else { b });
+    a.v = Vec::new();
+    print(*r);
+}
+
+fn main() {}

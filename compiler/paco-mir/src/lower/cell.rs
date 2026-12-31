@@ -31,6 +31,12 @@ impl Lowerer<'_> {
         matches!(owner, "Rc" | "Arc") && self.is_cell_type(owner)
     }
 
+    /// Whether `type_name` is the prelude's `Sender`, whose `clone` adds a
+    /// sender to the channel.
+    pub(super) fn is_sender(&self, type_name: &str) -> bool {
+        type_name == "Sender" && self.registry.struct_field_order(type_name).is_none()
+    }
+
     pub(super) fn cell_call(&mut self, op: &str, args: Vec<Operand>, ty: Type) -> Operand {
         self.emit_call(CallTarget(format!("$cell::{op}")), args, ty)
     }

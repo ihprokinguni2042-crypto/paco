@@ -1,0 +1,35 @@
+struct Store {
+    n: i64,
+}
+
+fn peek(s: &Store) -> &i64 {
+    &s.n
+}
+
+fn copy(from: &Store, to: &mut Store) {
+    to.n = from.n;
+}
+
+fn changed_while_lent(m: &mut Store) {
+    let r = peek(m);
+    m.n = 5;
+    print(*r);
+}
+
+fn lent_twice(m: &mut Store) {
+    copy(m, m);
+}
+
+fn replaced_while_lent() {
+    let mut shared = Rc::new(Store { n: 1 });
+    let r = peek(&shared);
+    shared = Rc::new(Store { n: 2 });
+    print(*r);
+}
+
+fn outlived() -> &i64 {
+    let shared = Arc::new(Store { n: 1 });
+    peek(&shared)
+}
+
+fn main() {}

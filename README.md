@@ -132,7 +132,7 @@ Change `Grid<512, 3072>` in `main` to `Grid<768, 3072>` and check again. Run `pa
 | --- | --- |
 | `paco check main.paco` | Check types and borrowing without building a binary |
 | `paco fmt --write main.paco` | Format the file in place |
-| `paco get` | Fetch the dependencies declared in `paco.mod` |
+| `paco get` | Fetch the dependencies in `paco.mod`, and theirs |
 | `paco test` | Run the project’s tests |
 | `paco explain PACO-E0336` | Look up the cause and fix for a diagnostic |
 | `paco guide ownership` | Read how Paco does one thing, or list the topics with `paco guide` |

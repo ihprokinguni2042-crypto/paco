@@ -22,6 +22,11 @@ prints it.
   the functions near the change and take the rest from the build cache. The binary is the
   same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
   ([#645](https://github.com/pacolang/paco/issues/645)).
+- `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
+  project itself imports. When two modules ask for different versions of a third, the
+  highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
+  reports a dependency that only another one needs as redundant, and `paco fix` no
+  longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
 - Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
@@ -29,8 +34,28 @@ prints it.
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
 
+### Added
+
+- `net::NetError` has `display()`, as `io::IoError` does
+  ([#632](https://github.com/pacolang/paco/issues/632)).
+- `paco guide modules` lists the official libraries, with their addresses
+  ([#633](https://github.com/pacolang/paco/issues/633)).
+
 ### Fixed
 
+- A `&mut` that an `if`, a `match` or a block gives as an argument or a receiver stays
+  borrowed while the result of the call is used. Safe code could read freed memory
+  ([#653](https://github.com/pacolang/paco/issues/653)).
+- A type mismatch in an argument is reported at the argument, and not at the start of the
+  call ([#630](https://github.com/pacolang/paco/issues/630)).
+- `paco explain E0302` covers every type mismatch, and not only patterns. Indexing a `Map`
+  suggests `get` or `insert`, and an array where a `Vec` is expected suggests `collect`
+  ([#631](https://github.com/pacolang/paco/issues/631)).
+- `&v` on an `Rc` or `Arc` is accepted where a `&T` is expected, as the guide says, and
+  an argument that is a `&mut T` is accepted for a `&T` parameter
+  ([#629](https://github.com/pacolang/paco/issues/629)).
+- `tx.clone()` makes another sender of a channel, as the guide says. It was "method not
+  found" ([#628](https://github.com/pacolang/paco/issues/628)).
 - `paco build script` and `paco clean script`, with a source file that has no
   extension, refuse to run. They wrote the executable over the source and deleted it
   ([#616](https://github.com/pacolang/paco/issues/616)).

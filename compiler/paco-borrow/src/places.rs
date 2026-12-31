@@ -3,7 +3,8 @@
 
 use super::{
     BorrowOrigin, Expr, OwnershipState, Program, Span, Ty, UnaryOp, borrow_origins_from_expr,
-    borrow_owners_or_temporary, expr_ty, extend_place_path, is_unique_borrow, place_root, ty_may_hold_borrow,
+    borrow_owners_or_temporary, expr_ty, extend_place_path, is_unique_borrow, kept_origins, place_root,
+    ty_may_hold_borrow,
 };
 
 /// The expression a place expression goes through next: `a.b` in `a.b.c`.
@@ -103,7 +104,7 @@ fn reborrow_origins(reference: &Expr, program: &Program, state: &OwnershipState)
         return None;
     }
     let whole = |origin| BorrowOrigin { field_path: None, ..origin };
-    Some(borrow_origins_from_expr(reference, program, state).into_iter().map(whole).collect())
+    Some(kept_origins(reference, program, state).into_iter().map(whole).collect())
 }
 
 /// The origins of the value read from the place `expr`, `holder.part` or

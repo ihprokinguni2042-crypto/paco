@@ -83,6 +83,12 @@ impl Input {
         Self { path, directory: false, hash: Hasher::oneshot(contents) }
     }
 
+    /// The file at `path`, which may not be there.
+    pub fn optional_file(path: PathBuf) -> Self {
+        let hash = fs::read(&path).map_or(ABSENT, |contents| Hasher::oneshot(&contents));
+        Self { path, directory: false, hash }
+    }
+
     /// The names of the `.paco` and project files directly in `path`.
     pub fn directory(path: PathBuf) -> Self {
         let hash = listing_hash(&path).unwrap_or(0);
@@ -111,11 +117,7 @@ pub fn project_inputs(dir: &Path) -> Vec<Input> {
     let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut inputs = Vec::new();
     for dir in dir.ancestors() {
-        let [manifest, lock] = PROJECT_FILES.map(|name| {
-            let path = dir.join(name);
-            let hash = fs::read(&path).map_or(ABSENT, |contents| Hasher::oneshot(&contents));
-            Input { path, directory: false, hash }
-        });
+        let [manifest, lock] = PROJECT_FILES.map(|name| Input::optional_file(dir.join(name)));
         let is_root = manifest.hash != ABSENT;
         inputs.push(manifest);
         if is_root {

@@ -1,2 +1,2 @@
-error[PACO-E0301] input.paco:7:5: type mismatch: expected `move fn() -> unit`, found `fn() -> unit`
+error[PACO-E0301] input.paco:7:10: type mismatch: expected `move fn() -> unit`, found `fn() -> unit`
   note: write `move` on the closure, so that it owns what it captures

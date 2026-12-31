@@ -1,0 +1,49 @@
+fn work(id: i64, tx: Sender<string>) {
+    let _ = tx.send(id.to_string());
+}
+
+fn through(tx: &Sender<string>, text: &string) {
+    let own = tx.clone();
+    let _ = own.send(text.clone());
+}
+
+fn twice<T: Clone>(value: &T) -> (T, T) {
+    (value.clone(), value.clone())
+}
+
+#[derive(Clone)]
+struct Log {
+    to: Sender<string>,
+}
+
+fn others(tx: &Sender<string>) {
+    let (a, b) = twice(tx);
+    let _ = a.send("generic a");
+    let _ = b.send("generic b");
+    let log = Log { to: tx.clone() };
+    let copy = log.clone();
+    let _ = copy.to.send("derived");
+}
+
+fn fill(tx: Sender<string>) {
+    for id in 0..4 {
+        spawn work(id, tx.clone());
+    }
+    through(&tx, &"borrowed");
+    others(&tx);
+}
+
+fn main() {
+    let (tx, rx) = channel<string>(capacity: 16);
+    fill(tx);
+
+    // Ends only when every sender is gone, the ones of the tasks too.
+    let mut texts: Vec<string> = Vec::new();
+    for text in rx {
+        texts.push(text);
+    }
+    texts.sort();
+    for text in texts.iter() {
+        print(text);
+    }
+}

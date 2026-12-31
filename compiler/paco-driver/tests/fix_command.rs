@@ -151,7 +151,7 @@ fn fix_rewrites_an_aliased_import_and_adds_the_dependency() {
     let parsed = manifest::Manifest::parse(&manifest_text).unwrap();
     assert_eq!(
         parsed.dependencies,
-        ["github.com/pacolang/math", "github.com/pacolang/tensor"]
+        ["github.com/pacolang/math"]
             .map(|library| (library.to_string(), manifest::DependencySource::Tag(LIBRARY_TAG.to_string())))
     );
 
@@ -269,9 +269,9 @@ fn fix_leaves_a_generic_receivers_same_named_method_untouched() {
 }
 
 /// `blas` is an `extern` binding, so without `ffi` the fixed project would not
-/// compile, and it imports `math` and `tensor`, so without those either.
+/// compile. `paco get` fetches the `math` and `tensor` that it imports.
 #[test]
-fn fix_trusts_the_blas_library_it_adds_and_declares_what_it_imports() {
+fn fix_trusts_the_blas_library_it_adds() {
     let program_dir = scratch::dir("fix_blas_program");
     fs::write(program_dir.join("paco.mod"), "module = \"app\"\n").unwrap();
     fs::write(program_dir.join("main.paco"), "use stdlib::blas;\n\nfn main() {}\n").unwrap();
@@ -282,7 +282,7 @@ fn fix_trusts_the_blas_library_it_adds_and_declares_what_it_imports() {
     assert_eq!(manifest.ffi, ["github.com/pacolang/blas"]);
     let mut declared: Vec<_> = manifest.dependencies.iter().map(|(path, _)| path.as_str()).collect();
     declared.sort_unstable();
-    assert_eq!(declared, ["github.com/pacolang/blas", "github.com/pacolang/math", "github.com/pacolang/tensor"]);
+    assert_eq!(declared, ["github.com/pacolang/blas"]);
 }
 
 /// A file is type-checked for the calls to rewrite only after every file it

@@ -1,0 +1,6 @@
+fn main() {
+    let mut ages: Map<string, i64> = Map::new();
+    ages["Ana"] = 3;
+    print(ages["Ana"]);
+    print(Some("a").unwrap_or(&""));
+}

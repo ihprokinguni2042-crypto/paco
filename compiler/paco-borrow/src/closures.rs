@@ -526,7 +526,7 @@ pub(super) fn value_call_origins(
             field_path: None,
         })
         .chain(args.iter().flat_map(|arg| borrow_origins_from_expr(arg, program, state)))
-        .chain(args.iter().filter_map(|arg| lent_referent(arg, true, program, state)))
+        .chain(args.iter().flat_map(|arg| lent_referents(arg, true, program, state)))
         .collect()
 }
 

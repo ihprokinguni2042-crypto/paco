@@ -132,8 +132,8 @@ them, and because a library can release a breaking version to fix its API while
   bug is known in it.
 - An official library that depends on another one at a candidate stays a candidate.
 - A published tag never moves and is never deleted.
-- `paco get` never chooses a version, so a candidate is used only by a `paco.mod`
-  that names it ([RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md)).
+- `paco get` only uses a version that some `paco.mod` names, so a candidate is used
+  only by a project that names it or whose dependencies do ([RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md)).
 - Each official library's `paco.mod` states the range of core versions it
   supports; `paco` checks a dependency's declared range against the core's own
   version before compiling.

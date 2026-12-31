@@ -1,5 +1,5 @@
 error[PACO-E0302] input.paco:9:35: type mismatch: expected i64, found T
-error[PACO-E0302] input.paco:12:5: type mismatch: expected T, found string
+error[PACO-E0302] input.paco:12:19: type mismatch: expected T, found string
 error[PACO-E0302] input.paco:15:34: type mismatch: expected i64, found T
 error[PACO-E0302] input.paco:18:5: type mismatch: expected T, found i64
 
