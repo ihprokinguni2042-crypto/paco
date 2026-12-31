@@ -228,6 +228,8 @@ fn the_paco_range_of_every_module_is_checked() {
     world.publish("mid", "v1.0.0", &over("low"), &["low = \"v1.0.0\""]);
     world.app("", &["mid = \"v1.0.0\""], &main_with("mid"));
     world.succeeds(&["get"]);
+    // What the cache says from here on doesn't hide a change in a dependency's `paco.mod`.
+    world.succeeds(&["check", "main.paco"]);
     let cached = world.dir.join("packages/example.com/team/low@v1.0.0/paco.mod");
     let text = fs::read_to_string(&cached).unwrap();
     fs::write(&cached, format!("paco = \">=999.0\"\n{text}")).unwrap();

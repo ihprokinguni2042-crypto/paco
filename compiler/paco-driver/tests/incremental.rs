@@ -304,6 +304,13 @@ fn build(source: &Path, cache: &Path, verify: bool) -> (Option<Vec<u8>>, String)
     (fs::read(binary).ok(), String::from_utf8_lossy(&printed).into_owned())
 }
 
+/// What `paco check --json` prints.
+fn check(source: &Path, cache: &Path) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_paco"));
+    let output = command.args(["check", "--json"]).arg(source).env("PACO_CACHE", cache).output();
+    String::from_utf8_lossy(&output.expect("paco should start").stdout).into_owned()
+}
+
 #[test]
 fn random_edits_build_what_a_clean_build_does() {
     std::thread::scope(|scope| {
@@ -326,11 +333,15 @@ fn edit_one_program(seed: usize, mut random: Random) {
         // At the same path, because a macOS binary has the paths of its objects.
         fs::rename(&kept, &aside).expect("the cache is moved");
         let clean = build(&source, &kept, false);
+        let clean_check = check(&source, &kept);
         // A program with an error makes no cache.
         let _ = fs::remove_dir_all(&kept);
         fs::rename(&aside, &kept).expect("the cache is moved back");
         assert_eq!(incremental.1, clean.1, "edit {number}, which {edit}, prints something else:\n{text}");
         assert!(incremental.0 == clean.0, "edit {number}, which {edit}, makes another binary:\n{text}");
+        for checked in [check(&source, &kept), check(&source, &kept)] {
+            assert_eq!(checked, clean_check, "edit {number}, which {edit}, in `paco check`");
+        }
         let wrong = program.functions.iter().any(|function| function.wrong);
         assert_eq!(clean.0.is_some(), !wrong, "edit {number}: {}\n{text}", clean.1);
         // A program stays wrong for one edit.

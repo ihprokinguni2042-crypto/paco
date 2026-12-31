@@ -10,15 +10,18 @@ prints it.
 
 ### Changed
 
+- `paco check` and `paco build` do nothing when no file changed, and print what they
+  printed before, errors and warnings included. A build checks the types and borrows of
+  the main module once, not twice ([#646](https://github.com/pacolang/paco/issues/646)).
+- After an edit, `paco build`, `paco run` and `paco test` generate machine code only for
+  the functions near the change and take the rest from the build cache. The binary is the
+  same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
+  ([#645](https://github.com/pacolang/paco/issues/645)).
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
   reports a dependency that only another one needs as redundant, and `paco fix` no
   longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
-- After an edit, `paco build`, `paco run` and `paco test` generate machine code only for
-  the functions near the change and take the rest from the build cache. The binary is the
-  same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
-  ([#645](https://github.com/pacolang/paco/issues/645)).
 - Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
@@ -34,6 +37,8 @@ prints it.
 
 ### Added
 
+- `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
+  ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file
   with a syntax error, types and documentation on hover, go to definition, references,
   rename across the project, document symbols, formatting and quick fixes. The VS Code

@@ -63,6 +63,23 @@ pub(crate) fn diagnostics(reporter: &Reporter, sources: &SourceMap) {
     });
 }
 
+/// Copies the lines reported so far into `report`.
+pub(crate) fn save(report: &mut crate::cache::Report) {
+    with(|current| {
+        report.lines.clone_from(&current.lines);
+        (report.errors, report.warnings) = (current.errors, current.warnings);
+    });
+}
+
+/// Reports what `save` copied.
+pub(crate) fn restore(report: &crate::cache::Report) {
+    with(|current| {
+        current.lines.extend_from_slice(&report.lines);
+        current.errors += report.errors;
+        current.warnings += report.warnings;
+    });
+}
+
 /// Runs a command given `--json`: everything it says, and its exit status.
 /// What it would have printed to stdout for a person is dropped.
 pub fn run_json(cli: Cli) -> (DriverOutput, i32) {

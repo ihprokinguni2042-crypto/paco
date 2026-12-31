@@ -468,6 +468,7 @@ fn build_native(
             search_dir: Vec::new(),
             extra_objects: extra_objects.to_vec(),
             deny_warnings: false,
+            no_cache: false,
         },
     };
     run(build).map_err(|error| paco_test_harness::strip_dir(&error, work).replace("\r\n", "\n"))
