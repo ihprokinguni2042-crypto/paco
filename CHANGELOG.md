@@ -42,6 +42,9 @@ prints it.
   ([#538](https://github.com/pacolang/paco/issues/538)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
+- Reading a file needs its size in memory once, not twice. One read of a socket returns at
+  most 64 KiB, even when `max` is more
+  ([#742](https://github.com/pacolang/paco/issues/742)).
 - `paco check` takes a third less time and `paco build` less too: the compiler uses the
   allocator that Paco programs use ([#667](https://github.com/pacolang/paco/issues/667)).
 - A struct or an enum that is returned, passed on or matched is copied less: a call

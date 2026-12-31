@@ -228,16 +228,30 @@ pub(crate) fn write_str(out: &mut PacoStr, bytes: &[u8]) {
     out.len = bytes.len() as i64;
 }
 
+/// `bytes` as an owned `[]u8` or `string`, in the block they are in already: a
+/// copy would need the memory twice.
+pub(crate) fn into_paco_bytes(mut bytes: Vec<u8>) -> PacoStr {
+    // Rust's allocator on Windows is not the C library's, which `system-alloc` uses.
+    if bytes.is_empty() || cfg!(all(windows, feature = "system-alloc")) {
+        return crate::net::paco_bytes(&bytes);
+    }
+    bytes.shrink_to_fit();
+    let len = bytes.len() as i64;
+    // `paco_free` can release this block: with either feature, Rust's global
+    // allocator takes a block without alignment from the functions it uses.
+    PacoStr { ptr: std::mem::ManuallyDrop::new(bytes).as_ptr(), len }
+}
+
 /// Writes into a `&mut string` the caller owns: the old value is dropped, as
 /// an assignment would, before the new one is stored. The runtime's other
 /// `out` parameters are uninitialized, so they keep using [`write_str`].
-pub(crate) fn write_owned_str(out: &mut PacoStr, bytes: &[u8]) {
+pub(crate) fn write_owned_str(out: &mut PacoStr, bytes: Vec<u8>) {
     if !out.ptr.is_null() {
         // SAFETY: a `&mut string` out parameter holds a live runtime string;
         // this call replaces it exactly once.
         unsafe { paco_free(out.ptr.cast_mut().cast()) };
     }
-    write_str(out, bytes);
+    *out = into_paco_bytes(bytes);
 }
 
 #[unsafe(no_mangle)]
@@ -477,7 +491,7 @@ pub unsafe extern "C" fn paco_string_to_bytes(s: *const PacoStr, out: *mut PacoS
     // SAFETY: the caller guarantees `s` points to a valid `PacoStr`.
     let bytes = unsafe { (*s).bytes() };
     let size = bytes.len().max(1);
-    let copy = paco_calloc(size, 1).cast::<u8>();
+    let copy = paco_alloc(size).cast::<u8>();
     // SAFETY: `copy` is a fresh allocation of at least `bytes.len()` bytes,
     // so it is writable and doesn't overlap `bytes`; the caller guarantees
     // `out` is writable.
@@ -566,7 +580,7 @@ pub unsafe extern "C" fn paco_fs_read_to_string(path: *const PacoStr, out: *mut 
         Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => {
             // SAFETY: the caller guarantees `out` points to writable `PacoStr`
             // storage, which nothing else refers to during this call.
-            write_owned_str(unsafe { &mut *out }, &bytes);
+            write_owned_str(unsafe { &mut *out }, bytes);
             0
         }
         Ok(_) => INVALID_UTF8 as i32,

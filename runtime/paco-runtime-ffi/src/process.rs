@@ -7,8 +7,8 @@ use std::ffi::c_void;
 use std::io::{self, ErrorKind, Write};
 use std::process::{ChildStdin, Command, ExitStatus, Output, Stdio};
 
-use crate::helpers::{PacoStr, flush_stdout, path_of};
-use crate::net::{finish, paco_bytes};
+use crate::helpers::{PacoStr, flush_stdout, into_paco_bytes, path_of};
+use crate::net::finish;
 use crate::os_error::{INVALID_ARGUMENT, INVALID_VARIABLE, STDIN_WITH_REPLACE, code_of};
 
 const HAS_DIR: i64 = 1;
@@ -181,8 +181,8 @@ pub unsafe extern "C" fn paco_rt_process_run(
         Ok(Finished {
             ended_by: i64::from(signal.is_some()),
             value: signal.or(output.status.code()).unwrap_or_default().into(),
-            stdout: paco_bytes(&output.stdout),
-            stderr: paco_bytes(&output.stderr),
+            stdout: into_paco_bytes(output.stdout),
+            stderr: into_paco_bytes(output.stderr),
         })
     };
     // SAFETY: the caller guarantees `out` is the payload of a writable result.
