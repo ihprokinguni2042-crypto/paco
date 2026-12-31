@@ -12,9 +12,13 @@ fn step(n: i64) -> Result<string, string> { Result::Ok(\"step\") }";
 
 /// `f` as lowered, and after its exits were shared.
 fn lower_and_share(source: &str) -> (Body, Body) {
-    let source = format!("{DECLS}\n{source}");
+    lower_and(&format!("{DECLS}\n{source}"), paco_mir::share_exits)
+}
+
+/// The function `f` of `source` as lowered, and after `change`.
+pub fn lower_and(source: &str, change: impl FnOnce(&mut [(String, Body)], &TypeLayouts<'_>)) -> (Body, Body) {
     let mut sources = SourceMap::new();
-    let file = sources.add_file("main.paco", &source);
+    let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
     let module = parse_module(&tokens, &mut reporter).expect("source should parse");
@@ -33,7 +37,7 @@ fn lower_and_share(source: &str) -> (Body, Body) {
         .expect("the source declares `f`");
     let lowered = paco_mir::lower_function(function, &typed, &registry, &drops, &layouts, Profile::Debug).0;
     let mut bodies = vec![("f".to_string(), lowered.clone())];
-    paco_mir::share_exits(&mut bodies, &layouts);
+    change(&mut bodies, &layouts);
     (lowered, bodies.remove(0).1)
 }
 

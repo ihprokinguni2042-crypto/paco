@@ -2093,6 +2093,11 @@ fn add_source_inputs(inputs: &mut Vec<cache::Input>, sources: &SourceMap) {
     }
 }
 
+fn shape_for_codegen(bodies: &mut [(String, paco_mir::Body)], layouts: &paco_mir::TypeLayouts<'_>) {
+    paco_mir::share_exits(bodies, layouts);
+    paco_mir::forward_moves(bodies);
+}
+
 /// Runs the resolve → prelude → lower → codegen → link pipeline `compile`
 /// runs, against an already-built `module` instead of one read fresh from
 /// a single file on disk — `compile`'s own analogue of how
@@ -2190,7 +2195,7 @@ fn compile_parsed_module(
         externs.extend(paco_mir::autodiff::runtime_externs());
     }
     paco_mir::lower_c_abi(&mut bodies, &mut externs, &layouts);
-    paco_mir::share_exits(&mut bodies, &layouts);
+    shape_for_codegen(&mut bodies, &layouts);
 
     let target = paco_mir::Target { triple: Some(triple.clone()), profile };
     let object_paths = write_object_files(backend, externs, &layouts, &sources, &bodies, &target, output)?;
@@ -2478,7 +2483,7 @@ fn finish_check(program: CheckedProgram, build: Option<paco_mir::Profile>) -> Re
         if build.is_some() {
             let mut bodies = lowered.bodies;
             paco_mir::lower_c_abi(&mut bodies, &mut externs, &layouts);
-            paco_mir::share_exits(&mut bodies, &layouts);
+            shape_for_codegen(&mut bodies, &layouts);
         }
     }
     reject_warnings(&reporter, &sources)?;

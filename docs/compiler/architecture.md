@@ -599,6 +599,14 @@ code generation, `paco_mir::share_exits` merges the exits of a function that has
 many values to drop: they jump to one `Return` through the `drop`s they have in
 common, in the same order.
 
+Two more steps keep a large value from being copied at each function it passes through.
+`paco_mir::forward_moves` drops the temporary between a value and the variable it is moved
+to. `paco_mir::placement` tells both backends what they may do in place: a call or an
+aggregate fills its variable directly when the variable holds nothing to drop and the
+value reads nothing from it, a returned local lives in the caller's slot, and a moved
+payload leaves nothing to zero when it is all its enum owns. An argument that owns
+something stays where the caller has it, since the caller never reads it again.
+
 ### 13.2.1 Generators
 
 An `iter fn` lowers to two bodies. The function itself allocates the generator's block and

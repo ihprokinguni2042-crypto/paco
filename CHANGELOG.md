@@ -21,6 +21,10 @@ prints it.
   ([#538](https://github.com/pacolang/paco/issues/538)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
+- A struct or an enum that is returned, passed on or matched is copied less: a call
+  writes its result where it is needed, and an argument that owns something is used
+  where the caller has it. The parser in `selfhost/` takes a quarter less time
+  ([#540](https://github.com/pacolang/paco/issues/540)).
 
 ### Added
 
