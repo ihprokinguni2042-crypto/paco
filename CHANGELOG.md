@@ -39,6 +39,13 @@ prints it.
 
 ### Added
 
+- `todo()` stands for code that is not written yet, wherever a value is expected. The
+  program compiles and runs, each one is the warning `PACO-L0004` with the type that
+  belongs there and the names in scope, reaching one panics, and `paco build --release`
+  refuses it. An operator, an index and a condition now accept any expression that never
+  gives a value, `panic(..)` too ([#284](https://github.com/pacolang/paco/issues/284)).
+- `paco query todos` lists them
+  ([#281](https://github.com/pacolang/paco/issues/281)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
   ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file

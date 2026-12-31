@@ -325,6 +325,16 @@ fn reject_warnings(reporter: &Reporter, sources: &SourceMap) -> Result<(), Strin
     Err(format!("{}{prefix}`--deny-warnings` makes the warnings errors", emit(reporter, sources)))
 }
 
+/// Makes each `todo()` an error, for a release build. Gives whether there is one.
+fn refuse_todos(reporter: &mut Reporter) -> bool {
+    let mut found = false;
+    for diagnostic in reporter.diagnostics_mut().iter_mut().filter(|it| it.code() == "PACO-L0004") {
+        diagnostic.refuse("PACO-E1011", "`todo()` cannot be compiled in a release build");
+        found = true;
+    }
+    found
+}
+
 /// `emit` after the hints that need to see past the failing file (`apply_stdlib_method_hint`).
 fn emit_with_hints(reporter: &mut Reporter, sources: &SourceMap) -> String {
     apply_stdlib_method_hint(reporter);
@@ -2403,6 +2413,9 @@ fn compile_parsed_module(
     let mut externs = program_extern_signatures(&module, &discovered, &layouts);
     let mut module_contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
         .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
+    if release && refuse_todos(&mut reporter) {
+        return Err(emit(&reporter, &sources));
+    }
     label_origins(&mut module_contexts, &sources);
     layouts.set_impls(module_contexts[0].registry.shared_impls());
     let mut modules: Vec<&Module> = vec![&module];

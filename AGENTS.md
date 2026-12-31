@@ -58,6 +58,7 @@ paco test [path]            run #[test] functions
 paco test --bench [path]    run #[bench] functions instead, one at a time
 paco fmt <file> [--write]   canonical formatter (non-negotiable)
 paco query <question> <symbol>  type, def, refs, sig, doc or outline, as JSON
+paco query todos [path]     each `todo()`, with the type that belongs there
 paco rename <symbol> <name> [--write]  rename in the whole project, checked before writing
 paco lsp                    language server over stdin/stdout, started by an editor
 paco clean [file]           wipe build artifacts
@@ -189,8 +190,12 @@ Type, pattern and module errors:
   `paco fmt` fixes it.
 - `PACO-E1006` — two `use` declarations bind one name to different modules; use
   `as`.
+- `PACO-E1011` — a `todo()` in a release build; write the code.
 - `PACO-E1010` — a dependency that uses `extern` or `unsafe` and isn't in the `ffi`
   list of `paco.mod`.
+
+`PACO-L0004` is the warning for a `todo()`, code not written yet, with the type that
+belongs there. Nothing silences it.
 
 Warnings, each with the name `#[allow(name)]` takes:
 

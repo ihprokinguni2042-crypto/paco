@@ -21,6 +21,7 @@ pub fn is_built_in(name: &str) -> bool {
 const PRELUDE_VALUES: &[&str] = &[
     "print",
     "panic",
+    "todo",
     "Some",
     "None",
     "Ok",

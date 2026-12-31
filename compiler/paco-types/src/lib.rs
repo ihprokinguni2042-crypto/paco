@@ -22,6 +22,7 @@ pub mod offered;
 mod repr;
 mod scopes;
 mod task_safe;
+mod todo;
 mod traits;
 mod unions;
 mod unsettled;
@@ -633,6 +634,7 @@ pub fn infer_module_partially<'a>(
 ) -> TypedModule<'a> {
     let mut program = run_checks_with_imports(module, imports, reporter);
     lints::check(module, imports, &program, reporter);
+    todo::report(&program, reporter);
 
     let assoc_types = program.assoc_entries();
     let type_projections = program.own_type_projections();
@@ -1156,6 +1158,8 @@ struct Program {
     scope_roles: RefCell<NodeMap<ScopeRole>>,
     /// What may be written where an editor's cursor is.
     offered: RefCell<Vec<offered::Offered>>,
+    /// Each `todo()` of the module.
+    todos: RefCell<todo::Todos>,
     /// The functions the module being checked declares.
     own_functions: HashSet<String>,
     /// Receivers whose method borrows the place itself, and whether by `&mut`.
@@ -5343,6 +5347,7 @@ fn infer_block(block: &Block, program: &Program, context: &mut FunctionContext<'
             Stmt::Expr(expr) => {
                 context.dims.statement = Some(expr_span(expr));
                 finishes &= infer_expr(expr, program, context, reporter) != Type::Never;
+                todo::expect(expr, &Type::Unit, program);
             }
             Stmt::Item(_) => {}
         }
@@ -5586,6 +5591,12 @@ fn infer_expr(expr: &Expr, program: &Program, context: &mut FunctionContext<'_>,
     let reported = reporter.diagnostics().len();
     let ty = infer_expr_uncached(expr, program, context, reporter);
     program.depth.set(depth);
+    if matches!(expr, Expr::If { .. } | Expr::Match { .. })
+        && ty != Type::Never
+        && !type_has_foreign_generic(&ty, &context.generics)
+    {
+        todo::expect(expr, &ty, program);
+    }
     check_arg_names(expr, reported, program, reporter);
     program.see_through.borrow_mut().remove(expr);
     program.seen_through.borrow_mut().remove(expr);
@@ -5799,6 +5810,19 @@ fn infer_unsafe(
     ty
 }
 
+/// The type of an expression that has to be a `bool`.
+fn infer_condition(
+    condition: &Expr,
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Type {
+    match infer_expr(condition, program, context, reporter) {
+        Type::Never => coerce(condition, &Type::Bool, Type::Never, program, context, reporter),
+        ty => ty,
+    }
+}
+
 fn infer_while(
     condition: &Expr,
     body: &Block,
@@ -5807,7 +5831,7 @@ fn infer_while(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let condition_ty = infer_expr(condition, program, context, reporter);
+    let condition_ty = infer_condition(condition, program, context, reporter);
     if !compatible(&condition_ty, &Type::Bool) {
         reporter.push(Diagnostic::error(
             "PACO-E0303",
@@ -6175,7 +6199,7 @@ fn infer_if(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    let condition_ty = infer_expr(condition, program, context, reporter);
+    let condition_ty = infer_condition(condition, program, context, reporter);
     if !compatible(&condition_ty, &Type::Bool) {
         reporter.push(Diagnostic::error(
             "PACO-E0303",
@@ -6222,7 +6246,7 @@ fn infer_match(
         context.scopes.push(HashMap::new());
         bind_pattern_types(&arm.pattern, &scrutinee_ty, program, context, reporter);
         if let Some(guard) = &arm.guard {
-            let guard_ty = infer_expr(guard, program, context, reporter);
+            let guard_ty = infer_condition(guard, program, context, reporter);
             if !compatible(&guard_ty, &Type::Bool) {
                 reporter.push(Diagnostic::error(
                     "PACO-E0303",
@@ -7619,9 +7643,12 @@ fn infer_call(
         }
     } else if name == "spawn_blocking" && !program.functions.contains_key(name) {
         return infer_spawn_blocking(args, span, program, context, reporter);
-    } else if name == "panic" && !program.functions.contains_key(name) {
+    } else if (name == "panic" || name == todo::TODO) && !program.functions.contains_key(name) {
+        if name == todo::TODO {
+            todo::record(call, args, span, program, context);
+        }
         if args.len() > 1 {
-            let message = format!("panic expects at most 1 argument, found {}", args.len());
+            let message = format!("{name} expects at most 1 argument, found {}", args.len());
             reporter.push(Diagnostic::error("PACO-E0305", span, message));
         }
         infer_displayed_args(name, args, span, program, context, reporter);
@@ -9541,8 +9568,16 @@ fn infer_index(
         Type::Borrow { ty, .. } => ty.as_ref().clone(),
         other => other.clone(),
     };
-    let index_tys: Vec<Type> =
+    let mut index_tys: Vec<Type> =
         index.iter().map(|index_expr| infer_expr(index_expr, program, context, reporter)).collect();
+    if let ([index], [ty @ Type::Never]) = (index, index_tys.as_mut_slice()) {
+        let expected = match program.index_members(&receiver_ty, trait_id).as_slice() {
+            [only] => only.args.first().cloned(),
+            _ => None,
+        };
+        let expected = expected.unwrap_or(Type::Int(IntWidth::I64));
+        *ty = coerce(index, &expected, Type::Never, program, context, reporter);
+    }
 
     if let Some((elem, len)) = receiver_ty.as_array() {
         return arrays::check_index((elem, len), index, &index_tys, borrowed, span, reporter);
@@ -9980,6 +10015,26 @@ fn infer_assign(
     Type::Unit
 }
 
+/// The types of two operands, where one that never gives a value has the type
+/// that the other needs. `None` when neither gives one.
+fn never_operands(
+    (left, left_ty): (&Expr, Type),
+    (right, right_ty): (&Expr, Type),
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Option<(Type, Type)> {
+    match (left_ty, right_ty) {
+        (Type::Never, Type::Never) => None,
+        (Type::Never, ty) => Some((coerce(left, &ty, Type::Never, program, context, reporter), ty)),
+        (ty, Type::Never) => {
+            let given = coerce(right, &ty, Type::Never, program, context, reporter);
+            Some((ty, given))
+        }
+        types => Some(types),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn infer_binary(
     call: &Expr,
@@ -9992,6 +10047,8 @@ fn infer_binary(
     reporter: &mut Reporter,
 ) -> Type {
     let (left_ty, right_ty) = infer_operands(call, op, left, right, program, context, reporter);
+    let types = never_operands((left, left_ty), (right, right_ty), program, context, reporter);
+    let Some((left_ty, right_ty)) = types else { return Type::Never };
     // An operand that already failed to type-check (e.g. an unresolved
     // identifier) must not cascade into a second, misleading diagnostic here
     // — `compatible` treats `Error`/`Unknown` as a wildcard, but the arms
@@ -10478,8 +10535,12 @@ fn infer_unary(
             _ => {}
         }
     }
-    let ty = infer_expr(expr, program, context, reporter);
+    let ty = match op {
+        UnaryOp::Not => infer_condition(expr, program, context, reporter),
+        _ => infer_expr(expr, program, context, reporter),
+    };
     match op {
+        _ if ty == Type::Never => Type::Never,
         UnaryOp::Not if compatible(&ty, &Type::Bool) => Type::Bool,
         // Cascade-safe: an operand that already failed to type-check must
         // not trigger a second, misleading diagnostic here (see the same
@@ -11854,6 +11915,7 @@ fn coerce(
     program.coercions.borrow_mut().remove(expr);
     if actual == Type::Never && !type_has_foreign_generic(expected, &context.generics) {
         // It never gives a value, so any type will do.
+        todo::expect(expr, expected, program);
         return expected.clone();
     }
     if expected.is_exclusive_fn()

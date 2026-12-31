@@ -81,6 +81,8 @@ pub struct Diagnostic {
     suggestion: Option<Suggestion>,
     fixes: Vec<Fix>,
     lint: Option<&'static str>,
+    /// What only the JSON output has, beside what every diagnostic has.
+    fields: Vec<(&'static str, String)>,
 }
 
 impl Diagnostic {
@@ -98,7 +100,8 @@ impl Diagnostic {
         let fixes = self.fixes.iter_mut().flat_map(|fix| {
             std::iter::once(&mut fix.title).chain(fix.edits.iter_mut().map(|edit| &mut edit.replacement))
         });
-        labels.chain(&mut self.notes).chain(suggestion).chain(fixes)
+        let fields = self.fields.iter_mut().map(|(_, value)| value);
+        labels.chain(&mut self.notes).chain(suggestion).chain(fixes).chain(fields)
     }
 
     pub fn new(code: impl Into<String>, severity: Severity, span: Span, message: impl Into<String>) -> Self {
@@ -111,6 +114,7 @@ impl Diagnostic {
             suggestion: None,
             fixes: Vec::new(),
             lint: None,
+            fields: Vec::new(),
         }
     }
 
@@ -121,6 +125,10 @@ impl Diagnostic {
 
     pub fn error(code: impl Into<String>, span: Span, message: impl Into<String>) -> Self {
         Self::new(code, Severity::Error, span, message)
+    }
+
+    pub fn warning(code: impl Into<String>, span: Span, message: impl Into<String>) -> Self {
+        Self::new(code, Severity::Warning, span, message)
     }
 
     pub fn code(&self) -> &str {
@@ -152,6 +160,11 @@ impl Diagnostic {
         self.lint
     }
 
+    /// The value of a field that [`Self::with_field`] added.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|(field, _)| *field == name).map(|(_, value)| value.as_str())
+    }
+
     pub fn fixes(&self) -> &[Fix] {
         &self.fixes
     }
@@ -161,6 +174,13 @@ impl Diagnostic {
             self.fixes.push(Fix { title: title.into(), edits });
         }
         self
+    }
+
+    /// Makes it an error with another code and message, about the same place.
+    pub fn refuse(&mut self, code: impl Into<String>, message: impl Into<String>) {
+        self.code = code.into();
+        self.severity = Severity::Error;
+        self.set_message(message);
     }
 
     pub fn set_message(&mut self, message: impl Into<String>) {
@@ -174,6 +194,12 @@ impl Diagnostic {
 
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.notes.push(note.into());
+        self
+    }
+
+    /// Adds a field to the JSON object of the diagnostic.
+    pub fn with_field(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.fields.push((name, value.into()));
         self
     }
 
@@ -345,10 +371,12 @@ fn render_json(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic
             )
         })
         .collect();
+    let fields: Vec<String> =
+        diagnostic.fields.iter().map(|(name, value)| format!(",\"{name}\":{}", json_string(value))).collect();
     let _ = writeln!(
         output,
         "{{\"type\":\"diagnostic\",\"code\":{},\"severity\":{},\"message\":{},{},\"labels\":[{}],\"notes\":[{}],\
-         \"fixes\":[{}]{}}}",
+         \"fixes\":[{}]{}{}}}",
         json_string(&diagnostic.code),
         json_string(diagnostic.severity.as_str()),
         json_string(&diagnostic.primary.message),
@@ -356,7 +384,8 @@ fn render_json(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic
         labels.join(","),
         notes.join(","),
         fixes.join(","),
-        diagnostic.lint.map(|name| format!(",\"lint\":{}", json_string(name))).unwrap_or_default()
+        diagnostic.lint.map(|name| format!(",\"lint\":{}", json_string(name))).unwrap_or_default(),
+        fields.concat()
     );
 }
 

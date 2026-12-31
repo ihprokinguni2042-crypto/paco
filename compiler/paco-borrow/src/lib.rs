@@ -2012,7 +2012,7 @@ fn check_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, report
         Expr::Call { callee, args, .. } => {
             check_channel_crossing(expr, program, reporter);
             check_call(callee, args, program, state, reporter);
-            if matches!(callee.as_ref(), Expr::Ident(name, _) if name == "panic" && !program.functions.contains_key(name))
+            if matches!(callee.as_ref(), Expr::Ident(name, _) if (name == "panic" || name == "todo") && !program.functions.contains_key(name))
             {
                 state.reachable = false;
             }
@@ -2712,7 +2712,7 @@ fn check_call(callee: &Expr, args: &[Expr], program: &Program, state: &mut Owner
         check_result_crossing(work, span, program, reporter);
     }
     let temporaries = check_argument_temporary_borrow_conflicts(args, program, state, reporter);
-    if is_builtin("print") || is_builtin("panic") || program.test_asserts.contains(name) {
+    if is_builtin("print") || is_builtin("panic") || is_builtin("todo") || program.test_asserts.contains(name) {
         for arg in args {
             check_expr_with_temporary_borrows(arg, &temporaries, program, state, reporter);
         }

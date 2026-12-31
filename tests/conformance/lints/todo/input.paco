@@ -1,0 +1,60 @@
+struct P {
+    x: i64,
+    name: string,
+
+    fn go(&mut self, k: i64) -> string {
+        let z = 2;
+        todo("go")
+    }
+
+    fn read(&self) -> Option<string> {
+        return todo();
+    }
+}
+
+fn area(w: i64, h: i64) -> i64 {
+    todo()
+}
+
+fn take(v: &Vec<i64>, s: string) -> Vec<string> {
+    let n: i64 = todo();
+    let m = todo();
+    todo();
+    let q = if n > 3 {
+        todo()
+    } else {
+        4
+    };
+    let mut acc = Vec::new();
+    acc.push("a");
+    let r: Option<i64> = match n {
+        1 => Some(todo()),
+        _ => todo(),
+    };
+    let p = P { x: todo(), name: todo("nm " + s) };
+    area(todo(), 1);
+    let c = |a: i64| {
+        if a > 1 {
+            todo()
+        } else {
+            true
+        }
+    };
+    if todo() {
+        return todo();
+    }
+    acc
+}
+
+fn gen<T: Clone>(t: &T, n: i64) -> T {
+    let n = "s";
+    let _k = 1;
+    todo()
+}
+
+fn conditions(v: &Vec<i64>, on: bool) {
+    let sum = 1 + todo() * 2;
+    let word = "a" + todo();
+    let item = v[todo()];
+    while !todo() && on {}
+}

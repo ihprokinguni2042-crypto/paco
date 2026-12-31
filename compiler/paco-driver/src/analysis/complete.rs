@@ -82,6 +82,7 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("Some", "Some(value: T) -> Option<T>"),
     ("channel", "fn channel<T>(capacity: i64) -> (Sender<T>, Receiver<T>)"),
     ("panic", "fn panic(message: string) -> !"),
+    ("todo", "fn todo(message: string) -> !"),
     ("print", "fn print(value: T)"),
     ("size_of", "fn size_of<T>() -> i64"),
     ("spawn_blocking", "fn spawn_blocking(f: move fn() -> T) -> JoinHandle<T>"),
