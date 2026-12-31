@@ -1679,7 +1679,14 @@ fn store_borrows(
         if holder.is_temporary() {
             continue;
         }
-        let external = state.binding_by_id(holder.id).is_none_or(binding_is_reference);
+        let holding = state.binding_by_id(holder.id);
+        // What a `&mut` in the root points to takes only what it has room for.
+        if holder.id != Some(root_id)
+            && holding.and_then(|holding| holding.ty.as_ref()).is_some_and(|ty| has_no_room(ty, program))
+        {
+            continue;
+        }
+        let external = holding.is_none_or(binding_is_reference);
         for origin in origins {
             // The same `&mut` variable, which the root already keeps: using it
             // again was reported.
@@ -1743,6 +1750,14 @@ fn store_borrows(
             }));
         }
     }
+}
+
+/// Whether what `ty` is, or points to, can't hold a borrow. A type that leaves
+/// out an argument, as that of `(Vec::new(), 1)` does, doesn't say.
+fn has_no_room(ty: &Ty, program: &Program) -> bool {
+    let ty = without_borrow(ty.clone());
+    !ty_may_hold_borrow_or_generic(&ty, program)
+        && !ty_reaches(&ty, program, &|ty| matches!(ty, Ty::Infer(_)) || omits_arguments(ty, program))
 }
 
 /// Whether `owner` is reached through a field that is a shared borrow, so that
@@ -1875,10 +1890,13 @@ fn ty_reaches(ty: &Ty, program: &Program, holds: &dyn Fn(&Ty) -> bool) -> bool {
 }
 
 fn ty_may_hold_borrow_or_generic(ty: &Ty, program: &Program) -> bool {
-    let generic = matches!(ty, Ty::Path(path, _) if path.len() == 1
+    names_parameter(ty, program) || ty_may_hold_borrow(ty, program)
+}
+
+fn names_parameter(ty: &Ty, program: &Program) -> bool {
+    matches!(ty, Ty::Path(path, _) if path.len() == 1
         && !program.type_params.contains_key(&path[0])
-        && path[0].starts_with(char::is_uppercase));
-    generic || ty_may_hold_borrow(ty, program)
+        && path[0].starts_with(char::is_uppercase))
 }
 
 fn is_variant_constructor(name: &str, program: &Program) -> bool {
@@ -2673,10 +2691,16 @@ fn check_iteration(
 /// returns whether there was a new one.
 fn carry_borrows<'a>(entry: &mut OwnershipState, ends: impl Iterator<Item = &'a OwnershipState>) -> bool {
     let mut carried = false;
+    // The next iteration has a new `&mut` in each of its own locals, and what
+    // the old one was made from is held apart.
+    let outer: HashSet<LocalId> = entry.scopes.iter().flat_map(|scope| scope.keys().copied()).collect();
+    let is_from_iteration =
+        |borrow: &BorrowBinding| borrow.owner.is_referent() && borrow.owner.id.is_some_and(|id| !outer.contains(&id));
     for end in ends.filter(|end| end.reachable) {
         for (before, after) in entry.scopes.iter_mut().zip(&end.scopes) {
             for (id, binding) in before {
-                for borrow in after.get(id).into_iter().flat_map(|after| &after.borrows) {
+                let held = after.get(id).into_iter().flat_map(|after| &after.borrows);
+                for borrow in held.filter(|borrow| !is_from_iteration(borrow)) {
                     if !holds_borrow(&binding.borrows, borrow) {
                         binding.borrows.push(borrow.clone());
                         carried = true;
@@ -2951,7 +2975,8 @@ fn check_argument_temporary_borrow_conflicts_with(
         for (borrow, is_kept) in
             kept.into_iter().map(|borrow| (borrow, true)).chain(referents.map(|lent| (lent, false)))
         {
-            let others = if is_kept { temporaries.len() } else { kept_before };
+            // The borrows that one variable holds were checked when it took them.
+            let others = if is_kept && place_root(arg).is_none() { temporaries.len() } else { kept_before };
             if let Some(existing) = temporaries[..others]
                 .iter()
                 .chain(&lent[..lent_before])
@@ -4578,6 +4603,9 @@ fn holds_by_value(binding: &BindingState) -> bool {
 }
 
 fn check_borrow_conflict(span: Span, new_borrow: &BorrowBinding, state: &OwnershipState, reporter: &mut Reporter) {
+    if was_checked_at_via(&new_borrow.owner, state) {
+        return;
+    }
     let through = reached_through(&new_borrow.owner, state);
     let holders = state.scopes.iter().flat_map(|scope| scope.values());
     let lenders: Vec<&BorrowBinding> =
@@ -4600,6 +4628,16 @@ fn check_borrow_conflict(span: Span, new_borrow: &BorrowBinding, state: &Ownersh
             state,
         ));
     }
+}
+
+/// Whether `owner` is reached through a live `&mut` that keeps it from being
+/// used in any other way. What that `&mut` conflicts with was reported when it
+/// was made, and what it lent is found in the borrows of its own referent.
+fn was_checked_at_via(owner: &Owner, state: &OwnershipState) -> bool {
+    owner.id != owner.via
+        && state
+            .binding_by_id(owner.via)
+            .is_some_and(|via| via.borrows.iter().any(|held| held.mutable && held.owner.id == owner.id))
 }
 
 fn with_borrow_labels(diagnostic: Diagnostic, borrow: &BorrowBinding, state: &OwnershipState) -> Diagnostic {
@@ -4972,10 +5010,11 @@ fn used_type<'p>(expr: &Expr, program: &'p Program) -> Option<&'p paco_types::Ty
 }
 
 /// The type of a variable that starts as `value`. `Vec::new()` doesn't say what
-/// the `Vec` holds, and the checked type does.
+/// the `Vec` holds and `collect` returns its own `C`, and the checked type says
+/// both.
 fn value_ty(value: &Expr, program: &Program, state: &OwnershipState) -> Option<Ty> {
     let ty = expr_ty(value, program, state)?;
-    if !omits_arguments(&ty, program) {
+    if !omits_arguments(&ty, program) && !names_parameter(&ty, program) {
         return Some(ty);
     }
     let checked = program.expr_types.get(value);
