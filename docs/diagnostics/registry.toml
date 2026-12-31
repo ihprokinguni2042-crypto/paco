@@ -830,10 +830,10 @@ severity = "error"
 explanation = """
 `stdlib::numerics`, `stdlib::math` and `stdlib::blas` moved out of the compiler into their own libraries, one \
 repository per module: `github.com/pacolang/tensor` (renamed from `numerics`), `github.com/pacolang/math` and \
-`github.com/pacolang/blas`. The old path no longer resolves. `paco fix` rewrites the import, the qualifiers and \
+`github.com/pacolang/blas`. The old path no longer resolves. `paco mod migrate` rewrites the import, the qualifiers and \
 the calls that changed name."""
 cause = "A file writes `use stdlib::numerics`, `use stdlib::math` or `use stdlib::blas`, and its `paco.mod` declares that module's library, or it has no `paco.mod`."
-fix = "Run `paco fix`, or replace the `use` line with the library path yourself. A program with no `paco.mod` needs one first: `paco mod init <name>`."
+fix = "Run `paco mod migrate`, or replace the `use` line with the library path yourself. A program with no `paco.mod` needs one first: `paco mod init <name>`."
 spec_ref = "openspec/changes/extract-domain-libraries/specs/compiler/module-loading/spec.md"
 adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0015-standard-library-scope.md"
 introduced_in = "extract-domain-libraries"
@@ -846,10 +846,10 @@ severity = "error"
 explanation = """
 `stdlib::numerics`, `stdlib::math` and `stdlib::blas` moved out of the compiler into their own libraries, one \
 repository per module: `github.com/pacolang/tensor` (renamed from `numerics`), `github.com/pacolang/math` and \
-`github.com/pacolang/blas`. A project whose `paco.mod` does not declare the library gets this error. `paco fix` \
+`github.com/pacolang/blas`. A project whose `paco.mod` does not declare the library gets this error. `paco mod migrate` \
 adds the dependency and rewrites the import."""
 cause = "A file writes `use stdlib::numerics`, `use stdlib::math` or `use stdlib::blas`, and the project's `paco.mod` does not declare that module's library."
-fix = "Run `paco fix`, which adds the dependency and rewrites the `use` line, then `paco get`."
+fix = "Run `paco mod migrate`, which adds the dependency and rewrites the `use` line, then `paco get`."
 spec_ref = "openspec/changes/extract-domain-libraries/specs/compiler/module-loading/spec.md"
 adr_ref = "https://github.com/pacolang/rfcs/blob/main/text/0015-standard-library-scope.md"
 introduced_in = "extract-domain-libraries"

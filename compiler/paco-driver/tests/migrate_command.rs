@@ -1,9 +1,9 @@
-//! `extract-domain-libraries` task 4.3: `paco fix` end to end, against the
+//! `extract-domain-libraries` task 4.3: `paco mod migrate` end to end, against the
 //! real `paco` binary (`module_fetch.rs`'s own conventions: a throwaway
 //! local git repository standing in for one of `github.com/pacolang/tensor`,
 //! `github.com/pacolang/math` or `github.com/pacolang/blas`, pre-fetched
 //! into the package cache the way a prior `paco get` would have left it —
-//! `paco fix` itself only edits `paco.mod`/sources; it does not fetch).
+//! `paco mod migrate` itself only edits `paco.mod`/sources; it does not fetch).
 
 use std::{fs, process::Command};
 
@@ -20,7 +20,7 @@ fn git(dir: &std::path::Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// The version `paco fix` writes into `paco.mod` for any of the three moved
+/// The version `paco mod migrate` writes into `paco.mod` for any of the three moved
 /// libraries, tagged on each throwaway repo below.
 const LIBRARY_TAG: &str = "v0.1.0-rc.1";
 
@@ -62,7 +62,7 @@ methods<T: Numeric + Add, const D: int...> Tensor<T, D...> {
     }
 
     // Still present, matching the old library's semantics
-    // (`checked_add`'s own alias) -- so `paco fix` can type-check the
+    // (`checked_add`'s own alias) -- so `paco mod migrate` can type-check the
     // pre-migration source, which still calls `.add`, before rewriting it.
     pub fn add(&self, other: &Self) -> Result<Self, ShapeError> {
         self.checked_add(other)
@@ -104,7 +104,7 @@ fn paco() -> Command {
 /// `paco.mod`) lock entry — `resolve_domain_use_path` looks lock entries
 /// up by dependency path and tag alone, so this is harmless until `paco
 /// fix` adds the same entry to `paco.mod`, exactly matching what a real
-/// prior `paco get` followed by `paco fix` would leave behind.
+/// prior `paco get` followed by `paco mod migrate` would leave behind.
 fn prefetch_library(
     module_path: &str,
     repo: &std::path::Path,
@@ -141,8 +141,13 @@ fn fix_rewrites_an_aliased_import_and_adds_the_dependency() {
     fs::write(program_dir.join("main.paco"), "use stdlib::math as m;\n\nfn main() {\n    print(m::value())\n}\n")
         .unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
+    let fix = paco()
+        .args(["mod", "migrate"])
+        .arg(program_dir.join("paco.mod"))
+        .env("PACO_PKG_CACHE", &cache_root)
+        .output()
+        .unwrap();
+    assert!(fix.status.success(), "paco mod migrate failed: {}", String::from_utf8_lossy(&fix.stderr));
 
     let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
     assert_eq!(fixed, "use github.com/pacolang/math as m;\n\nfn main() {\n    print(m::value())\n}\n");
@@ -166,10 +171,14 @@ fn fix_rewrites_an_aliased_import_and_adds_the_dependency() {
     // this task owns; see the final report for the codegen finding.
     let check =
         paco().arg("check").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(check.status.success(), "paco check failed after `paco fix`: {}", String::from_utf8_lossy(&check.stderr));
+    assert!(
+        check.status.success(),
+        "paco check failed after `paco mod migrate`: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
     assert!(
         check.stderr.is_empty(),
-        "expected no warnings after `paco fix`: {}",
+        "expected no warnings after `paco mod migrate`: {}",
         String::from_utf8_lossy(&check.stderr)
     );
 }
@@ -187,8 +196,13 @@ fn fix_rewrites_a_numerics_import_the_qualifier_and_the_add_call() {
     )
     .unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
+    let fix = paco()
+        .args(["mod", "migrate"])
+        .arg(program_dir.join("paco.mod"))
+        .env("PACO_PKG_CACHE", &cache_root)
+        .output()
+        .unwrap();
+    assert!(fix.status.success(), "paco mod migrate failed: {}", String::from_utf8_lossy(&fix.stderr));
 
     let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
     assert!(fixed.starts_with("use github.com/pacolang/tensor;\n"), "{fixed}");
@@ -198,9 +212,13 @@ fn fix_rewrites_a_numerics_import_the_qualifier_and_the_add_call() {
     assert!(!fixed.contains(".add(&b)"), "{fixed}");
 
     let run = paco().arg("run").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(run.status.success(), "paco run failed after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "paco run failed after `paco mod migrate`: {}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n");
-    assert!(run.stderr.is_empty(), "expected no warnings after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.stderr.is_empty(),
+        "expected no warnings after `paco mod migrate`: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 #[test]
@@ -218,8 +236,13 @@ fn fix_adds_a_dependency_for_each_moved_module_a_file_actually_uses() {
     )
     .unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
+    let fix = paco()
+        .args(["mod", "migrate"])
+        .arg(program_dir.join("paco.mod"))
+        .env("PACO_PKG_CACHE", &cache_root)
+        .output()
+        .unwrap();
+    assert!(fix.status.success(), "paco mod migrate failed: {}", String::from_utf8_lossy(&fix.stderr));
 
     let manifest_text = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
     let parsed = manifest::Manifest::parse(&manifest_text).unwrap();
@@ -244,7 +267,7 @@ fn fix_adds_a_dependency_for_each_moved_module_a_file_actually_uses() {
     assert!(fixed.contains("use github.com/pacolang/math;"), "{fixed}");
 
     let run = paco().arg("run").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(run.status.success(), "paco run failed after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "paco run failed after `paco mod migrate`: {}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "13\n");
 }
 
@@ -255,8 +278,8 @@ fn fix_leaves_a_generic_receivers_same_named_method_untouched() {
     let source = "trait Addable {\n    fn add(&self, other: &Self) -> Self;\n}\n\nfn f<T: Addable>(a: T, b: T) -> T {\n    a.add(&b)\n}\n\nfn main() {}\n";
     fs::write(program_dir.join("main.paco"), source).unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
+    let fix = paco().args(["mod", "migrate"]).arg(program_dir.join("paco.mod")).output().unwrap();
+    assert!(fix.status.success(), "paco mod migrate failed: {}", String::from_utf8_lossy(&fix.stderr));
 
     let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
     assert_eq!(fixed, source, "a generic receiver's own `.add` must be left exactly as written");
@@ -276,8 +299,8 @@ fn fix_trusts_the_blas_library_it_adds() {
     fs::write(program_dir.join("paco.mod"), "module = \"app\"\n").unwrap();
     fs::write(program_dir.join("main.paco"), "use stdlib::blas;\n\nfn main() {}\n").unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
+    let fix = paco().args(["mod", "migrate"]).arg(program_dir.join("paco.mod")).output().unwrap();
+    assert!(fix.status.success(), "paco mod migrate failed: {}", String::from_utf8_lossy(&fix.stderr));
     let manifest = manifest::Manifest::parse(&fs::read_to_string(program_dir.join("paco.mod")).unwrap()).unwrap();
     assert_eq!(manifest.ffi, ["github.com/pacolang/blas"]);
     let mut declared: Vec<_> = manifest.dependencies.iter().map(|(path, _)| path.as_str()).collect();
@@ -305,13 +328,18 @@ fn fix_rewrites_a_call_in_a_file_that_imports_another_old_file() {
     )
     .unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
+    let fix = paco()
+        .args(["mod", "migrate"])
+        .arg(program_dir.join("paco.mod"))
+        .env("PACO_PKG_CACHE", &cache_root)
+        .output()
+        .unwrap();
+    assert!(fix.status.success(), "paco mod migrate failed: {}", String::from_utf8_lossy(&fix.stderr));
     let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
     assert!(fixed.contains("a.checked_add(&shapes::four())"), "{fixed}");
 
     let run = paco().arg("run").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(run.status.success(), "paco run failed after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "paco run failed after `paco mod migrate`: {}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n");
 }
 
@@ -322,7 +350,7 @@ fn fix_prints_nothing_when_there_is_nothing_to_change() {
     let source = "module app;\n\nstruct Counter {\n    n: i64,\n\n    fn add(&self, by: i64) -> i64 { self.n + by }\n}\n\nfn main() {\n    let c = Counter { n: 1 };\n    print(c.add(2));\n}\n";
     fs::write(program_dir.join("main.paco"), source).unwrap();
 
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).output().unwrap();
+    let fix = paco().args(["mod", "migrate"]).arg(program_dir.join("paco.mod")).output().unwrap();
     assert!(fix.status.success());
     assert_eq!((String::from_utf8_lossy(&fix.stdout), String::from_utf8_lossy(&fix.stderr)), ("".into(), "".into()));
     assert_eq!(fs::read_to_string(program_dir.join("main.paco")).unwrap(), source);
@@ -341,18 +369,26 @@ fn fix_is_idempotent() {
     )
     .unwrap();
 
-    let first =
-        paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(first.status.success(), "first `paco fix` failed: {}", String::from_utf8_lossy(&first.stderr));
+    let first = paco()
+        .args(["mod", "migrate"])
+        .arg(program_dir.join("paco.mod"))
+        .env("PACO_PKG_CACHE", &cache_root)
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "first `paco mod migrate` failed: {}", String::from_utf8_lossy(&first.stderr));
     let fixed_once = fs::read_to_string(program_dir.join("main.paco")).unwrap();
     let manifest_once = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
 
-    let second =
-        paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(second.status.success(), "second `paco fix` failed: {}", String::from_utf8_lossy(&second.stderr));
+    let second = paco()
+        .args(["mod", "migrate"])
+        .arg(program_dir.join("paco.mod"))
+        .env("PACO_PKG_CACHE", &cache_root)
+        .output()
+        .unwrap();
+    assert!(second.status.success(), "second `paco mod migrate` failed: {}", String::from_utf8_lossy(&second.stderr));
     assert!(
         second.stdout.is_empty(),
-        "a second `paco fix` should have nothing left to fix: {}",
+        "a second `paco mod migrate` should have nothing left to fix: {}",
         String::from_utf8_lossy(&second.stdout)
     );
 

@@ -723,7 +723,7 @@ fn an_old_import_names_the_library_it_moved_to() {
         assert!(stderr.contains("PACO-E0901"), "{stderr}");
         assert!(stderr.contains(&format!("use github.com/pacolang/{library};")), "{stderr}");
         assert!(stderr.contains(&format!("`{library}::` qualifier")), "{stderr}");
-        assert!(stderr.contains("run `paco fix` to rewrite it"), "{stderr}");
+        assert!(stderr.contains("run `paco mod migrate` to rewrite it"), "{stderr}");
     }
 }
 
@@ -732,7 +732,7 @@ fn an_old_import_without_the_dependency_names_paco_fix() {
     let stderr = run_old_import("moved_undeclared", "blas", Some("module = \"example.com/myprogram\"\n"));
     assert!(stderr.contains("PACO-E0902"), "{stderr}");
     assert!(stderr.contains("`github.com/pacolang/blas`, which `paco.mod` does not declare"), "{stderr}");
-    assert!(stderr.contains("run `paco fix`"), "{stderr}");
+    assert!(stderr.contains("run `paco mod migrate`"), "{stderr}");
 }
 
 #[test]

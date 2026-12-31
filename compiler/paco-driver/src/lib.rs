@@ -189,14 +189,6 @@ pub enum Commands {
         #[command(subcommand)]
         command: ModCommands,
     },
-    /// Rewrites `use stdlib::numerics`, `stdlib::math` and `stdlib::blas`, which
-    /// are libraries now, and the calls their move affects, and adds each
-    /// library to `paco.mod`.
-    Fix {
-        /// The `paco.mod` file to read; defaults to `paco.mod` in the
-        /// current directory.
-        path: Option<PathBuf>,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -206,6 +198,14 @@ pub enum ModCommands {
     /// Reports every `paco.mod` dependency no source file `use`s, and every
     /// domain-shaped `use` path with no matching `paco.mod` entry.
     Tidy {
+        /// The `paco.mod` file to read; defaults to `paco.mod` in the
+        /// current directory.
+        path: Option<PathBuf>,
+    },
+    /// Rewrites `use stdlib::numerics`, `stdlib::math` and `stdlib::blas`, which
+    /// are libraries now, and the calls their move affects, and adds each
+    /// library to `paco.mod`.
+    Migrate {
         /// The `paco.mod` file to read; defaults to `paco.mod` in the
         /// current directory.
         path: Option<PathBuf>,
@@ -590,7 +590,7 @@ fn run_command(cli: Cli) -> Result<DriverOutput, String> {
         Commands::New { name } => run_new(&name),
         Commands::Mod { command: ModCommands::Init { module_path } } => run_mod_init(&module_path),
         Commands::Mod { command: ModCommands::Tidy { path } } => run_mod_tidy(path),
-        Commands::Fix { path } => run_fix(path),
+        Commands::Mod { command: ModCommands::Migrate { path } } => run_migrate(path),
     }
 }
 
@@ -1040,7 +1040,7 @@ fn use_path_to_file(path: &[String], base_dir: &std::path::Path) -> PathBuf {
 
 /// The modules that left `stdlib` for a library of their own, as `(old
 /// `stdlib` name, library name)`. The old path is an error that names the new
-/// one, and `paco fix` rewrites it.
+/// one, and `paco mod migrate` rewrites it.
 const MOVED_STD_MODULES: &[(&str, &str)] = &[("numerics", "tensor"), ("math", "math"), ("blas", "blas")];
 
 /// `new_module`'s own repository's domain-path segments
@@ -1087,12 +1087,12 @@ fn moved_std_module_error(
     let moved = format!("`use stdlib::{old_module}` has moved to `{library_path}`");
     if project.is_some() && !declares_library_module(project, new_module) {
         return Diagnostic::error("PACO-E0902", use_span, format!("{moved}, which `paco.mod` does not declare"))
-            .with_note("run `paco fix` to declare it and rewrite this line, then `paco get` to fetch it");
+            .with_note("run `paco mod migrate` to declare it and rewrite this line, then `paco get` to fetch it");
     }
     let note = if project.is_some() {
-        "run `paco fix` to rewrite it"
+        "run `paco mod migrate` to rewrite it"
     } else {
-        "a library needs a `paco.mod`: run `paco mod init <name>`, then `paco fix` and `paco get`"
+        "a library needs a `paco.mod`: run `paco mod init <name>`, then `paco mod migrate` and `paco get`"
     };
     Diagnostic::error(
         "PACO-E0901",
@@ -3775,21 +3775,21 @@ fn collect_domain_use_paths(dir: &std::path::Path, out: &mut Vec<(Vec<String>, S
     Ok(())
 }
 
-/// The version `paco fix` declares when it adds one of the three moved
+/// The version `paco mod migrate` declares when it adds one of the three moved
 /// libraries as a dependency: the first tag an official library gets
 /// (docs/ecosystem.md, "Versioning").
 const LIBRARY_DEFAULT_VERSION: &str = "v0.1.0-rc.1";
 
-/// `paco fix`: rewrites every `use` of a module that left `stdlib` to its
+/// `paco mod migrate`: rewrites every `use` of a module that left `stdlib` to its
 /// library, keeping an `as` alias, and the `numerics::` qualifier to `tensor::`;
 /// rewrites `.add`/`.sub`/`.mul` calls on a `Tensor` to `.checked_add`,
 /// `.checked_sub` and `.checked_mul`; and declares in `paco.mod` each library
 /// the project needs for it. A second run changes nothing.
-fn run_fix(path: Option<PathBuf>) -> Result<DriverOutput, String> {
+fn run_migrate(path: Option<PathBuf>) -> Result<DriverOutput, String> {
     let manifest_path = path.unwrap_or_else(|| PathBuf::from("paco.mod"));
     if !manifest_path.is_file() {
         return Err(format!(
-            "no `paco.mod` found at `{}`; `paco fix` needs a manifest to migrate",
+            "no `paco.mod` found at `{}`; `paco mod migrate` needs a manifest to migrate",
             manifest_path.display()
         ));
     }
@@ -4952,7 +4952,7 @@ mod domain_resolution_tests {
         assert!(reporter.diagnostics()[0].notes().is_empty(), "{:?}", reporter.diagnostics()[0].notes());
     }
 
-    // --- `extract-domain-libraries` task 4.3: `paco fix` ---
+    // --- `extract-domain-libraries` task 4.3: `paco mod migrate` ---
 
     #[test]
     fn add_dependency_line_inserts_right_after_an_existing_dependencies_header() {
