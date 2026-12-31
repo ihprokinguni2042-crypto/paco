@@ -22,10 +22,23 @@ pub fn place_module(module: &mut Module) -> Vec<(Definition, usize)> {
 /// Numbers the definitions the derives of a module made, as if they were at
 /// the end of `file`. They are all numbered in one
 /// call. Their positions stay as they are: they are those of the template and
-/// of what was spliced into it.
+/// of what was spliced into it. What compile-time code read from text, as
+/// `Code::ident` does, is in no file, and gets the position of its item.
 pub fn number_generated(items: &mut [Item], file: FileId) {
     let mut placer = Placer::new(file, Definition::FIRST_GENERATED);
-    items.iter_mut().for_each(|item| placer.item(item));
+    for item in items {
+        placer.template = match item {
+            Item::Fn(FnDecl { span, .. })
+            | Item::Struct(StructDecl { span, .. })
+            | Item::Enum(EnumDecl { span, .. })
+            | Item::Trait(TraitDecl { span, .. })
+            | Item::Methods(MethodsBlock { span, .. })
+            | Item::Const(ConstDecl { span, .. })
+            | Item::Extern(ExternBlock { span, .. })
+            | Item::Use(UseDecl { span, .. }) => Some(*span),
+        };
+        placer.item(item);
+    }
 }
 
 struct Placer {
@@ -36,6 +49,8 @@ struct Placer {
     open: Vec<(Definition, usize)>,
     next_node: u32,
     moves: bool,
+    /// The position of the generated item the current node is in.
+    template: Option<Span>,
     starts: Vec<(Definition, usize)>,
 }
 
@@ -47,6 +62,7 @@ impl Placer {
             open: Vec::new(),
             next_node: 0,
             moves: false,
+            template: None,
             starts: Vec::new(),
         }
     }
@@ -77,6 +93,9 @@ impl Placer {
             if let Some(&(definition, start)) = written_in {
                 *span = span.placed_in(definition, start);
             }
+        }
+        if let Some(template) = self.template.filter(|_| span.anchor().index() == 0) {
+            *span = template;
         }
         *span = span.numbered(NodeId { definition, index: self.next_node });
         self.next_node += 1;

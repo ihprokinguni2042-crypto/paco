@@ -1,0 +1,83 @@
+struct Person {
+    name: string,
+    tags: Vec<string>,
+}
+
+struct Holder {
+    numbers: &mut Vec<i64>,
+}
+
+fn up_to(end: i64) -> Vec<i64> {
+    let mut numbers: Vec<i64> = Vec::new();
+    for number in 0..end {
+        numbers.push(number);
+    }
+    numbers
+}
+
+/// What a loop borrows of an item outlives the variable that holds the item.
+fn parts(people: &Vec<Person>) -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    for (_, person) in people.iter().enumerate() {
+        kept.push(&person.name);
+    }
+    for (person, _) in people.iter().zip(people.iter()) {
+        for tag in &person.tags {
+            kept.push(tag);
+        }
+    }
+    kept.len()
+}
+
+/// `*inner` is what `reference` points to, and not `reference`.
+fn read_through() -> i64 {
+    let numbers = up_to(2);
+    let kept = {
+        let reference = &numbers;
+        let inner = &reference;
+        *inner
+    };
+    kept.len()
+}
+
+fn point_elsewhere() -> i64 {
+    let one = up_to(1);
+    let three = up_to(3);
+    let mut slot = &one;
+    {
+        let through = &mut slot;
+        *through = &three;
+    }
+    slot.len()
+}
+
+fn point_elsewhere_exclusively() -> i64 {
+    let mut first: Vec<i64> = Vec::new();
+    let mut second: Vec<i64> = Vec::new();
+    let mut slot = &mut first;
+    {
+        let through = &mut slot;
+        *through = &mut second;
+    }
+    slot.push(1);
+    let mut third: Vec<i64> = Vec::new();
+    let mut holder = Holder { numbers: &mut second };
+    {
+        let through = &mut holder;
+        through.numbers = &mut third;
+    }
+    holder.numbers.push(1);
+    holder.numbers.push(2);
+    first.len() * 100 + second.len() * 10 + third.len()
+}
+
+fn main() {
+    let mut tags: Vec<string> = Vec::new();
+    tags.push("a".clone());
+    let mut people: Vec<Person> = Vec::new();
+    people.push(Person { name: "ana".clone(), tags: tags });
+    print(parts(&people));
+    print(read_through());
+    print(point_elsewhere());
+    print(point_elsewhere_exclusively());
+}

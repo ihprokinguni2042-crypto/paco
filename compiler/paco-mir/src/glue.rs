@@ -302,7 +302,8 @@ pub fn children(ty: &Type, layouts: &TypeLayouts<'_>) -> Vec<Type> {
     }
 }
 
-fn body_types(body: &Body, out: &mut Vec<Type>) {
+/// The type of each local and place of `body`, some more than once.
+pub fn body_types(body: &Body, out: &mut Vec<Type>) {
     out.extend(body.locals.iter().map(|local| local.ty.clone()));
     for block in &body.blocks {
         for statement in &block.statements {
@@ -366,6 +367,19 @@ pub fn reachable_types<'b>(
         body_types(body, &mut pending);
     }
     let mut reached = Vec::new();
+    while let Some(ty) = pending.pop() {
+        if unresolved(&ty) || !seen.insert(ty.clone()) {
+            continue;
+        }
+        pending.extend(next_types(&ty, layouts));
+        reached.push(ty);
+    }
+    reached
+}
+
+/// The concrete types that a value of type `ty` holds or reaches, with `ty`.
+pub fn types_from(ty: &Type, layouts: &TypeLayouts<'_>) -> Vec<Type> {
+    let (mut seen, mut pending, mut reached) = (HashSet::new(), vec![ty.clone()], Vec::new());
     while let Some(ty) = pending.pop() {
         if unresolved(&ty) || !seen.insert(ty.clone()) {
             continue;

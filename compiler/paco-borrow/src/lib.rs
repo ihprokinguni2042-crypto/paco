@@ -1050,12 +1050,15 @@ struct Owner {
     /// stays borrowed only while the local is used and may outlive it. That
     /// local may also hold a `&`, when what it points to is no local here.
     via: Option<LocalId>,
+    /// Whether `id` is a reference and the borrow is of that local itself, as
+    /// in `&reference`, and not of what it points to.
+    is_reference: bool,
 }
 
 impl Owner {
     /// All of a local.
     fn local(id: Option<LocalId>, name: String) -> Self {
-        Self { id, name, path: Vec::new(), via: None }
+        Self { id, name, path: Vec::new(), via: None, is_reference: false }
     }
 
     fn temporary() -> Self {
@@ -1454,6 +1457,7 @@ fn binding_is_reference(binding: &BindingState) -> bool {
 fn origin_is_local(origin: &BorrowOrigin, state: &OwnershipState) -> bool {
     origin.local_escape
         || origin.owner.is_temporary()
+        || origin.owner.is_reference
         || !origin.owner.is_referent()
             && state.binding_by_id(origin.owner.id).is_some_and(|binding| !binding_is_reference(binding))
 }
@@ -1681,9 +1685,7 @@ fn store_borrows(
         }
         let holding = state.binding_by_id(holder.id);
         // What a `&mut` in the root points to takes only what it has room for.
-        if holder.id != Some(root_id)
-            && holding.and_then(|holding| holding.ty.as_ref()).is_some_and(|ty| has_no_room(ty, program))
-        {
+        if holder.id != Some(root_id) && holding.is_some_and(|holding| is_full(&holder, holding, program)) {
             continue;
         }
         let external = holding.is_none_or(binding_is_reference);
@@ -1752,12 +1754,21 @@ fn store_borrows(
     }
 }
 
-/// Whether what `ty` is, or points to, can't hold a borrow. A type that leaves
-/// out an argument, as that of `(Vec::new(), 1)` does, doesn't say.
+/// Whether what a `&mut` to `owner` changes, the local `binding`, can't hold a
+/// borrow.
+fn is_full(owner: &Owner, binding: &BindingState, program: &Program) -> bool {
+    binding.ty.as_ref().is_some_and(|ty| match ty {
+        Ty::Borrow { ty, .. } if !owner.is_reference => has_no_room(ty, program),
+        // The reference itself may be pointed at something else.
+        ty => has_no_room(ty, program),
+    })
+}
+
+/// Whether a `ty` can't hold a borrow. A type that leaves out an argument, as
+/// that of `(Vec::new(), 1)` does, doesn't say.
 fn has_no_room(ty: &Ty, program: &Program) -> bool {
-    let ty = without_borrow(ty.clone());
-    !ty_may_hold_borrow_or_generic(&ty, program)
-        && !ty_reaches(&ty, program, &|ty| matches!(ty, Ty::Infer(_)) || omits_arguments(ty, program))
+    !ty_may_hold_borrow_or_generic(ty, program)
+        && !ty_reaches(ty, program, &|ty| matches!(ty, Ty::Infer(_)) || omits_arguments(ty, program))
 }
 
 /// Whether `owner` is reached through a field that is a shared borrow, so that
@@ -2238,11 +2249,11 @@ fn check_assign(
 ) {
     let assigned_borrows = target_identifier(target)
         .map(|target| borrow_bindings_for_name(value, current_last_use(target, state), program, state));
-    if !matches!(target, Expr::Ident(..)) {
-        let origins = borrow_origins_from_expr(value, program, state);
-        let attach_to_root = !matches!(target, Expr::Field { .. });
-        store_borrows(target, &origins, attach_to_root, span, program, state, reporter);
-    }
+    let stored = match target {
+        Expr::Ident(..) => Vec::new(),
+        _ => borrow_origins_from_expr(value, program, state),
+    };
+    let attach_to_root = !matches!(target, Expr::Field { .. });
     // The call that gives the place runs before `value`, and its borrow lasts until the store.
     let held = place_source(target).map_or_else(Vec::new, |source| temporary_borrows_for_expr(source, program, state));
     let held_from = state.temporary_borrows.len();
@@ -2262,6 +2273,7 @@ fn check_assign(
                 consume_expr(right, program, state, reporter);
             }
             state.temporary_borrows.truncate(held_from);
+            store_borrows(target, &stored, attach_to_root, span, program, state, reporter);
             return;
         }
         // `place op= value` reads the place only after `value` has run.
@@ -2278,6 +2290,8 @@ fn check_assign(
             state.temporary_borrows.truncate(held_from);
         }
     }
+    // Only now does the place keep what `value` borrows.
+    store_borrows(target, &stored, attach_to_root, span, program, state, reporter);
     match target {
         Expr::Ident(_, span) => {
             check_assignment_while_borrowed(target, *span, state, reporter);
@@ -3981,7 +3995,7 @@ struct BorrowOrigin {
 
 fn borrow_origins_from_expr(expr: &Expr, program: &Program, state: &OwnershipState) -> Vec<BorrowOrigin> {
     match expr {
-        Expr::Borrow { mutable, expr, span } => places::place_borrow_origins(expr, *mutable, *span, program, state),
+        Expr::Borrow { mutable, expr, span } => places::borrow_expr_origins(expr, *mutable, *span, program, state),
         Expr::Ident(..) => state
             .get(expr)
             .filter(|binding| {

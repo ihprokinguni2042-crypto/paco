@@ -1274,8 +1274,8 @@ medians; `compiler/paco-driver/tests/run_latency.rs` and
 | medium program, cache hit | 6.4 ms | `cargo run` 37.4 ms |
 | medium program, miss | 71.9 ms | `rustc` + run 326.2 ms, fresh `cargo run` 446.7 ms |
 
-This cache is all or nothing. After a changed byte, a build can reuse only the
-code of §18.2, and a check only the bodies of §18.3.
+This cache is all or nothing. After a changed byte, a build can reuse only what
+§18.2 and §18.4 say, and a check only the bodies of §18.3.
 
 ### 18.2 The code of a development build
 
@@ -1364,7 +1364,7 @@ isn't the same, or there was an error before that, the check starts again and
 reads every body. So a changed signature, type, constant or `use` line checks
 everything.
 
-A body has no hash, and is checked each time, when something else depends on it:
+A body is checked each time, whatever its hash, when something else depends on it:
 
 - a warning is on it, or an `#[allow]` or another attribute;
 - it is a `next`, an `iter fn` or a trait's default, or takes `self` by value,
@@ -1384,6 +1384,40 @@ from before it are still there once it is fixed.
 `PACO_CACHE_VERIFY=1` also checks every body and fails when that says something
 else. With one file of 4,000 functions on 4 cores, `paco check` after an edit in
 one body takes about 50 ms, from 660.
+
+### 18.4 The functions a build goes past
+
+`paco build` and `paco run` skip bodies the same way, but they also need code.
+After a development build, the file with the hashes also has a *plan*
+(`paco-driver/src/plan.rs`): the instances of the program, with the definition
+each is from, the instances each asks for and the symbols and spans of its code;
+and the key (§18.2) of each group.
+
+When only bodies changed, the next build (`paco-driver/src/part.rs`):
+
+1. finds the groups with code from those bodies, and reads and checks every body
+   with code in them;
+2. lowers the functions of those groups, and follows what the changed ones ask
+   for. An instance that is new, or that nothing asks for any more, changes its
+   group too, so this goes on until no other group changes;
+3. declares the functions the new code refers to, from their signatures alone;
+4. takes the object of every other group from the cache, by the key in the plan,
+   and writes the object with all the positions from the spans in the plan.
+
+When it needs a body it didn't read, the build starts again with that one, up to
+four times, and then with all of them. It also starts again with all of them when
+it can't be sure that a part is enough: the number of groups changed, an object is
+gone, there is an error in lowering, or a constant's initializer calls a function.
+
+These programs have no plan, so an edit builds them whole except for §18.2: the
+ones a check needs whole (§18.3), the ones with a dimension name, whose types have
+numbers of this process, and the ones where two functions have the same symbol.
+There is none on macOS, where a group's key has its lines, nor with `--release` or
+the LLVM backend.
+
+The tests of §18.2 cover this too. With one file of 4,000 functions on 4 cores,
+`paco build` after an edit in one body takes about 210 ms, from 780. An edit to a
+signature, a type or a constant still checks and lowers the whole program.
 
 ## 19. Testing infrastructure (`paco-test-harness`)
 

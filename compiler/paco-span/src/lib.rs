@@ -43,6 +43,10 @@ impl Definition {
     pub fn file(self) -> FileId {
         self.file
     }
+
+    pub fn index(self) -> u32 {
+        self.index
+    }
 }
 
 /// A node of a definition's syntax tree. The nodes of a definition are
@@ -101,6 +105,11 @@ impl Span {
     pub fn new(file_id: FileId, start: usize, end: usize) -> Self {
         let anchor = Definition::new(file_id, 0);
         Self { anchor, start: offset(start), end: offset(end), node_definition: anchor, node: UNNUMBERED }
+    }
+
+    /// The place `start` bytes after the start of `definition`.
+    pub fn at(definition: Definition, start: usize) -> Self {
+        Self { anchor: definition, ..Self::new(definition.file, start, start) }
     }
 
     pub fn new_root(start: usize, end: usize) -> Self {

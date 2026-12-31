@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use paco_diag::Reporter;
 use paco_span::{Definition, FileId, Span};
@@ -20,32 +21,39 @@ use paco_syntax::defaults::is_default_block;
 use paco_syntax::lex::{Comment, Token, lex_around};
 use twox_hash::xxhash3_128::Hasher;
 
-use crate::DriverOutput;
 use crate::cache::{Cache, Input, Key};
+use crate::plan::Plan;
+use crate::{Compilation, DriverOutput};
 
 /// The first bytes of a file with the hashes.
-const HEADER: &[u8; 16] = b"paco-bodies 2\n\0\0";
+const HEADER: &[u8; 16] = b"paco-bodies 3\n\0\0";
 
-/// The hash of a body that has to be checked each time.
+/// The hash of a body that [`can_skip`] doesn't accept.
 const NONE: u128 = 0;
+
+/// How many times a build starts again to read more bodies before it reads
+/// them all.
+const ROUNDS: usize = 5;
 
 /// The text of a body.
 #[derive(Clone, Copy)]
 struct Body {
     hash: u128,
     len: u64,
+    /// The check had nothing against it, and it says nothing about another.
+    is_alone: bool,
 }
 
 impl Body {
     fn of(text: &[u8]) -> Self {
-        Self { hash: Hasher::oneshot(text).max(1), len: text.len() as u64 }
+        Self { hash: Hasher::oneshot(text).max(1), len: text.len() as u64, is_alone: false }
     }
 
     /// Where this body ends if it is the one at `start`.
     fn end_in(self, source: &str, start: usize) -> Option<usize> {
         let end = start.checked_add(usize::try_from(self.len).ok()?)?;
         let text = source.as_bytes().get(start..end)?;
-        (self.hash != NONE && Self::of(text).hash == self.hash).then_some(end)
+        (self.is_alone && Self::of(text).hash == self.hash).then_some(end)
     }
 }
 
@@ -57,25 +65,33 @@ struct Outline {
     is_std: bool,
     /// The hash of the tokens that aren't in one of `bodies`.
     around: u128,
-    /// The bodies that the lexer counts. One that [`can_skip`] doesn't accept
-    /// has the hash [`NONE`].
+    /// The bodies that the lexer counts.
     bodies: Vec<Body>,
     /// The place in `bodies` of each function of the file, in source order.
     functions: Vec<Option<usize>>,
 }
 
-/// The bodies of a program that the last check had nothing against.
-struct Kept {
+/// The bodies of a program at its last check.
+pub struct Kept {
     around: u128,
     /// The hash of [`paco_borrow::TaskLinks::items`].
     needs: u128,
     /// The name and the bodies of each [`Outline`], in the order they are read.
     files: Vec<(u128, Vec<Body>)>,
+    /// How the last build made its code, after a build.
+    plan: Option<Plan>,
 }
 
 impl Kept {
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
+
     fn read(bytes: &[u8]) -> Option<Self> {
-        let mut rest = bytes.strip_prefix(HEADER)?;
+        let (hash, mut rest) = bytes.strip_prefix(HEADER)?.split_first_chunk()?;
+        if u128::from_le_bytes(*hash) != Hasher::oneshot(rest) {
+            return None;
+        }
         let mut number = || {
             let (bytes, after) = rest.split_first_chunk()?;
             rest = after;
@@ -83,27 +99,35 @@ impl Kept {
         };
         let (around, needs) = (number()?, number()?);
         let mut files = Vec::new();
-        while let Some(name) = number() {
-            let bodies = (0..number()?).map(|_| Some(Body { hash: number()?, len: u64::try_from(number()?).ok()? }));
-            files.push((name, bodies.collect::<Option<_>>()?));
+        for _ in 0..number()? {
+            let (name, count) = (number()?, number()?);
+            let body = |_| {
+                let (hash, len) = (number()?, number()?);
+                Some(Body { hash, len: len as u64, is_alone: len >> 64 != 0 })
+            };
+            files.push((name, (0..count).map(body).collect::<Option<_>>()?));
         }
-        Some(Self { around, needs, files })
+        Some(Self { around, needs, files, plan: Plan::decode(rest) })
     }
 
-    fn render(around: u128, needs: u128, files: &[Outline]) -> Vec<u8> {
-        let mut bytes = HEADER.to_vec();
+    fn render(around: u128, needs: u128, files: &[Outline], plan: Option<&Plan>) -> Vec<u8> {
+        let mut bytes = Vec::new();
         let mut number = |number: u128| bytes.extend(number.to_le_bytes());
         number(around);
         number(needs);
+        number(files.len() as u128);
         for file in files {
             number(file.name);
             number(file.bodies.len() as u128);
             for body in &file.bodies {
                 number(body.hash);
-                number(body.len.into());
+                number(u128::from(body.len) | u128::from(body.is_alone) << 64);
             }
         }
-        bytes
+        if let Some(plan) = plan {
+            plan.encode(&mut bytes);
+        }
+        [HEADER, &Hasher::oneshot(&bytes).to_le_bytes(), bytes.as_slice()].concat()
     }
 }
 
@@ -112,18 +136,49 @@ struct Run {
     settings: u128,
     std: PathBuf,
     /// From the last check, unless this one looks at every body.
-    known: Option<Kept>,
+    known: Option<Rc<Kept>>,
+    /// Bodies to look at whatever is known, by outline and place.
+    read: Rc<HashSet<(usize, usize)>>,
     outlines: Vec<Outline>,
     around: u128,
     needs: u128,
     /// The outline, the place in its `bodies` and the definition of each function.
     functions: Vec<(usize, usize, Definition)>,
-    skipped: bool,
+    /// The check runs the functions of the standard library that derive.
+    has_derives: bool,
+    is_build: bool,
+    /// What this build leaves for the next one.
+    plan: Option<Plan>,
+    /// The bodies the lexer went past, by outline and place.
+    skipped: HashSet<(usize, usize)>,
     /// What is around the bodies that were skipped is what it was.
     is_same: bool,
     /// Something needed a body that was skipped.
     again: bool,
+    /// The bodies to add to `read`, when no other is needed.
+    more: Vec<(usize, usize)>,
     end: End,
+}
+
+impl Run {
+    /// The functions whose bodies aren't what they were.
+    fn changed(&self) -> HashSet<Definition> {
+        let Some(known) = &self.known else { return HashSet::new() };
+        let hash = |bodies: Option<&Vec<Body>>, place: usize| bodies?.get(place).map(|body| body.hash);
+        let is_changed = |(outline, place, _): &&(usize, usize, Definition)| {
+            let last = hash(known.files.get(*outline).map(|(_, bodies)| bodies), *place);
+            last != hash(self.outlines.get(*outline).map(|outline| &outline.bodies), *place)
+        };
+        self.functions.iter().filter(is_changed).map(|(.., definition)| *definition).collect()
+    }
+
+    /// Asks for another run when the bodies of some of `functions` were skipped.
+    fn start_again(&mut self, functions: &HashSet<Definition>) {
+        let places = self.functions.iter().filter(|(.., definition)| functions.contains(definition));
+        let places = places.map(|(outline, place, _)| (*outline, *place));
+        self.more = places.filter(|place| self.skipped.contains(place)).collect();
+        self.again |= !self.more.is_empty();
+    }
 }
 
 /// What to do with the hashes after a check.
@@ -136,61 +191,139 @@ enum End {
     Remove,
 }
 
-/// What a check gives.
-type Said = Result<DriverOutput, String>;
-
 thread_local! {
     static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
 }
 
 /// Runs `check` on the program of `entry`, which skips what `cache` says it can.
-pub fn skipping(cache: &Cache, entry: &Path, key: &Key, check: impl Fn() -> Said) -> Said {
+pub fn skipping(
+    cache: &Cache,
+    entry: &Path,
+    key: &Key,
+    check: impl Fn() -> Result<DriverOutput, String>,
+) -> Result<DriverOutput, String> {
+    rounds(cache, entry, key, false, check, crate::report_of)
+}
+
+/// Runs `build` on the program of `entry`, which skips what `cache` says it can
+/// and writes `output`.
+pub fn building(
+    cache: &Cache,
+    entry: &Path,
+    key: &Key,
+    output: &Path,
+    build: impl Fn() -> Result<Compilation, String>,
+) -> Result<Compilation, String> {
+    rounds(cache, entry, key, true, build, |result| {
+        let said = result.as_ref().map(|made| (made.stdout.clone(), made.stderr.clone()));
+        (said.map_err(String::clone), result.is_ok().then(|| std::fs::read(output).ok()))
+    })
+}
+
+/// Runs `work` until it has read every body it needs. `of` is what two runs of
+/// it have to agree on.
+fn rounds<T, S: PartialEq>(
+    cache: &Cache,
+    entry: &Path,
+    key: &Key,
+    is_build: bool,
+    work: impl Fn() -> Result<T, String>,
+    of: impl Fn(&Result<T, String>) -> S,
+) -> Result<T, String> {
     let path = cache.bodies_path(entry, key);
     let mut settings = Vec::new();
     key.settings.iter().chain([&key.compiler]).for_each(|part| write(&mut settings, part.as_bytes()));
     let settings = Hasher::oneshot(&settings);
     let before = crate::json::mark();
     let mut skipped = None;
-    let mut known = std::fs::read(&path).ok().and_then(|bytes| Kept::read(&bytes));
-    for _ in 0..2 {
+    let known = std::fs::read(&path).ok().and_then(|bytes| Kept::read(&bytes));
+    let mut known = known.filter(|known| !is_build || known.plan.is_some()).map(Rc::new);
+    let mut read = Rc::default();
+    for round in 1.. {
         RUN.set(Some(Run {
             settings,
             std: crate::stdlib_root(),
-            known: known.take(),
+            known: known.clone(),
+            read: Rc::clone(&read),
             outlines: Vec::new(),
             around: NONE,
             needs: NONE,
             functions: Vec::new(),
-            skipped: false,
+            has_derives: false,
+            is_build,
+            plan: None,
+            skipped: HashSet::new(),
             is_same: false,
             again: false,
+            more: Vec::new(),
             end: End::Leave,
         }));
-        let result = check();
-        let run = RUN.take().expect("a check leaves its run");
+        let result = work();
+        let run = RUN.take().expect("the work leaves its run");
         // An error in the syntax or about a file can be there because of what
         // was skipped.
-        if run.again || run.skipped && !run.is_same {
+        if run.again || !run.skipped.is_empty() && !run.is_same {
+            crate::json::rewind(before);
+            if run.more.is_empty() || round >= ROUNDS {
+                known = None;
+            } else {
+                read = Rc::new(read.iter().copied().chain(run.more).collect());
+            }
+            continue;
+        }
+        if known.take().is_some() && crate::verifies_cache() {
+            skipped = Some(of(&result));
             crate::json::rewind(before);
             continue;
         }
-        if run.skipped && crate::verifies_cache() {
-            skipped = Some(crate::report_of(&result));
-            crate::json::rewind(before);
-            continue;
-        }
-        if skipped.is_some_and(|skipped| skipped != crate::report_of(&result)) {
+        if skipped.is_some_and(|skipped| skipped != of(&result)) {
             return Err(crate::wrong_cache(entry));
         }
-        // The next check does more work without them, and that is all.
+        // The next run does more work without them, and that is all.
         let _ = match run.end {
-            End::Leave => Ok(()),
-            End::Store => cache.store_bodies(&path, &Kept::render(run.around, run.needs, &run.outlines)),
+            End::Store if !is_build || result.is_ok() && run.plan.is_some() => {
+                let kept = Kept::render(run.around, run.needs, &run.outlines, run.plan.as_ref());
+                cache.store_bodies(&path, &kept)
+            }
             End::Remove => std::fs::remove_file(&path),
+            End::Leave | End::Store => Ok(()),
         };
         return result;
     }
-    unreachable!("a check that skips nothing has nothing to do again")
+    unreachable!("work that skips nothing has nothing to do again")
+}
+
+/// Whether this is a build that can leave a plan for the next one.
+pub fn is_planned() -> bool {
+    RUN.with_borrow(|run| run.as_ref().is_some_and(|run| run.is_build))
+}
+
+/// What the last build left, when only bodies changed since then, with the
+/// functions they are of.
+pub fn plan() -> Option<(Rc<Kept>, HashSet<Definition>)> {
+    RUN.with_borrow(|run| {
+        let run = run.as_ref().filter(|run| run.is_build && run.is_same)?;
+        Some((run.known.clone()?, run.changed()))
+    })
+}
+
+/// Leaves `plan` for the next build.
+pub fn keep(plan: Plan) {
+    RUN.with_borrow_mut(|run| {
+        if let Some(run) = run {
+            run.plan = Some(plan);
+        }
+    });
+}
+
+/// Starts the build again: with the bodies of `functions` too, or with every
+/// body when there are none.
+pub fn start_again(functions: &HashSet<Definition>) {
+    RUN.with_borrow_mut(|run| {
+        let Some(run) = run else { return };
+        run.again = true;
+        run.start_again(functions);
+    });
 }
 
 fn write(buffer: &mut Vec<u8>, bytes: &[u8]) {
@@ -245,18 +378,19 @@ fn functions(item: &Item) -> (&[FnDecl], bool) {
 /// bodies start, for [`note`].
 pub fn lex(name: &Path, source: &str, file: FileId, reporter: &mut Reporter) -> (Vec<Token>, Vec<Comment>, Vec<usize>) {
     RUN.with_borrow_mut(|run| {
-        let mut skipped = false;
+        let mut skipped = Vec::new();
+        let (outline, read) = run.as_ref().map(|run| (run.outlines.len(), run.read.clone())).unwrap_or_default();
         let known = run.as_ref().and_then(|run| {
             let (known_name, bodies) = run.known.as_ref()?.files.get(run.outlines.len())?;
             (*known_name == hash_of(name)).then_some(bodies)
         });
         let lexed = lex_around(source, file, reporter, &mut |index, start| {
-            let end = known?.get(index)?.end_in(source, start);
-            skipped |= end.is_some();
+            let end = known.filter(|_| !read.contains(&(outline, index)))?.get(index)?.end_in(source, start);
+            skipped.extend(end.map(|_| (outline, index)));
             end
         });
         if let Some(run) = run {
-            run.skipped |= skipped;
+            run.skipped.extend(skipped);
         }
         lexed
     })
@@ -273,7 +407,7 @@ pub fn note(name: &Path, source: &str, tokens: &[Token], starts: &[usize], modul
         let Some(run) = run else { return };
         let source = source.as_bytes();
         let mut around = Vec::new();
-        let mut bodies = vec![Body { hash: NONE, len: 0 }; starts.len()];
+        let mut bodies = vec![Body { hash: NONE, len: 0, is_alone: false }; starts.len()];
         let mut places = Vec::new();
         let mut rest = tokens;
         for (function, plain) in module.items.iter().flat_map(|item| {
@@ -324,7 +458,7 @@ pub fn is_same<'m>(modules: impl Iterator<Item = &'m Module>, inputs: &[Input]) 
         });
         run.around = Hasher::oneshot(&around);
         run.is_same = run.known.as_ref().is_some_and(|known| known.around == run.around);
-        if run.skipped && !run.is_same {
+        if !run.skipped.is_empty() && !run.is_same {
             return false;
         }
 
@@ -343,11 +477,12 @@ pub fn is_same<'m>(modules: impl Iterator<Item = &'m Module>, inputs: &[Input]) 
                 }
             }
         }
-        // The check runs the functions of the standard library that derive.
-        if has_derives {
-            run.functions.retain(|(outline, ..)| !run.outlines[*outline].is_std);
-        }
-        true
+        run.has_derives = has_derives;
+        // Lowering needs these, so there is no use in checking without them.
+        let plan = run.known.as_ref().filter(|_| run.is_build && run.is_same).and_then(|known| known.plan());
+        let needed = plan.map(|plan| plan.beside(&run.changed())).unwrap_or_default();
+        run.start_again(&needed);
+        run.more.is_empty()
     })
 }
 
@@ -357,7 +492,7 @@ pub fn needs_every_body() -> bool {
     RUN.with_borrow_mut(|run| {
         let Some(run) = run else { return false };
         run.end = End::Remove;
-        run.again = run.skipped;
+        run.again = !run.skipped.is_empty();
         run.again
     })
 }
@@ -374,7 +509,7 @@ pub fn checked(links: &paco_borrow::TaskLinks, reporter: &Reporter) -> bool {
             write(&mut needs, item.as_bytes());
         }
         run.needs = Hasher::oneshot(&needs);
-        if run.skipped && run.known.as_ref().is_none_or(|known| known.needs != run.needs) {
+        if !run.skipped.is_empty() && run.known.as_ref().is_none_or(|known| known.needs != run.needs) {
             run.again = true;
             return false;
         }
@@ -387,14 +522,13 @@ pub fn checked(links: &paco_borrow::TaskLinks, reporter: &Reporter) -> bool {
         }
         let mut alone = vec![Vec::new(); run.outlines.len()];
         for (outline, place, definition) in &run.functions {
-            if !said.contains(definition) && !links.functions().contains(definition) {
+            let is_run = run.has_derives && run.outlines[*outline].is_std;
+            if !is_run && !said.contains(definition) && !links.functions().contains(definition) {
                 alone[*outline].push(*place);
             }
         }
         for (outline, alone) in run.outlines.iter_mut().zip(alone) {
-            let mut kept = vec![Body { hash: NONE, len: 0 }; outline.bodies.len()];
-            alone.into_iter().for_each(|place| kept[place] = outline.bodies[place]);
-            outline.bodies = kept;
+            alone.into_iter().for_each(|place| outline.bodies[place].is_alone = outline.bodies[place].hash != NONE);
         }
         if run.end == End::Leave && !once_per_program && !reporter.has_errors() {
             run.end = End::Store;
