@@ -30,35 +30,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      code: ${{ steps.filter.outputs.code }}
-      matrix: ${{ steps.matrix.outputs.matrix }}
+      matrix: ${{ steps.areas.outputs.matrix }}
+      fmt: ${{ steps.areas.outputs.fmt }}
+      deny: ${{ steps.areas.outputs.deny }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - id: matrix
-        env:
-          OS: ${{ inputs.os || 'all' }}
-        run: |
-          all='[{"os":"ubuntu-latest","experimental":false,"full":true},{"os":"ubuntu-latest","experimental":false,"full":true,"llvm":true},{"os":"ubuntu-latest","experimental":false,"full":true,"llvm":true,"only":"conformance"},{"os":"ubuntu-latest","experimental":false,"full":true,"llvm":true,"only":"leaks and qemu"},{"os":"ubuntu-24.04-arm","experimental":false,"full":false},{"os":"macos-latest","experimental":false,"full":false},{"os":"windows-latest","experimental":false,"full":false}]'
-          matrix="$(jq -c --arg os "$OS" '[.[] | select(.os as $o | $os == "all" or (($os | split(" ") | index($o)) != null))] | {include: .}' <<< "$all")"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
-        id: filter
         with:
-          filters: |
-            code:
-              - 'compiler/**'
-              - 'runtime/**'
-              - 'stdlib/**'
-              - 'tests/**'
-              - 'scripts/**'
-              - 'rust-toolchain.toml'
-              - 'clippy.toml'
-              - '.github/workflows/**'
+          # The commit under test is a merge: its first parent is the branch it goes to.
+          fetch-depth: 2
+      # `main` runs everything after each merge, so what a rule leaves out is tested there.
+      - name: Choose the jobs that read what changed
+        id: areas
+        shell: bash
+        env:
+          IMAGES: ${{ inputs.os || 'all' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames HEAD^1 HEAD | scripts/ci_areas.py
+          else
+            scripts/ci_areas.py --all $IMAGES
+          fi | tee -a "$GITHUB_OUTPUT"
 
   compiler:
     name: Compiler workspace (${{ matrix.os }}${{ matrix.llvm && ', LLVM' || '' }}${{ matrix.only && format(', {0}', matrix.only) || '' }}${{ matrix.experimental && ', experimental' || '' }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.changes.outputs.matrix != ''
     runs-on: ${{ matrix.os }}
     # The same tests take twice as long on some of the hosted runners.
     timeout-minutes: 60
@@ -133,7 +129,7 @@ jobs:
         run: scripts/third_party_notices.py --check
 
       - name: Static link every std module (Linux)
-        if: runner.os == 'Linux' && !cancelled() && !matrix.only
+        if: runner.os == 'Linux' && !cancelled() && !matrix.llvm
         working-directory: .
         run: scripts/check_static_link.sh
 
@@ -157,13 +153,18 @@ jobs:
           while IFS= read -r setting; do export "$setting"; done <<< "$settings"
           cargo build --release --quiet --manifest-path runtime/Cargo.toml -p paco-runtime-ffi --target aarch64-unknown-linux-musl
 
-      # One job for all of the LLVM tests runs into the time limit, so the
-      # longest ones have rows of their own.
+      # The longest tests have LLVM rows of their own, which run them with Cranelift too. The other
+      # x86-64 Linux row repeats them only on `main`, but for qemu: a pull request has it only there.
       - name: Test
         if: ${{ !cancelled() && !matrix.only }}
         run: >-
           cargo test --workspace ${{ env.FEATURES }} --no-fail-fast
-          ${{ matrix.llvm && '-- --skip leak_check:: --skip backend_parity::aarch64_conformance --skip conformance::conformance_tests' || '' }}
+          ${{ (matrix.llvm || matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request') && '-- --skip leak_check:: --skip conformance::conformance_tests' || '' }}
+          ${{ matrix.llvm && '--skip backend_parity::aarch64_conformance' || '' }}
+
+      - name: Test (what the change affects)
+        if: ${{ !cancelled() && matrix.tests }}
+        run: cargo test --workspace --no-fail-fast -- ${{ matrix.tests }}
 
       - name: Test (conformance)
         if: ${{ !cancelled() && matrix.only == 'conformance' }}
@@ -229,7 +230,6 @@ jobs:
     if: contains(needs.changes.outputs.matrix, 'macos')
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -266,12 +266,16 @@ jobs:
         run: python3 scripts/check_std_scope.py
       - name: Compiler and runtime name hygiene
         run: python3 scripts/check_compiler_names.py
+      - name: The rules that choose the jobs
+        run: python3 scripts/ci_areas.py --check
       - name: VS Code grammar
         working-directory: editors/vscode
         run: npm ci --ignore-scripts && npm test
 
   fmt:
     name: Formatting
+    needs: changes
+    if: needs.changes.outputs.fmt == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -286,6 +290,8 @@ jobs:
 
   deny:
     name: Dependencies (${{ matrix.workspace }})
+    needs: changes
+    if: needs.changes.outputs.deny == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -303,11 +309,10 @@ jobs:
   # The one check `main` requires: required checks can't name the matrix jobs, since a skipped
   # matrix job reports a single check with its name unexpanded. `always()`, not `!cancelled()`:
   # a skipped required check counts as passed, so a cancelled run must report a failure.
-  # `cross-from-macos` is left out on purpose; it is `continue-on-error`.
   result:
     name: CI result
     if: always()
-    needs: [changes, compiler, docs, fmt, deny]
+    needs: [changes, compiler, cross-from-macos, docs, fmt, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
