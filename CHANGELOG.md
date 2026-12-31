@@ -69,6 +69,12 @@ prints it.
 - The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
   standard library, not a line of the program that has nothing to do with it
   ([#647](https://github.com/pacolang/paco/issues/647)).
+- An empty `Vec`, a `None` or an enum value kept in a variable first can be assigned to a
+  field and passed to a generic function, as the same value written there can
+  ([#686](https://github.com/pacolang/paco/issues/686)).
+- A function can return what `filter` or `find` leaves, `names.iter().filter(|n| ..)
+  .collect()`, with a closure that isn't `move`
+  ([#687](https://github.com/pacolang/paco/issues/687)).
 - A struct that holds a borrow can lend a local to its methods, when its type has no room
   for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
   caller ([#531](https://github.com/pacolang/paco/issues/531)).

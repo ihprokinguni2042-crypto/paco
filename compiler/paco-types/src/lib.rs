@@ -1,6 +1,6 @@
 //! Type checking for executable frontend features.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -5301,9 +5301,24 @@ fn solve_open_lets(
         known.extend(vars.map(|name| (name, Type::Unknown)));
     }
     let mut bound: HashMap<String, Type> = HashMap::new();
-    for (var, ty) in take_open_solutions() {
-        if unbound(&ty, &known).is_empty() {
-            bound.entry(var).or_insert(ty);
+    let mut found = take_open_solutions();
+    let mut next = 0;
+    while let Some((var, ty)) = found.get(next).cloned() {
+        next += 1;
+        if !unbound(&ty, &known).is_empty() {
+            continue;
+        }
+        match bound.get(&var) {
+            // Two uses of one variable: what one leaves open, the other may say.
+            Some(first) => {
+                unify_in_body(first, &ty, &mut HashMap::new());
+                let more = take_open_solutions().into_iter().filter(|solution| !found.contains(solution));
+                let more = more.collect::<Vec<_>>();
+                found.extend(more);
+            }
+            None => {
+                bound.insert(var, ty);
+            }
         }
     }
     let mut solved = NodeMap::new();
@@ -9975,10 +9990,13 @@ fn infer_assign(
     named::set_hint(value, target_ty.clone(), context);
     let value_ty = infer_expr(value, program, context, reporter);
     let value_ty = coerce(value, &target_ty, value_ty, program, context, reporter);
-    // The value decides what an open `let` left out (`let mut x = None; x = Some(1);`).
+    // Either side decides what an open `let` left out of the other
+    // (`let mut x = None; x = Some(1);`, `let rows = Vec::new(); self.rows = rows;`).
     let mut names = Vec::new();
     unbound_generics(&target_ty, &context.generics, program, &mut names);
-    let decided = names.iter().any(|name| is_open_var(name)) && unify_type(&target_ty, &value_ty, &mut HashMap::new());
+    unbound_generics(&value_ty, &context.generics, program, &mut names);
+    let decided =
+        names.iter().any(|name| is_open_var(name)) && unify_in_body(&target_ty, &value_ty, &mut HashMap::new());
     if let Some(diagnostic) = named::outlives(target, &value_ty, span, program, context) {
         reporter.push(diagnostic);
     } else if !decided && !named::decays_to(&value_ty, &target_ty) {
@@ -10214,7 +10232,7 @@ fn settle_operand(
     context: &mut FunctionContext<'_>,
     reporter: &mut Reporter,
 ) -> Type {
-    if !type_has_foreign_generic(&ty, &context.generics) || !unify_type(other, &ty, &mut HashMap::new()) {
+    if !type_has_foreign_generic(&ty, &context.generics) || !unify_in_body(other, &ty, &mut HashMap::new()) {
         return ty;
     }
     let settled = resolve_against_expected(other, ty, context);
@@ -11265,7 +11283,7 @@ fn nominal_generic_args(ty: &Type) -> &[Type] {
 /// when it's of another type, for the caller to report.
 fn resolve_against_expected(expected: &Type, actual: Type, context: &FunctionContext<'_>) -> Type {
     let mut substitutions = HashMap::new();
-    if !unify_type(expected, &actual, &mut substitutions) {
+    if !unify_in_body(expected, &actual, &mut substitutions) {
         return actual;
     }
     substitutions.retain(|name, _| !context.generics.contains_key(name));
@@ -11339,30 +11357,41 @@ fn unify_rigid(expected: &Type, actual: &Type, substitutions: &mut HashMap<Strin
     agreed
 }
 
+/// `unify_type` for two types that are both written in the function being
+/// checked, so its own type parameters stand for themselves on either side.
+fn unify_in_body(expected: &Type, actual: &Type, substitutions: &mut HashMap<String, Type>) -> bool {
+    let outer = BOTH_IN_BODY.replace(true);
+    let agreed = unify_type(expected, actual, substitutions);
+    BOTH_IN_BODY.set(outer);
+    agreed
+}
+
+thread_local! {
+    static BOTH_IN_BODY: Cell<bool> = const { Cell::new(false) };
+}
+
 fn unify_type(expected: &Type, actual: &Type, substitutions: &mut HashMap<String, Type>) -> bool {
+    let fixed = |name: &str| BOTH_IN_BODY.get() && is_own_param(name);
     match (expected, actual) {
+        (Type::Generic(expected), Type::Generic(actual)) if fixed(expected) && fixed(actual) => expected == actual,
+        (Type::Generic(own), Type::Generic(open)) | (Type::Generic(open), Type::Generic(own))
+            if fixed(own) && !is_atom(open) =>
+        {
+            bind_param(open, &Type::Generic(own.clone()), substitutions)
+        }
+        (Type::Generic(own), other) | (other, Type::Generic(own))
+            if fixed(own) && !matches!(other, Type::Dim(_) | Type::Generic(_)) =>
+        {
+            matches!(other, Type::Unknown | Type::Error | Type::Never)
+        }
         (Type::Generic(expected_name), Type::Generic(actual_name))
             if expected_name == actual_name && is_atom(expected_name) && !substitutions.contains_key(expected_name) =>
         {
             true
         }
-        (Type::Generic(name), _) if !is_atom(name) || substitutions.contains_key(name) => match substitutions.get(name)
-        {
-            Some(existing) if is_bound(name, existing) => {
-                let mut decayed = None;
-                let existing = existing.clone();
-                let agreed = rebinding_agrees_at(name, &existing, actual, &mut decayed, substitutions);
-                if let Some(decayed) = decayed {
-                    substitutions.insert(name.clone(), decayed);
-                }
-                agreed
-            }
-            _ => {
-                note_open_solution(name, actual);
-                substitutions.insert(name.clone(), actual.clone());
-                true
-            }
-        },
+        (Type::Generic(name), _) if !is_atom(name) || substitutions.contains_key(name) => {
+            bind_param(name, actual, substitutions)
+        }
         (_, Type::Generic(name)) if !is_atom(name) => match substitutions.get(name) {
             Some(existing) if is_bound(name, existing) => {
                 let existing = existing.clone();
@@ -11430,6 +11459,26 @@ fn unify_type(expected: &Type, actual: &Type, substitutions: &mut HashMap<String
         }
         (Type::Dim(_), _) | (_, Type::Dim(_)) => compatible(actual, expected),
         _ => compatible(actual, expected),
+    }
+}
+
+/// Binds the parameter `name` to `actual`, or compares it with what it's bound to.
+fn bind_param(name: &str, actual: &Type, substitutions: &mut HashMap<String, Type>) -> bool {
+    match substitutions.get(name) {
+        Some(existing) if is_bound(name, existing) => {
+            let mut decayed = None;
+            let existing = existing.clone();
+            let agreed = rebinding_agrees_at(name, &existing, actual, &mut decayed, substitutions);
+            if let Some(decayed) = decayed {
+                substitutions.insert(name.to_string(), decayed);
+            }
+            agreed
+        }
+        _ => {
+            note_open_solution(name, actual);
+            substitutions.insert(name.to_string(), actual.clone());
+            true
+        }
     }
 }
 
@@ -11507,7 +11556,7 @@ fn rebinding_agrees_at(
             unify_type(actual, existing, substitutions)
         }
         (Type::Generic(own), _) if is_own_param(own) => false,
-        _ => unify_type(existing, actual, substitutions),
+        _ => unify_in_body(existing, actual, substitutions),
     }
 }
 
