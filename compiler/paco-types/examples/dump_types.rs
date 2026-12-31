@@ -4,19 +4,20 @@
 
 use std::{fmt::Write as _, process::ExitCode};
 
-use paco_diag::Reporter;
+use paco_diag::{Diagnostic, Reporter};
 use paco_span::{SourceMap, Span};
 use paco_syntax::{ast::Module, lex::lex, parse::parse_unplaced};
 use paco_types::{Dim, Type, Written, written_types};
 
 /// The errors that `selfhost/` finds in a type so far.
-const PORTED: [&str; 12] = [
+const PORTED: [&str; 13] = [
     "PACO-E0306",
     "PACO-E0310",
     "PACO-E0316",
     "PACO-E0328",
     "PACO-E0329",
     "PACO-E0338",
+    "PACO-E0340",
     "PACO-E0347",
     "PACO-E0349",
     "PACO-E0361",
@@ -80,10 +81,16 @@ pub fn run(_command: &str, path: &str, source: &str, prelude: &Module) -> Result
     let mut found = Reporter::new();
     let types = written_types(&module, &[(String::new(), prelude)], &mut found);
     let mut ported = Reporter::new();
-    for diagnostic in found.diagnostics().iter().filter(|diagnostic| PORTED.contains(&diagnostic.code())) {
+    for diagnostic in found.diagnostics().iter().filter(|diagnostic| is_ported(diagnostic)) {
         ported.push(diagnostic.clone());
     }
     Ok(dump_types(&types) + &ported.emit_to_string(&sources))
+}
+
+/// Whether `selfhost/` reports it too. `PACO-E0340` is also what an argument
+/// that doesn't satisfy its parameter's bound has, which comes later.
+fn is_ported(diagnostic: &Diagnostic) -> bool {
+    PORTED.contains(&diagnostic.code()) && !diagnostic.primary().message.contains("`, required by `")
 }
 
 /// One type per line, in source order: `<start>..<end> <type>`. Below it, two
@@ -91,7 +98,8 @@ pub fn run(_command: &str, path: &str, source: &str, prelude: &Module) -> Result
 /// bound is `<start>..<end> <parameter>: <trait's identity>`, with each type in
 /// it on a line below: ` <type>` or ` <name> = <type>`. A `methods T: Trait`
 /// block is `<start>..<end> methods <target>: <trait's identity>`, with the same
-/// lines below.
+/// lines below, and one for each method that it defines, ` <name>: fn(..) -> <type>`,
+/// as the trait asks for it.
 fn dump_types(written: &[(Span, Written)]) -> String {
     let mut out = String::new();
     let dump_assoc = |out: &mut String, assoc: &[(String, Type)]| {
@@ -112,13 +120,16 @@ fn dump_types(written: &[(Span, Written)]) -> String {
                 }
                 dump_assoc(&mut out, assoc);
             }
-            Written::Impl { target, trait_id, args, assoc } => {
+            Written::Impl { target, trait_id, args, assoc, wanted } => {
                 let _ = writeln!(out, "methods {}: {trait_id}", target.name());
                 for arg in args {
                     out.push(' ');
                     dump_type(&mut out, arg);
                 }
                 dump_assoc(&mut out, assoc);
+                for (name, signature) in wanted {
+                    let _ = writeln!(out, " {name}: {signature}");
+                }
             }
         }
     }

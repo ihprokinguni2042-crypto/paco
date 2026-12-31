@@ -26,12 +26,14 @@ pub enum Written {
         assoc: Vec<(String, Type)>,
     },
     /// `methods target: Trait<args> { type Name = Type; .. }`, which overlaps
-    /// no block before it.
+    /// no block before it. `wanted` has the signature that the trait asks of
+    /// each method the block defines, `fn(&self) -> i64`.
     Impl {
         target: Type,
         trait_id: TraitId,
         args: Vec<Type>,
         assoc: Vec<(String, Type)>,
+        wanted: Vec<(String, String)>,
     },
 }
 
@@ -46,13 +48,21 @@ pub fn written_types(module: &Module, imports: &[(String, &Module)], reporter: &
         walk.item(item);
     }
     let mut written = walk.written;
+    let mut own = Vec::new();
     for block in trait_blocks(module) {
         let Some(info) = program.impl_header(block, true, reporter) else { continue };
+        // The walk reported the errors in the signatures.
+        program.collect_impl_methods(block, &info, &mut Reporter::new());
         if program.check_impl_home(&info, reporter) {
-            let ImplInfo { target, trait_id, args, assoc, span, .. } = info.clone();
-            written.push((span, Written::Impl { target, trait_id, args, assoc }));
+            own.push((block, info.clone()));
         }
         program.impls.push(info);
+    }
+    for (block, info) in own {
+        program.check_impl_members(block, &info, reporter);
+        let wanted = program.wanted_texts(block, &info);
+        let ImplInfo { target, trait_id, args, assoc, span, .. } = info;
+        written.push((span, Written::Impl { target, trait_id, args, assoc, wanted }));
     }
     written
 }
@@ -82,8 +92,7 @@ impl Program {
         }
         program.import_traits(imports);
         for block in imports.iter().flat_map(|(_, imported)| trait_blocks(imported)) {
-            let info = program.impl_header(block, false, &mut Reporter::new());
-            program.impls.extend(info);
+            program.collect_impl(block, false, &mut Reporter::new());
         }
         program.collect_types(module, &imported_shapes, &mut Reporter::new());
         program.collect_traits(module, &mut Reporter::new());
@@ -106,7 +115,7 @@ impl Walk<'_> {
 
     /// Lists and checks the bounds of `params`, some of those `env` has.
     fn bounds(&mut self, params: &[GenericParam], env: &HashMap<String, Type>) {
-        self.program.check_bounds_declared(params.iter().map(|param| &param.bounds), self.reporter);
+        self.program.check_bounds_declared(params.iter().map(|param| &param.bounds), env, self.reporter);
         for param in params {
             for (param_name, bounds) in self.program.resolve_bounds([param], env) {
                 for Bound { id, args, assoc } in bounds {
@@ -149,8 +158,11 @@ impl Walk<'_> {
             Item::Trait(decl) => {
                 let mut env = generic_substitutions(&ast::generic_names(&decl.generics));
                 env.insert("Self".to_string(), Type::Generic("Self".to_string()));
-                for default in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
-                    self.ty(default, &env);
+                for assoc in &decl.assoc_types {
+                    if let Some(default) = &assoc.default {
+                        self.ty(default, &env);
+                    }
+                    self.program.check_bounds_declared([&assoc.bounds], &env, self.reporter);
                 }
                 self.bounds(&decl.generics, &env);
                 for method in &decl.methods {

@@ -14,8 +14,8 @@ use paco_span::{Node, NodeId, Span};
 use paco_syntax::ast::{self, Expr, FnDecl, Item, MethodsBlock, Module, Ty};
 
 use super::{
-    Dim, FunctionContext, FunctionSig, Program, TraitInfo, Type, generic_substitutions, instantiate_ty, is_copy_type,
-    is_open_var, substitute_generics, target_type_name, ty_span,
+    Dim, FunctionContext, FunctionSig, ParamKind, Program, TraitInfo, Type, generic_substitutions, instantiate_ty,
+    is_copy_type, is_open_var, param_kinds, substitute_generics, target_type_name, ty_span,
 };
 
 /// The traits `satisfies` decides without a declaration, so a bound naming
@@ -103,6 +103,7 @@ pub fn trait_name(id: &str) -> &str {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TraitHead {
     generics: Vec<String>,
+    kinds: Vec<ParamKind>,
     assoc: Vec<String>,
     /// What the trait requires of its associated types, as written, and the
     /// module that wrote it (`import_qualifier`).
@@ -454,6 +455,7 @@ impl Program {
                 };
                 let head = TraitHead {
                     generics: ast::generic_names(&decl.generics),
+                    kinds: param_kinds(&decl.generics),
                     assoc: decl.assoc_types.iter().map(|assoc| assoc.name.clone()).collect(),
                     assoc_bounds: decl
                         .assoc_types
@@ -539,17 +541,7 @@ impl Program {
                 Ty::Generic { path, args, .. } => (path, args),
                 _ => return None,
             };
-            let mut resolved = Bound { id: self.trait_id(path)?, args: Vec::new(), assoc: Vec::new() };
-            for arg in args {
-                match arg {
-                    // `Self::Item` in a bound is the bounded type's.
-                    Ty::AssocBinding(name, ty, _) => {
-                        resolved.assoc.push((name.clone(), self.ty_from_ast(ty, env, &mut quiet)));
-                    }
-                    other => resolved.args.push(self.type_arg_from_ast(other, env, false, &mut quiet)),
-                }
-            }
-            Some(resolved)
+            Some(self.resolve_bound(self.trait_id(path)?, args, env, &mut quiet))
         });
         bounds.collect()
     }
@@ -598,11 +590,40 @@ impl Program {
         })
     }
 
+    fn resolve_bound(&self, id: TraitId, args: &[Ty], env: &HashMap<String, Type>, reporter: &mut Reporter) -> Bound {
+        let mut assoc = Vec::new();
+        let mut positional = Vec::new();
+        for arg in args {
+            match arg {
+                // `Self::Item` in a bound is the bounded type's.
+                Ty::AssocBinding(name, ty, _) => assoc.push((name.clone(), self.ty_from_ast(ty, env, reporter))),
+                other => positional.push(other),
+            }
+        }
+        let args = self.trait_args(&id, positional, env, reporter);
+        Bound { id, args, assoc }
+    }
+
+    /// The arguments written for the parameters of the trait `id`.
+    fn trait_args<'t>(
+        &self,
+        id: &str,
+        args: impl IntoIterator<Item = &'t Ty>,
+        env: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) -> Vec<Type> {
+        let kinds = self.trait_heads.get(id).map_or(&[][..], |head| &head.kinds);
+        let kinds = kinds.iter().copied().chain(std::iter::repeat(ParamKind::Type));
+        let args = args.into_iter().zip(kinds);
+        args.map(|(arg, kind)| self.generic_arg_from_ast(trait_name(id), kind, arg, env, false, reporter)).collect()
+    }
+
     /// Reports each bound in `params` that names no trait, gives one the wrong
-    /// number of arguments, or fixes an associated type it does not have.
+    /// arguments, or fixes an associated type it does not have.
     pub(crate) fn check_bounds_declared<'t>(
         &self,
         bounds: impl IntoIterator<Item = &'t Vec<Ty>>,
+        env: &HashMap<String, Type>,
         reporter: &mut Reporter,
     ) {
         for bounds in bounds {
@@ -620,6 +641,7 @@ impl Program {
                 let Some(head) = self.trait_heads.get(&id) else { continue };
                 let positional = args.iter().filter(|arg| !matches!(arg, Ty::AssocBinding(..))).count();
                 self.check_generic_arity(name, head.generics.len(), positional, span, reporter);
+                self.resolve_bound(id, args, env, reporter);
                 for arg in args {
                     if let Ty::AssocBinding(assoc, _, span) = arg
                         && !head.assoc.contains(assoc)
@@ -848,7 +870,7 @@ impl Program {
         let id = self.trait_id(path)?;
         let expected = self.trait_heads.get(&id).map_or(0, |head| head.generics.len());
         self.check_generic_arity(trait_name(&id), expected, args.len(), span, reporter);
-        let args = args.iter().map(|arg| self.type_arg_from_ast(arg, generics, false, reporter)).collect();
+        let args = self.trait_args(&id, args, generics, reporter);
         Some(Bound { id, args, assoc: Vec::new() })
     }
 
@@ -891,20 +913,26 @@ impl Program {
     /// recorded.
     pub(crate) fn collect_impl(&mut self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) {
         let Some(info) = self.impl_header(block, own, reporter) else { return };
-        let assoc = info.assoc.clone();
-        let target = info.target.clone();
-        let type_name = if paco_syntax::defaults::is_default_block(block) {
-            let owner = default_owner(&info.trait_id);
+        self.collect_impl_methods(block, &info, reporter);
+        if paco_syntax::defaults::is_default_block(block) {
             self.defaults.push(info);
-            owner
         } else {
             self.impls.push(info);
-            target_type_name(&target).expect("`impl_header` accepted the target")
+        }
+    }
+
+    /// Records the signature of each method of `block`, whose header is `info`.
+    pub(crate) fn collect_impl_methods(&mut self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
+        let ImplInfo { target, assoc, .. } = info;
+        let type_name = if paco_syntax::defaults::is_default_block(block) {
+            default_owner(&info.trait_id)
+        } else {
+            target_type_name(target).expect("`impl_header` accepted the target")
         };
         for method in &block.methods {
             let key = format!("{type_name}::{}", method.name);
-            let bounds = self.record_bounds(key, &block.generics, method, Some(&target), &assoc);
-            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, &assoc, reporter);
+            let bounds = self.record_bounds(key, &block.generics, method, Some(target), assoc);
+            let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, assoc, reporter);
             self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
             if ast::base_method_name(&method.name) == method.name {
                 let reason = "is of a qualified block, not the type's own";
@@ -953,7 +981,7 @@ impl Program {
             }
             return None;
         };
-        let args: Vec<Type> = args.iter().map(|arg| self.type_arg_from_ast(arg, &env, false, reporter)).collect();
+        let args = self.trait_args(&trait_id, args, &env, reporter);
         let head = self.trait_heads.get(&trait_id).cloned().unwrap_or_default();
         let known = head.known || is_native(&trait_id);
         if own {
@@ -1061,7 +1089,7 @@ impl Program {
         is_own
     }
 
-    fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
+    pub(crate) fn check_impl_members(&self, block: &MethodsBlock, info: &ImplInfo, reporter: &mut Reporter) {
         let Some(declared) = self.trait_info(&info.trait_id) else { return };
         let name = trait_name(&info.trait_id);
         let mut fail = |span: Span, message: String| reporter.push(Diagnostic::error("PACO-E0340", span, message));
@@ -1119,6 +1147,18 @@ impl Program {
                 );
             }
         }
+    }
+
+    /// What the trait of `info` asks of each method of `block`, by its name.
+    pub(crate) fn wanted_texts(&self, block: &MethodsBlock, info: &ImplInfo) -> Vec<(String, String)> {
+        let Some(declared) = self.trait_info(&info.trait_id) else { return Vec::new() };
+        let assoc = |assoc: &str| self.impl_assoc(info, &info.target, assoc, &HashMap::new());
+        let methods = block.methods.iter().filter_map(|method| {
+            let name = ast::base_method_name(&method.name);
+            let wanted = self.wanted(declared, name, &info.target, &info.args, &assoc)?;
+            Some((name.to_string(), signature_text(&wanted)))
+        });
+        methods.collect()
     }
 
     /// Whether the `next` of an `Iter` block lends from the iterator.
@@ -1997,5 +2037,7 @@ fn signature_text(signature: &FunctionSig) -> String {
     let params: Vec<String> = receiver.into_iter().chain(signature.params.iter().map(Type::name)).collect();
     let result =
         if signature.return_ty == Type::Unit { String::new() } else { format!(" -> {}", signature.return_ty.name()) };
-    format!("fn({}){result}", params.join(", "))
+    let is_unsafe = if signature.requires_unsafe { "unsafe " } else { "" };
+    let is_comptime = if signature.requires_comptime { "comptime " } else { "" };
+    format!("{is_unsafe}{is_comptime}fn({}){result}", params.join(", "))
 }

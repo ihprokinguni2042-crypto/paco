@@ -63,14 +63,21 @@ pub struct Bound {
 /// What is known of a trait before any type is resolved.
 struct TraitHead {
     generics: Vec<string>,
+    kinds: Vec<ParamKind>,
     assoc: Vec<string>,
+    /// What the trait requires of its associated types, as written.
+    assoc_bounds: Vec<(string, Vec<ast::Ty>)>,
 
     fn declared(decl: &ast::TraitDecl) -> TraitHead {
         let mut assoc: Vec<string> = Vec::new();
+        let mut assoc_bounds: Vec<(string, Vec<ast::Ty>)> = Vec::new();
         for declared in &decl.assoc_types {
             assoc.push(declared.name.clone());
+            if !declared.bounds.is_empty() {
+                assoc_bounds.push((declared.name.clone(), declared.bounds.clone()));
+            }
         }
-        TraitHead { generics: ast::generic_names(&decl.generics), assoc }
+        TraitHead { generics: ast::generic_names(&decl.generics), kinds: param_kinds(&decl.generics), assoc, assoc_bounds }
     }
 }
 
@@ -81,7 +88,11 @@ pub struct Program {
     traits: Map<string, TraitInfo>,
     /// By identity. A prelude trait that is not `pub` has none.
     trait_heads: Map<string, TraitHead>,
+    /// What each trait in `trait_heads` asks of a type.
+    trait_sigs: Map<string, TraitSigs>,
     impls: Vec<ImplInfo>,
+    /// The methods of the blocks in `impls`, by `method_key`.
+    impl_sigs: Map<string, FunctionSig>,
     /// The structs and enums the module being checked declares.
     own_types: Set<string>,
 
@@ -92,7 +103,9 @@ pub struct Program {
             enums: Map::new(),
             traits: Map::new(),
             trait_heads: Map::new(),
+            trait_sigs: Map::new(),
             impls: Vec::new(),
+            impl_sigs: Map::new(),
             own_types: Set::new()
         };
         program.register_prelude_structs();
@@ -109,9 +122,11 @@ pub struct Program {
         program.collect_trait_heads(module_, prelude);
         let imported = program.import_type_shapes(prelude);
         program.import_traits(prelude);
+        program.collect_trait_sigs(prelude, "");
         program.import_impls(prelude);
         program.collect_types(module_, &imported);
         program.collect_traits(module_);
+        program.collect_trait_sigs(module_, "self::");
         program
     }
 

@@ -159,3 +159,205 @@ methods View<5>: Source<Missing> {}
 methods string: Display {}
 
 methods Vec<bool>: Default {}
+
+trait Asks<T, const N: i64> {
+    type Out;
+    type Seen;
+
+    fn give(&self, by: T, more: &[]T) -> Self::Out;
+
+    fn see(&mut self, all: Option<(Self::Seen, [T; N])>);
+
+    fn both<U>(self, x: U, y: fn(Self) -> T) -> (U, Row<N + 1>);
+
+    fn make() -> Self;
+
+    fn given(&self) -> i64 {
+        1
+    }
+}
+
+struct Row<const N: i64> {
+}
+
+struct Asked<A> {
+    a: A,
+}
+
+/// Every associated type comes from a method.
+methods<A, const M: i64> Asked<A>: Asks<Vec<A>, M> {
+    fn give(&self, by: Vec<A>, more: &[]Vec<A>) -> Option<A> {
+        None
+    }
+
+    fn see(&mut self, all: Option<(&A, [Vec<A>; M])>) {}
+
+    fn both<V>(self, x: V, y: fn(Asked<A>) -> Vec<A>) -> (V, Row<M + 1>) {
+        loop {}
+    }
+
+    fn make() -> Self {
+        loop {}
+    }
+}
+
+/// The dimension stays a parameter.
+methods<const M: i64> Row<M>: Asks<i64, M> {
+    type Out = Self;
+    type Seen = bool;
+
+    fn give(&self, by: i64, more: &[]i64) -> Self::Out {
+        loop {}
+    }
+
+    fn see(&mut self, all: Option<(bool, [i64; M])>) {}
+
+    fn both<V>(self, x: V, y: fn(Row<M>) -> i64) -> (V, Row<1 + M>) {
+        loop {}
+    }
+
+    fn make() -> Row<M> {
+        loop {}
+    }
+
+    fn given(&self) -> i64 {
+        2
+    }
+}
+
+/// None of these is what the trait declares.
+methods<const M: i64> i64: Asks<i64, M> {
+    type Out = i64;
+    type Seen = i64;
+
+    fn give(&mut self, by: i64, more: &[]i64) -> i64 {
+        1
+    }
+
+    fn see(&mut self, all: Option<(i64, [i64; 3])>) {}
+
+    fn both(self, x: i64, y: fn(i64) -> i64) -> (i64, Row<3>) {
+        loop {}
+    }
+
+    unsafe fn make() -> i64 {
+        1
+    }
+
+    fn given(self) -> i64 {
+        1
+    }
+}
+
+methods<const M: i64> bool: Asks<i64, M> {
+    type Out = i64;
+    type None = i64;
+
+    fn give(&self, by: i64, more: &[]i64) -> i64 {
+        1
+    }
+
+    fn other(&self) {}
+}
+
+methods<const M: i64> char: Asks<i64, M> {
+    type Out = i64;
+
+    fn give(&self, by: i64, more: &[]i64) -> i64 {
+        1
+    }
+
+    fn see(&mut self, all: Option<i64>) {}
+
+    fn both<U>(self, x: U, y: fn(char) -> i64) -> (U, Row<M + 1>) {
+        loop {}
+    }
+
+    fn make() -> char {
+        'a'
+    }
+}
+
+trait Twice {
+    type Item;
+
+    fn one(&self) -> Self::Item;
+
+    fn two(&self) -> Self::Item;
+}
+
+/// Two methods mention `Item`, so neither gives it.
+methods char: Twice {
+    fn one(&self) -> i64 {
+        1
+    }
+
+    fn two(&self) -> i64 {
+        1
+    }
+}
+
+trait Items {
+    fn items(&self) -> Generator<i64>;
+}
+
+methods char: Items {
+    iter fn items(&self) -> i64 {
+        yield 1;
+    }
+}
+
+methods bool: Items {
+    comptime fn items(&self) -> Generator<i64> {
+        loop {}
+    }
+}
+
+/// A trait's constant parameter takes a number.
+trait Sized<const N: i64> {
+    fn all(&self) -> [i64; N];
+}
+
+methods Row<4>: Sized<3> {
+    fn all(&self) -> [i64; 3] {
+        [1, 2, 3]
+    }
+}
+
+methods Row<5>: Sized<3> {
+    fn all(&self) -> [i64; 2] {
+        [1, 2]
+    }
+}
+
+methods Row<6>: Sized<bool> {
+    fn all(&self) -> [i64; 2] {
+        [1, 2]
+    }
+}
+
+fn three<T: Sized<3>, U: Sized<bool>, V: Shows<3>>(x: &T, y: &U) {}
+
+fn unknown<T: Shows<Missing>, U: Gives<Item = Missing>, V: Shows<T::Item>>(x: &T) {}
+
+methods<T: Shows<Lost>, dim D> Asked<T> {
+    fn inner<U: Shows<Vec<Self>>, V: Sized<D>>(&self, x: U) {}
+}
+
+trait Shows<T> {
+    fn shows(&self) -> T;
+}
+
+trait Gives {
+    type Item;
+
+    fn gives<U: Shows<Self::Item>, V: Shows<Gone>>(&self, x: U);
+}
+
+/// A trait's bounds on its associated types are the parameter's too.
+trait Graph<E> {
+    type Node: Shows<Self> + Source<E, Self::Edge>;
+    type Edge: Nope + Shows<Gone>;
+}
+
+fn walk<G: Graph<bool>>(graph: &G, start: G::Node) where G::Node: Shows<G> + Eq + Clone {}
