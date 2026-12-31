@@ -66,6 +66,14 @@ prints it.
 
 ### Fixed
 
+- A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
+  another iterator gives can be used again after it went into a tuple or an array
+  ([#696](https://github.com/pacolang/paco/issues/696)).
+- A closure can build an empty collection for a generic function:
+  `found.unwrap_or_else(|| Vec::new())`
+  ([#697](https://github.com/pacolang/paco/issues/697)).
+- An unknown method in a chain is one error. The closures and fields that came after it
+  were reported too ([#698](https://github.com/pacolang/paco/issues/698)).
 - The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
   standard library, not a line of the program that has nothing to do with it
   ([#647](https://github.com/pacolang/paco/issues/647)).

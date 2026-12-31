@@ -3408,7 +3408,7 @@ fn consume_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, repo
             if moves_borrowed_self(expr, program, state) {
                 check_expr(expr, program, state, reporter);
                 report_move_out_of_place(expr, "behind a borrow", reporter);
-            } else if state.get(expr).is_some_and(|binding| binding.copy) {
+            } else if state.get(expr).is_some_and(|binding| binding.copy) || reads_copy(expr, program, state) {
                 check_expr(expr, program, state, reporter);
             } else if let Some(id) = state.id(expr) {
                 consume_local(id, *span, state, reporter);
@@ -4903,6 +4903,12 @@ fn type_is_copy(ty: &paco_types::Type, copy_names: &HashSet<String>) -> Option<b
 
 fn typed_copy(expr: &Expr, program: &Program, state: &OwnershipState) -> Option<bool> {
     type_is_copy(program.expr_types.get(expr)?, &state.copy_names)
+}
+
+/// Whether the type checker says that `expr` copies. A binding made by a
+/// pattern, as in `for i in 1..=3`, may not have a type of its own here.
+fn reads_copy(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
+    typed_copy(expr, program, state) == Some(true)
 }
 
 fn expr_is_copy(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {

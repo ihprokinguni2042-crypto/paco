@@ -7302,9 +7302,13 @@ fn infer_closure(
         ret = closure_return(body, ret, program, &inner, reporter);
     } else if ret == Type::Never {
         for_each_exit(body, &mut |_| ret = expected_return.clone());
-    } else if has_unbound_variant_param(&ret) {
-        ret = resolve_against_expected(&expected_return, ret, &inner);
-        recache(program, body, &ret);
+    } else if has_unbound_variant_param(&ret) || type_has_foreign_generic(&ret, &inner.generics) {
+        let open = separate_open_params(ret.clone(), program, &mut inner);
+        let settled = resolve_against_expected(&expected_return, open.clone(), &inner);
+        if settled != open {
+            recache(program, body, &settled);
+            ret = settled;
+        }
     }
     let captures = captures::of_closure(body, is_move, program, &inner);
     program.captures.borrow_mut().insert(expr, captures);
@@ -8008,6 +8012,23 @@ fn infer_slice_method(
     }
 }
 
+/// Checks the arguments of a call on a value whose type is already an error.
+/// What it would give a closure went with that type.
+fn infer_args_of_unknown(
+    args: &[Expr],
+    program: &Program,
+    context: &mut FunctionContext<'_>,
+    reporter: &mut Reporter,
+) -> Type {
+    for arg in args {
+        if let Expr::Closure { params, .. } = arg {
+            context.closure_params.get_or_insert_with(arg, || vec![Type::Error; params.len()]);
+        }
+        infer_expr(arg, program, context, reporter);
+    }
+    Type::Error
+}
+
 #[allow(clippy::too_many_arguments)]
 fn infer_method_call(
     call: &Expr,
@@ -8047,8 +8068,7 @@ fn infer_method_call(
         return infer_pointer_method(&receiver_ty, *mutable, pointee, method, args, span, program, context, reporter);
     }
     if receiver_ty == Type::Error {
-        args.iter().for_each(|arg| drop(infer_expr(arg, program, context, reporter)));
-        return Type::Error;
+        return infer_args_of_unknown(args, program, context, reporter);
     }
     let Some(type_name) = target_type_name(&receiver_ty) else {
         if let Type::Generic(name) = &receiver_ty {
@@ -9460,6 +9480,9 @@ fn infer_field(
     let base_ty = cells::field_base(base, program.see_through_all(base, written_ty.clone()), program);
     if field == offered::CURSOR {
         program.offer(offered::of_value(&written_ty, &base_ty, program, context));
+        return Type::Error;
+    }
+    if *strip_borrows(&base_ty) == Type::Error {
         return Type::Error;
     }
     let Some(fields) = instantiated_struct_fields(&base_ty, program, reporter) else {
