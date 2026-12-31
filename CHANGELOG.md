@@ -62,6 +62,9 @@ prints it.
 
 ### Fixed
 
+- A loop over a reference that a local holds, as in `if let Some(names) = found { for name
+  in names { .. } }`, can keep the items after the local is gone: they borrow what the
+  reference points to ([#679](https://github.com/pacolang/paco/issues/679)).
 - A struct that holds a borrow can lend a local to its methods, when its type has no room
   for a borrow of that local: a parser that borrows its source can fill a `Vec` of its
   caller ([#531](https://github.com/pacolang/paco/issues/531)).

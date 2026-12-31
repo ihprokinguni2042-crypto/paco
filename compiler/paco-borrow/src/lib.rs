@@ -1047,7 +1047,8 @@ struct Owner {
     path: Vec<String>,
     /// The local holding the `&mut` that the borrow went through. It is `id`
     /// itself for the part of that local's referent that is borrowed, which
-    /// stays borrowed only while the local is used and may outlive it.
+    /// stays borrowed only while the local is used and may outlive it. That
+    /// local may also hold a `&`, when what it points to is no local here.
     via: Option<LocalId>,
 }
 
@@ -1075,8 +1076,8 @@ impl Owner {
         self.via.is_some() && self.via == other.via && self.id != self.via
     }
 
-    /// Whether this is what a `&mut` local points to, not the local: a borrow
-    /// of it may outlive the local.
+    /// Whether this is what a reference local points to, not the local: a
+    /// borrow of it may outlive the local.
     fn is_referent(&self) -> bool {
         self.id.is_some() && self.id == self.via
     }
@@ -4183,6 +4184,13 @@ fn held_borrow_origins(
         } else {
             borrow_origins_from_expr(receiver, program, state)
         };
+        // `&self` lends the `&mut` a receiver is or holds as shared, unless the
+        // result may give it back, as a lock's guard does.
+        if matches!(signature.params.first(), Some(Ty::Borrow { mutable: false, .. }))
+            && expr_ty(call, program, state).is_some_and(|ty| !ty_may_hold_mutable_borrow(&ty, program))
+        {
+            origins.iter_mut().for_each(|origin| origin.mutable = false);
+        }
         origins.extend(lent_by_receiver(receiver, method, signature, program, state));
         origins
     });
@@ -4232,8 +4240,8 @@ fn lent_by_receiver(
         (None, _) if matches!(receiver, Expr::Borrow { expr, .. } if place_root(expr).is_some()) => Vec::new(),
         (None, _) if !takes_mut && is_static_string(receiver, program, state) => Vec::new(),
         (None, _) => vec![(Owner::temporary(), mutable)],
-        (Some(root), _) if matches!(expr_ty(root, program, state), Some(Ty::Borrow { .. })) => {
-            borrow_owners(receiver, mutable, state)
+        (Some(root), _) if places::is_reference(root, program, state) => {
+            places::owners_behind(receiver, borrow_owners(receiver, mutable, state), program, state)
         }
         (Some(_), _) => state.place(receiver).map(|owner| (owner, mutable)).into_iter().collect(),
     };

@@ -1,0 +1,59 @@
+struct Written { args: Option<&Vec<string>>, }
+
+/// What `args` points to belongs to the caller, so its items outlive `args`.
+fn from_pattern(bound: &Written) -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    if let Some(args) = bound.args {
+        for arg in args {
+            kept.push(arg);
+        }
+    }
+    kept.len()
+}
+
+fn from_inner_local(names: &Vec<string>) -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    {
+        let inner = names;
+        for name in inner.iter() {
+            kept.push(name);
+        }
+    }
+    kept.len()
+}
+
+fn from_exclusive(names: &mut Vec<string>) -> i64 {
+    let mut kept: Vec<&string> = Vec::new();
+    {
+        let inner: &mut Vec<string> = &mut *names;
+        for name in inner.iter() {
+            kept.push(name);
+        }
+    }
+    kept.len()
+}
+
+fn main() {
+    let mut names: Vec<string> = Vec::new();
+    names.push("a".clone());
+    names.push("b".clone());
+    print(from_pattern(&Written { args: Some(&names) }));
+    print(from_inner_local(&names));
+    print(from_exclusive(&mut names));
+
+    let found = Some(&names);
+    let mut kept: Vec<&string> = Vec::new();
+    if let Some(inner) = found {
+        for name in inner {
+            kept.push(name);
+        }
+    }
+    print(kept[1]);
+
+    let whole: &mut Vec<string> = &mut names;
+    let mut shared: Vec<&string> = Vec::new();
+    for name in whole.iter() {
+        shared.push(name);
+    }
+    print(shared[0]);
+}

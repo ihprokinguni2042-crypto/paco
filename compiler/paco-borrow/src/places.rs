@@ -2,7 +2,7 @@
 //! of a place borrows.
 
 use super::{
-    BorrowOrigin, Expr, OwnershipState, Program, Span, Ty, UnaryOp, borrow_origins_from_expr,
+    BorrowOrigin, Expr, Owner, OwnershipState, Program, Span, Ty, UnaryOp, borrow_origins_from_expr,
     borrow_owners_or_temporary, expr_ty, extend_place_path, is_unique_borrow, kept_origins, place_root,
     ty_may_hold_borrow,
 };
@@ -16,7 +16,7 @@ fn place_base(expr: &Expr) -> Option<&Expr> {
     }
 }
 
-fn is_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
+pub(super) fn is_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
     matches!(program.expr_types.get(expr), Some(paco_types::Type::Borrow { .. }))
         || matches!(expr_ty(expr, program, state), Some(Ty::Borrow { .. }))
 }
@@ -69,8 +69,41 @@ pub(super) fn receiver_borrow_origins(
     program: &Program,
     state: &OwnershipState,
 ) -> Vec<BorrowOrigin> {
-    origins_behind(Some(receiver), program, state)
-        .unwrap_or_else(|| place_borrow_origins(receiver, mutable, span, program, state))
+    if let Some(origins) = origins_behind(Some(receiver), program, state) {
+        return origins;
+    }
+    let mut origins = place_borrow_origins(receiver, mutable, span, program, state);
+    if reads_reference(receiver, program, state) {
+        origins.iter_mut().for_each(|origin| leave_reference(&mut origin.owner, receiver, state));
+    }
+    origins
+}
+
+/// The `owners` of a borrow taken through the place `expr`, which starts from a
+/// reference.
+pub(super) fn owners_behind(
+    expr: &Expr,
+    mut owners: Vec<(Owner, bool)>,
+    program: &Program,
+    state: &OwnershipState,
+) -> Vec<(Owner, bool)> {
+    if reads_reference(expr, program, state) {
+        owners.iter_mut().for_each(|(owner, _)| leave_reference(owner, expr, state));
+    }
+    owners
+}
+
+fn reads_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
+    place_root(expr).is_some_and(|root| is_reference(root, program, state))
+}
+
+/// Makes `owner` what the local that `expr` starts from points to, when it is
+/// that local. The caller owns what such a reference points to, so a borrow of
+/// it outlives the local.
+fn leave_reference(owner: &mut Owner, expr: &Expr, state: &OwnershipState) {
+    if owner.id.is_some() && owner.id == place_root(expr).and_then(|root| state.id(root)) {
+        owner.via = owner.id;
+    }
 }
 
 /// The origins that a method's receiver adds to those of its own value, when
