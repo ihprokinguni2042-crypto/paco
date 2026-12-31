@@ -7,7 +7,7 @@ use std::{fmt::Write as _, process::ExitCode};
 use paco_diag::Reporter;
 use paco_resolve::{Locals, resolve_locals, resolve_module};
 use paco_span::SourceMap;
-use paco_syntax::{lex::lex, parse::parse_module};
+use paco_syntax::{lex::lex, parse::parse_unplaced};
 
 #[allow(dead_code, reason = "the differential test includes this file as a module and calls `run`")]
 fn main() -> ExitCode {
@@ -43,7 +43,7 @@ pub fn run(command: &str, path: &str, source: &str) -> Result<String, String> {
     let mut reporter = Reporter::new();
     let tokens = lex(source, file, &mut reporter);
     let mut text = String::new();
-    if let Ok(module) = parse_module(&tokens, &mut reporter) {
+    if let Ok(module) = parse_unplaced(&tokens, &mut reporter) {
         if command == "resolve" {
             let _ = resolve_module(&module, &mut reporter);
         } else {

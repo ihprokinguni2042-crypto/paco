@@ -8,7 +8,7 @@ use paco_diag::Reporter;
 use paco_match::{Constructor, Shape, Signature, analyze_match, empty_range, missed_by};
 use paco_span::SourceMap;
 use paco_syntax::ast::{EnumDecl, Expr, Item, Literal, MatchArm, Module, Pat, VariantFields, Visit, walk_expr};
-use paco_syntax::{lex::lex, parse::parse_module};
+use paco_syntax::{lex::lex, parse::parse_unplaced};
 
 #[allow(dead_code, reason = "the differential test includes this file as a module and calls `run`")]
 fn main() -> ExitCode {
@@ -43,7 +43,7 @@ pub fn run(_command: &str, path: &str, source: &str) -> Result<String, String> {
     let file = sources.add_file(path, source);
     let mut reporter = Reporter::new();
     let tokens = lex(source, file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter);
+    let module = parse_unplaced(&tokens, &mut reporter);
     match module {
         Ok(module) if !reporter.has_errors() => Ok(dump_matches(&module)),
         _ => Err(reporter.emit_to_string(&sources)),
