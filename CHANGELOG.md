@@ -12,8 +12,11 @@ prints it.
 
 - After an edit in the body of a function, `paco build` and `paco run` check and compile
   only that function and the ones that share its machine code file. With 4,000
-  functions, a build takes about 210 ms instead of 780. Not on macOS yet
+  functions, a build takes about 210 ms instead of 780
   ([#647](https://github.com/pacolang/paco/issues/647)).
+- On macOS, an edit that adds a line no longer compiles every function below it again, and
+  `paco build` writes the lines that a backtrace shows without running `dsymutil`
+  ([#670](https://github.com/pacolang/paco/issues/670)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they

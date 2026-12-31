@@ -2304,9 +2304,8 @@ fn compile_again(
     key: &cache::Key,
 ) -> Result<Compilation, String> {
     let work = || compile(file, options.clone(), output);
-    // Another backend makes one object of the whole program, and the lines of a
-    // Mach-O are in the objects with its code.
-    let has_groups = options.backend == BackendChoice::Cranelift && !options.release && !cfg!(target_os = "macos");
+    // Another backend makes one object of the whole program.
+    let has_groups = options.backend == BackendChoice::Cranelift && !options.release;
     let Some(cache) = cache.filter(|_| has_groups) else { return work() };
     let mut key = key.clone();
     key.settings.push("plan".to_string());
@@ -2471,7 +2470,7 @@ fn compile_parsed_module(
     let target = paco_mir::Target { triple: Some(triple.clone()), profile };
     let last = last.as_ref().and_then(|(kept, _)| kept.plan());
     let program = CodeInput { layouts: &layouts, sources: &sources, bodies: &bodies, target: &target, output };
-    let objects = write_object_files(backend, externs, &program, outline, last)?;
+    let objects = write_object_files(backend, &externs, &program, outline, last)?;
 
     let link_request = collect_link_request(&modules, search_dirs);
     let links_more =
@@ -2487,7 +2486,7 @@ fn compile_parsed_module(
             extra_search_dirs: &link_request.search_dirs,
             target: &triple,
             sysroot: sysroot.as_deref(),
-            debug: profile == paco_mir::Profile::Debug,
+            debug: profile == paco_mir::Profile::Debug && objects.lines.is_none(),
             strip: strip_of(release, symbols),
         },
     )?;
@@ -2508,14 +2507,20 @@ fn strip_of(release: bool, symbols: bool) -> paco_link::Strip {
     }
 }
 
-/// Links the program and removes the objects that aren't in the cache.
-fn link_objects(objects: &ObjectFiles, request: &paco_link::LinkRequest<'_>) -> Result<(), String> {
+/// Links the program, writes its lines when no object has them, and removes the
+/// objects that aren't in the cache.
+fn link_objects(objects: &ObjectFiles<'_>, request: &paco_link::LinkRequest<'_>) -> Result<(), String> {
     let result = paco_link::link_program(request)
         .map_err(|error| if error.starts_with("error[") { error } else { format!("link error: {error}") });
     for path in &objects.temporary {
         let _ = fs::remove_file(path);
     }
     result?;
+    if let Some(lines) = &objects.lines {
+        let failed = |error: std::io::Error| format!("failed to write debug info: {error}");
+        let lines = lines.write(&fs::read(request.output).map_err(failed)?)?;
+        fs::write(cache::debug_file(request.output), lines).map_err(failed)?;
+    }
     LINKS.with(|links| links.set(links.get() + 1));
     Ok(())
 }
@@ -2569,13 +2574,15 @@ fn resolve_link_target(
 
 /// The object files of a program, in the order they are linked in.
 #[derive(Default)]
-struct ObjectFiles {
+struct ObjectFiles<'a> {
     all: Vec<PathBuf>,
     /// The ones that aren't in the cache, to remove after linking.
     temporary: Vec<PathBuf>,
+    /// The lines to write next to the binary, when no object has them.
+    lines: Option<paco_codegen_cranelift::Lines<'a>>,
 }
 
-impl ObjectFiles {
+impl ObjectFiles<'_> {
     fn write(&mut self, path: PathBuf, bytes: &[u8]) -> Result<(), String> {
         fs::write(&path, bytes).map_err(|error| format!("failed to write object file: {error}"))?;
         self.all.push(path.clone());
@@ -2593,17 +2600,17 @@ struct CodeInput<'a> {
     output: &'a std::path::Path,
 }
 
-fn write_object_files(
+fn write_object_files<'a>(
     backend: BackendChoice,
-    externs: Vec<(String, Vec<paco_types::Type>, paco_types::Type)>,
-    program: &CodeInput<'_>,
+    externs: &'a [paco_codegen_cranelift::Extern],
+    program: &CodeInput<'a>,
     outline: Option<plan::Outline>,
     last: Option<&plan::Plan>,
-) -> Result<ObjectFiles, String> {
+) -> Result<ObjectFiles<'a>, String> {
     if backend == BackendChoice::Cranelift {
-        return write_groups(&externs, program, outline, last);
+        return write_groups(externs, program, outline, last);
     }
-    let object = llvm_object(externs, program.layouts, program.sources, program.bodies, program.target);
+    let object = llvm_object(externs.to_vec(), program.layouts, program.sources, program.bodies, program.target);
     let mut files = ObjectFiles::default();
     files.write(program.output.with_extension("o"), &object.map_err(|error| format!("codegen error: {error}"))?)?;
     Ok(files)
@@ -2623,12 +2630,12 @@ fn cached_group(
 /// Generates the groups of the program that aren't in the cache, and the
 /// object with the positions of all of them. `outline` is what the program is
 /// made of, for the next build, and says when `program` has only a part of it.
-fn write_groups(
-    externs: &[paco_codegen_cranelift::Extern],
-    program: &CodeInput<'_>,
+fn write_groups<'a>(
+    externs: &'a [paco_codegen_cranelift::Extern],
+    program: &CodeInput<'a>,
     mut outline: Option<plan::Outline>,
     last: Option<&plan::Plan>,
-) -> Result<ObjectFiles, String> {
+) -> Result<ObjectFiles<'a>, String> {
     let failed = |error: String| format!("codegen error: {error}");
     let CodeInput { layouts, sources, bodies, target, output } = *program;
     let cache = build_cache();
@@ -2673,7 +2680,7 @@ fn write_groups(
             let code = functions.values().flat_map(|(_, code)| code);
             let placed: Vec<_> =
                 positions.iter().zip(code).map(|((name, positions), code)| (*name, positions.spans(), code)).collect();
-            groups.positions(&placed)
+            positions_of(&groups, &placed)
         }
     };
     for (group, (object, _)) in functions {
@@ -2682,13 +2689,15 @@ fn write_groups(
             GroupObject::New(bytes) => files.write(output.with_extension(format!("{group}.o")), &bytes)?,
         }
     }
-    files.write(output.with_extension("o"), &positions.map_err(failed)?)?;
+    let (positions, lines) = positions.map_err(failed)?;
+    files.write(output.with_extension("o"), &positions)?;
+    files.lines = lines;
     if let Some(cache) = &cache
         && generated > 0
     {
         cache.prune_if_due();
     }
-    if let Some(mut plan) = plan.take().filter(|_| !groups.holds_lines()) {
+    if let Some(mut plan) = plan.take() {
         plan.keys = keys;
         bodies::keep(plan);
     }
@@ -2744,12 +2753,22 @@ fn write_group(
     Ok((object, code.functions))
 }
 
-/// The object with the positions of the functions of `plan`.
-fn write_positions(
-    groups: &paco_codegen_cranelift::Groups<'_>,
+/// The object with the positions of a program, and the lines it can't have.
+type PositionsCode<'a> = (Vec<u8>, Option<paco_codegen_cranelift::Lines<'a>>);
+
+fn positions_of<'a>(
+    groups: &paco_codegen_cranelift::Groups<'a>,
+    functions: &[paco_codegen_cranelift::Placed<'_>],
+) -> Result<PositionsCode<'a>, String> {
+    Ok((groups.positions(functions)?, groups.lines(functions)))
+}
+
+/// The positions of the functions of `plan`.
+fn write_positions<'a>(
+    groups: &paco_codegen_cranelift::Groups<'a>,
     plan: &plan::Plan,
     functions: &BTreeMap<u32, GroupCode>,
-) -> Result<Vec<u8>, String> {
+) -> Result<PositionsCode<'a>, String> {
     let symbols = plan.groups();
     let placed: Vec<_> = symbols
         .iter()
@@ -2757,7 +2776,7 @@ fn write_positions(
         .flatten()
         .map(|(symbol, code)| (symbol.name.as_str(), symbol.spans.as_slice(), code))
         .collect();
-    groups.positions(&placed)
+    positions_of(groups, &placed)
 }
 
 /// Gives every dimension name the `file:line` a run-time `DimError` names.

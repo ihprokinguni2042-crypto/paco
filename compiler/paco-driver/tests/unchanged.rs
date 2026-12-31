@@ -397,8 +397,6 @@ fn many(count: usize, body: impl Fn(usize) -> String, more: &str) -> String {
     format!("{more}{functions}fn main() {{\n{calls}}}\n")
 }
 
-/// Mach-O has the lines of a group in its object, so a build reads it all (#670).
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_build_goes_past_the_groups_that_did_not_change() {
     let count = 200;
@@ -489,8 +487,7 @@ fn a_build_after_an_edit_is_a_clean_one() {
         project.write("main.paco", &source(body));
         assert_eq!(project.builds_as_clean(), Some(status), "{body}");
         // A program that evaluates code has nothing for the next build.
-        let is_kept = !body.contains("comptime") && cfg!(not(target_os = "macos"));
-        assert_eq!(project.find_bodies().is_some(), is_kept, "{body}");
+        assert_eq!(project.find_bodies().is_some(), !body.contains("comptime"), "{body}");
     }
     // The tokens are the same, and the code after them is in another place.
     let moved = source("7").replace("fn value_50() -> i64 {", "fn value_50()\n    -> i64\n{");
@@ -501,9 +498,7 @@ fn a_build_after_an_edit_is_a_clean_one() {
     objects.for_each(|object| fs::remove_file(object.path()).expect("the object is removed"));
     project.write("main.paco", &source("8"));
     assert_eq!(project.builds_as_clean(), Some(0));
-    if project.find_bodies().is_some() {
-        project.tamper(|bytes| bytes.reverse());
-    }
+    project.tamper(|bytes| bytes.reverse());
     project.write("main.paco", &source("9"));
     assert_eq!(project.builds_as_clean(), Some(0));
 }

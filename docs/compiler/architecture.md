@@ -979,13 +979,12 @@ run (through `cc` a hello-world link took 323 ms on the CI runner, through
 in `LIBRARY_PATH`, the SDK's `usr/lib`, `/opt/homebrew/lib` and
 `/usr/local/lib`; a missing one is `PACO-E0803` naming those directories.
 Mach-O links leave DWARF in the
-object files, so a debug link runs `dsymutil --flat` into `<output>.dwarf`,
-which panic traces read (the `paco run` cache keeps it beside the binary);
+object files, and panic traces read it from `<output>.dwarf` (the `paco run`
+cache keeps it beside the binary). With Cranelift no object has any: after the
+link, `paco` writes that file from the symbol table of the binary and the
+positions of §18.2. With LLVM a debug link runs `dsymutil --flat`, and
 the runtime archive is built with its DWARF stripped so `dsymutil` only
-copies the program's. The
-Cranelift line tables use section-relative relocations with object
-addresses in place, as LLVM writes Mach-O DWARF, and a named compile unit,
-so the linker records the object in the debug map. Linux targets build from macOS
+copies the program's. Linux targets build from macOS
 through the `rust-lld` path above; the Linux runtime's C allocator compiles
 with the host clang against Debian headers (`scripts/runtime-env.sh`, with
 `llvm-ar` from `rustup component add llvm-tools`). LeakSanitizer does not
@@ -1301,10 +1300,8 @@ and a group stays in the cache as `objects/<key>.o`. `paco build`, `paco run` an
   changes when code moves or is formatted. With each object the cache has, for
   each function, its size, the span of each range of code, and the spans it can
   panic at. Every build writes one more object from that: the location tables
-  (§16) and the DWARF of all the groups. On macOS `dsymutil` reads the DWARF of
-  the object that has the code, so there each group has its own, and its key has
-  the lines: an edit that adds a line generates each group with a function below it
-  ([#670](https://github.com/pacolang/paco/issues/670)).
+  (§16) and the DWARF of all the groups. On macOS the DWARF goes in the file next
+  to the binary, after the link.
 - **A clean build** makes the same groups in the same order, so its binary is the
   same byte for byte. On macOS that needs the cache at the same path, which the
   binary has. `paco-driver/tests/incremental.rs` makes random edits to
@@ -1412,8 +1409,7 @@ gone, there is an error in lowering, or a constant's initializer calls a functio
 These programs have no plan, so an edit builds them whole except for §18.2: the
 ones a check needs whole (§18.3), the ones with a dimension name, whose types have
 numbers of this process, and the ones where two functions have the same symbol.
-There is none on macOS, where a group's key has its lines, nor with `--release` or
-the LLVM backend.
+There is none with `--release` or the LLVM backend.
 
 The tests of §18.2 cover this too. With one file of 4,000 functions on 4 cores,
 `paco build` after an edit in one body takes about 210 ms, from 780. An edit to a
