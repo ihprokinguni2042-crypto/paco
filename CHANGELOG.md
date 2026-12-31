@@ -15,6 +15,9 @@ prints it.
   ([#285](https://github.com/pacolang/paco/issues/285)).
 - A module of the standard library used without its `use` is `PACO-E1001`, not
   `PACO-E0306` ([#285](https://github.com/pacolang/paco/issues/285)).
+- A function with a long row of `if` or `match` compiles faster. One with 4,000 `match`
+  takes 1.7 s in place of 24 s in a debug build
+  ([#738](https://github.com/pacolang/paco/issues/738)).
 - After an edit in the body of a function, `paco build` and `paco run` check and compile
   only that function and the ones that share its machine code file. With 4,000
   functions, a build takes about 210 ms instead of 780
