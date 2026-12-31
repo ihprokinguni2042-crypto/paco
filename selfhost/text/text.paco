@@ -1,0 +1,23 @@
+module text;
+
+use stdlib::string;
+
+/// What follows the last `separator` in `text`, or all of it.
+pub fn after_last(text: &string, separator: &string) -> string {
+    let mut last = "";
+    for part in text.split(separator) {
+        last = part.clone();
+    }
+    last
+}
+
+/// `text` without its `unwanted` characters.
+pub fn without(text: &string, unwanted: char) -> string {
+    let mut out = StringBuf::new();
+    for ch in text.chars() {
+        if ch != unwanted {
+            out.push(ch);
+        }
+    }
+    out.to_string()
+}

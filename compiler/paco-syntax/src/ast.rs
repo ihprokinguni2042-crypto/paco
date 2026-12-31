@@ -1,6 +1,6 @@
 //! Abstract syntax tree definitions and visitor infrastructure.
 
-use paco_span::Span;
+use paco_span::{Node, NodeId, Span};
 
 /// The method a desugared `for x in e` calls on `e` for its iterator: later
 /// passes read `e.$iter()` as `e` itself when `e`'s type has `next`, else as
@@ -785,6 +785,30 @@ pub enum Pat {
     /// (`walk_arm`). Substitution replaces it before anything else reads
     /// the pattern.
     Splice(Box<Expr>, Span),
+}
+
+macro_rules! nodes {
+    ($($node:ty => $span:expr),+ $(,)?) => {
+        $(impl Node for $node {
+            fn node(&self) -> Option<NodeId> {
+                ($span)(self).node()
+            }
+        })+
+    };
+}
+
+// A block has the same number as a body and as an expression.
+nodes! {
+    Expr => crate::parse::expr_span,
+    Pat => crate::parse::pat_span,
+    Ty => crate::parse::ty_span,
+    Block => |block: &Block| block.span,
+    LetStmt => |statement: &LetStmt| statement.span,
+    Param => |param: &Param| param.span,
+    FnDecl => |function: &FnDecl| function.span,
+    StructDecl => |decl: &StructDecl| decl.span,
+    EnumDecl => |decl: &EnumDecl| decl.span,
+    MethodsBlock => |block: &MethodsBlock| block.span,
 }
 
 /// The `Expr::Splice` nodes in `pattern`, outermost first.

@@ -731,12 +731,6 @@ const TEST_ASSERT_BUILTINS: &[&str] = &[
     "assert_err",
 ];
 
-/// `span`'s raw source text, or `None` for a span this `SourceMap` cannot
-/// resolve (an unknown file, or a byte range outside the file's text).
-fn span_text(sources: &SourceMap, span: Span) -> Option<String> {
-    sources.source(span.file_id())?.get(span.start()..span.end()).map(str::to_string)
-}
-
 /// Raw source text for every `stdlib::test` assertion call's own argument
 /// sub-expressions in `modules` (`unit-testing`'s design.md): the whole
 /// first argument always, and, when it (or, for `assert_eq`/`assert_ne`,
@@ -753,8 +747,9 @@ pub(crate) fn test_assert_source_text(modules: &[&Module], sources: &SourceMap) 
     }
     impl Finder<'_> {
         fn note(&mut self, expr: &Expr) {
-            if let Some(text) = span_text(self.sources, paco_syntax::parse::expr_span(expr)) {
-                self.out.insert(paco_syntax::parse::expr_span(expr), text);
+            let span = paco_syntax::parse::expr_span(expr);
+            if let Some(text) = self.sources.text(span) {
+                self.out.insert(span, text.to_string());
             }
         }
         fn note_if_comparison(&mut self, expr: &Expr) {

@@ -5,7 +5,7 @@ use paco_span::FileId;
 use paco_syntax::{
     ast::{Item, Module, Stmt},
     lex::lex,
-    parse::{parse_module, parse_module_recovering},
+    parse::{parse_module_recovering, parse_unplaced},
 };
 
 fn recover(source: &str) -> (Module, Vec<String>) {
@@ -90,7 +90,7 @@ fn a_file_without_errors_parses_the_same() {
     for (_, source) in stdlib() {
         let mut reporter = Reporter::new();
         let tokens = lex(&source, FileId::ROOT, &mut reporter);
-        let module = parse_module(&tokens, &mut reporter).unwrap();
+        let module = parse_unplaced(&tokens, &mut reporter).unwrap();
         assert_eq!(module, parse_module_recovering(&tokens, &mut reporter));
     }
 }

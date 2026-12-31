@@ -1,0 +1,85 @@
+module parse;
+
+use pacoc/ast;
+
+/// Adds to `module_` a block for each trait with default methods,
+/// `methods<Self: Trait> Self: Trait { .. }`: one generic function per method,
+/// checked and lowered once like any other, with the type that inherits it
+/// as its parameter `Self`.
+fn add_default_blocks(module_: &mut ast::Module) {
+    let mut blocks: Vec<ast::Item> = Vec::new();
+    for item in &module_.items {
+        if let ast::Item::Trait(decl) = item {
+            if let Some(block) = default_block(decl) {
+                blocks.push(ast::Item::Methods(block));
+            }
+        }
+    }
+    module_.items.extend(blocks);
+}
+
+fn default_block(decl: &ast::TraitDecl) -> Option<ast::MethodsBlock> {
+    let mut fns: Vec<ast::FnDecl> = Vec::new();
+    for method in &decl.fns {
+        if let Some(body) = &method.body {
+            fns.push(default_method(decl, method, body));
+        }
+    }
+    if fns.is_empty() {
+        return None;
+    }
+    let mut args: Vec<ast::Ty> = Vec::new();
+    for param in &decl.generics {
+        if takes_argument(param) {
+            let span = param.span;
+            args.push(ast::Ty::Path(one(param.name.clone()), span));
+        }
+    }
+    let span = decl.span;
+    let path = one(decl.name.clone());
+    let trait_ref = if args.is_empty() { ast::Ty::Path(path, span) } else { ast::Ty::Generic { path, args, span } };
+    let kind = ast::GenericParamKind::Type;
+    let mut generics = one(ast::GenericParam { name: "Self", kind, bounds: one(trait_ref.clone()), span });
+    for param in &decl.generics {
+        generics.push(param.clone());
+    }
+    let mut block = ast::MethodsBlock {
+        generics,
+        target: ast::Ty::Path(one("Self"), span),
+        trait_ref: Some(trait_ref),
+        fns,
+        consts: Vec::new(),
+        assoc_types: Vec::new(),
+        attrs: Vec::new(),
+        span
+    };
+    block.qualify_methods();
+    Some(block)
+}
+
+fn default_method(decl: &ast::TraitDecl, method: &ast::FnSignature, body: &ast::Block) -> ast::FnDecl {
+    let ast::FnSignature { name, generics, params, return_ty, attrs, span, .. } = method.clone();
+    ast::FnDecl {
+        name,
+        name_splice: None,
+        generics,
+        params,
+        return_ty,
+        body: body.clone(),
+        is_pub: decl.is_pub,
+        is_unsafe: false,
+        is_iter: false,
+        is_comptime: false,
+        extern_abi: None,
+        attrs,
+        span
+    }
+}
+
+/// Whether a use of the item gives `param` an argument.
+fn takes_argument(param: &ast::GenericParam) -> bool {
+    match &param.kind {
+        ast::GenericParamKind::Lifetime | ast::GenericParamKind::Projection => false,
+        _ => true,
+    }
+}

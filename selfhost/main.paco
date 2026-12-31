@@ -1,0 +1,63 @@
+module pacoc;
+
+use pacoc/diag;
+use pacoc/dump;
+use pacoc/lex;
+use pacoc/parse;
+use pacoc/span;
+use stdlib::env;
+use stdlib::io;
+
+/// `pacoc tokens <file>` and `pacoc ast <file>`: the dump on stdout, or the
+/// diagnostics on stderr and exit status 1.
+///
+/// The deepest tree the parser accepts needs more stack than the main thread
+/// has, and only a task's can be made larger: with `PACO_TASK_STACK` set, the
+/// work is done in a task.
+fn main() {
+    if env::var(&"PACO_TASK_STACK").is_some() {
+        if (spawn run()).join().is_err() {
+            env::exit(101);
+        }
+    } else {
+        run();
+    }
+}
+
+fn run() {
+    let args = env::args();
+    if args.len() != 3 || args[1] != "tokens" && args[1] != "ast" {
+        fail("usage: pacoc tokens|ast <file>\n", 2);
+        return;
+    }
+    let path = &args[2];
+    let source = match io::read_file(path) {
+        Ok(source) => source,
+        Err(error) => {
+            fail(error.display() + "\n", 2);
+            return;
+        }
+    };
+    let mut reporter = diag::Reporter::new();
+    let mut sources = span::SourceMap::new();
+    let file_id = sources.add_file(path.clone(), source.clone());
+    let tokens = lex::lex(&source, file_id, &mut reporter);
+    let mut text = "";
+    if args[1] == "tokens" {
+        text = dump::dump_tokens(&tokens);
+    } else if let Ok(parsed) = parse::parse_module(tokens, &mut reporter) {
+        text = dump::dump_ast(&parsed);
+    }
+    if reporter.has_errors() {
+        fail(reporter.emit_to_string(&sources), 1);
+        return;
+    }
+    if let Err(error) = io::write(&text) {
+        fail(error.display() + "\n", 2);
+    }
+}
+
+fn fail(message: string, status: i32) {
+    let _ = io::write_err(&message);
+    env::exit(status);
+}

@@ -255,6 +255,6 @@ pub(crate) fn view(expr: &Expr, expected: &Type, actual: Type, program: &Program
     }
     let target = Type::Borrow { mutable: *mutable, ty: Box::new(Type::Slice(Box::new(elem.clone()))) };
     let coercion = Coercion { kind: CoercionKind::Array, trait_name: String::new(), target: target.clone() };
-    program.coercions.borrow_mut().insert(std::ptr::from_ref(expr), coercion);
+    program.coercions.borrow_mut().insert(expr, coercion);
     target
 }

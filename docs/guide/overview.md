@@ -81,6 +81,9 @@ paco fmt --write main.paco    the only formatting there is
 paco test                     the #[test] functions of every _test.paco file
 ```
 
+For `paco explain`, diagnostic codes are case-insensitive and the `PACO-` prefix
+is optional.
+
 To find something out, ask the compiler. A symbol is a path, such as `Vec::push`,
 `stdlib::string::trim` or `geo/shape::area`, or a `<file>:<line>:<column>`:
 

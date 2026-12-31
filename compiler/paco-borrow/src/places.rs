@@ -16,7 +16,7 @@ fn place_base(expr: &Expr) -> Option<&Expr> {
 }
 
 fn is_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
-    matches!(program.expr_types.get(&std::ptr::from_ref(expr)), Some(paco_types::Type::Borrow { .. }))
+    matches!(program.expr_types.get(expr), Some(paco_types::Type::Borrow { .. }))
         || matches!(expr_ty(expr, program, state), Some(Ty::Borrow { .. }))
 }
 
@@ -24,9 +24,7 @@ fn is_reference(expr: &Expr, program: &Program, state: &OwnershipState) -> bool 
 /// points to isn't the local that holds it, and the `unsafe` code that reads it
 /// answers for how long that lives.
 fn is_behind_raw_pointer(expr: &Expr, program: &Program, state: &OwnershipState) -> bool {
-    let is_raw = |expr: &Expr| {
-        matches!(program.expr_types.get(&std::ptr::from_ref(expr)), Some(paco_types::Type::RawPointer { .. }))
-    };
+    let is_raw = |expr: &Expr| matches!(program.expr_types.get(expr), Some(paco_types::Type::RawPointer { .. }));
     std::iter::successors(place_base(expr), |expr| place_base(expr))
         .find(|expr| is_raw(expr) || is_reference(expr, program, state))
         .is_some_and(is_raw)
@@ -111,7 +109,7 @@ fn reborrow_origins(reference: &Expr, program: &Program, state: &OwnershipState)
 /// The origins of the value read from the place `expr`, `holder.part` or
 /// `parts[0]`, when it is a borrow or holds one.
 pub(super) fn read_origins(expr: &Expr, program: &Program, state: &OwnershipState) -> Vec<BorrowOrigin> {
-    let checked = program.expr_types.get(&std::ptr::from_ref(expr));
+    let checked = program.expr_types.get(expr);
     if !is_reference(expr, program, state) && !checked.is_some_and(|ty| program.type_may_hold(ty)) {
         return Vec::new();
     }

@@ -1,0 +1,120 @@
+module span;
+
+use stdlib::string;
+
+#[derive(Copy, Clone, Eq, Ord)]
+pub struct FileId {
+    index: i64,
+
+    pub fn new(index: i64) -> FileId {
+        FileId { index }
+    }
+
+    pub fn index(&self) -> i64 {
+        self.index
+    }
+}
+
+#[derive(Copy, Clone, Eq)]
+pub struct Span {
+    file_id: FileId,
+    start: i64,
+    end: i64,
+
+    pub fn new(file_id: FileId, start: i64, end: i64) -> Span {
+        Span { file_id, start, end }
+    }
+
+    pub fn file_id(&self) -> FileId {
+        self.file_id
+    }
+
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+
+    pub fn end(&self) -> i64 {
+        self.end
+    }
+}
+
+/// A 1-based position; the column counts bytes, like every other offset.
+#[derive(Copy, Clone, Eq)]
+pub struct LineColumn {
+    pub line: i64,
+    pub column: i64,
+}
+
+pub struct Location {
+    pub file_id: FileId,
+    pub file_name: string,
+    pub start: LineColumn,
+    pub end: LineColumn,
+}
+
+pub enum SourceMapError {
+    UnknownFile(FileId),
+    InvalidSpan { start: i64, end: i64, len: i64 },
+}
+
+struct SourceFile {
+    name: string,
+    text: string,
+}
+
+pub struct SourceMap {
+    files: Vec<SourceFile>,
+
+    pub fn new() -> SourceMap {
+        SourceMap { files: Vec::new() }
+    }
+
+    pub fn add_file(&mut self, name: string, text: string) -> FileId {
+        let id = FileId::new(self.files.len());
+        self.files.push(SourceFile { name, text });
+        id
+    }
+
+    pub fn source(&self, file_id: FileId) -> Option<&string> {
+        match self.files.get(file_id.index()) {
+            Some(file) => Some(&file.text),
+            None => None,
+        }
+    }
+
+    pub fn location(&self, span: Span) -> Result<Location, SourceMapError> {
+        let file = match self.files.get(span.file_id.index()) {
+            Some(file) => file,
+            None => return Err(SourceMapError::UnknownFile(span.file_id)),
+        };
+        let len = file.text.len();
+        if span.start > span.end || span.end > len {
+            return Err(SourceMapError::InvalidSpan { start: span.start, end: span.end, len });
+        }
+        Ok(Location {
+            file_id: span.file_id,
+            file_name: file.name.clone(),
+            start: line_column(&file.text, span.start),
+            end: line_column(&file.text, span.end)
+        })
+    }
+}
+
+fn line_column(source: &string, offset: i64) -> LineColumn {
+    let mut line = 1;
+    let mut column = 1;
+    let mut index = 0;
+    for byte in source.bytes() {
+        if index >= offset {
+            break;
+        }
+        if byte == 10 {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
+        index += 1;
+    }
+    LineColumn { line, column }
+}
