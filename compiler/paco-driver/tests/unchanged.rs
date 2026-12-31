@@ -151,9 +151,8 @@ fn an_unchanged_build_leaves_the_binary() {
         let said = project.run(&[&["build", "main.paco"], args].concat(), &project.cache, &[]);
         assert_eq!(said.2, Some(0), "{said:?}");
     };
-    let binary = project.path("main").with_extension(std::env::consts::EXE_EXTENSION);
+    let binary = project.binary();
     let written = || fs::metadata(&binary).and_then(|metadata| metadata.modified()).expect("there is a binary");
-    let prints = || String::from_utf8(Command::new(&binary).output().expect("it runs").stdout).expect("text");
 
     build(&[]);
     let (first, contents) = (written(), fs::read(&binary).expect("there is a binary"));
@@ -171,7 +170,7 @@ fn an_unchanged_build_leaves_the_binary() {
 
     project.write("main.paco", "fn main() {\n    print(42);\n}\n");
     build(&[]);
-    assert_eq!(prints(), "42\n");
+    assert_eq!(project.prints(), "42\n");
 }
 
 /// The files that a linker finds aren't known, so such a build has no report.
