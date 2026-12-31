@@ -1,1 +1,1 @@
-cannot find `example.com/team/json`, which this program or a library it uses imports: add it to `[dependencies]` in `paco.mod` and run `paco get`
+cannot find `example.com/team/json`, which this program imports: add it to `[dependencies]` in `paco.mod` and run `paco get`

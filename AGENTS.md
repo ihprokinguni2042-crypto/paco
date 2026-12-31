@@ -82,7 +82,7 @@ The manifest is `paco.mod`; a lock file pins exact resolved versions.
  
 ```
 paco mod init <module-path>   create paco.mod in the current directory
-paco get [path]               fetch the dependencies listed in paco.mod
+paco get [path]               fetch the dependencies in paco.mod, and theirs
 paco mod tidy                 sync paco.mod with the imports used in code
 ```
  

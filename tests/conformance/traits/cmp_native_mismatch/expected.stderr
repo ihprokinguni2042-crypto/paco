@@ -1,4 +1,4 @@
-error[PACO-E0302] input.paco:2:11: type mismatch: expected &i64, found &string
+error[PACO-E0302] input.paco:2:17: type mismatch: expected &i64, found &string
 error[PACO-E0340] input.paco:3:11: `(i64, []i64)` does not satisfy `Ord`, required by `Self` in `Ord::cmp`
   note: its element `[]i64` does not
 

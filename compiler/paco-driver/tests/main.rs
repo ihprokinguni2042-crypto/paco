@@ -71,6 +71,7 @@ mod test_assertions;
 mod test_attribute_placement;
 mod test_file_exclusion;
 mod toolchain;
+mod transitive_dependencies;
 mod unsafe_ffi_codegen;
 mod unstable_features;
 

@@ -90,12 +90,17 @@ impl Program {
     /// Takes the boxes off `ty` (or off what it borrows) that `stop` does not
     /// want, and counts them.
     pub(crate) fn peel_while(&self, ty: &Type, stop: &mut dyn FnMut(&Type) -> bool) -> usize {
-        let mut held = match ty {
-            Type::Borrow { ty, .. } => ty.as_ref(),
-            other => other,
-        };
+        match ty {
+            Type::Borrow { ty, .. } => self.pointers(ty, false, stop),
+            other => self.pointers(other, false, stop),
+        }
+    }
+
+    /// How many `Box`es, and with `shared` also `Rc`s and `Arc`s, to take off
+    /// `held` until `stop`.
+    fn pointers(&self, mut held: &Type, shared: bool, stop: &mut dyn FnMut(&Type) -> bool) -> usize {
         let mut boxes = 0;
-        while let Some(inner) = self.boxed(held) {
+        while let Some(inner) = self.boxed(held).or_else(|| self.counted(held).filter(|_| shared)) {
             if stop(held) {
                 break;
             }
@@ -124,8 +129,8 @@ impl Program {
     }
 }
 
-/// `actual` as the `&T` that `expected` asks for, where it is a `&Box<T>`
-/// (spec §3). Anything else comes back unchanged.
+/// `actual` as the borrow that `expected` asks for (spec §3): a `&Box<T>`, a
+/// `&Rc<T>` or a `&Arc<T>` as a `&T`, and a `&mut Box<T>` as a `&mut T`. Anything else comes back unchanged.
 pub(crate) fn unbox_to(
     expr: &Expr,
     expected: &Type,
@@ -138,20 +143,35 @@ pub(crate) fn unbox_to(
     else {
         return actual;
     };
-    if mutable != actual_mutable || program.boxed(held).is_none() {
+    if mutable != actual_mutable {
         return actual;
     }
-    let boxes = match wanted.as_ref() {
+    let shared = !mutable;
+    let pointers = match wanted.as_ref() {
         Type::Generic(_) | Type::Unknown | Type::Error => 0,
         Type::Dyn(name) => {
-            program.peel_while(&actual, &mut |ty| satisfies_bound(ty, &program.dyn_bound(name), program, context))
+            program.pointers(held, shared, &mut |ty| satisfies_bound(ty, &program.dyn_bound(name), program, context))
         }
         wanted => {
-            let depth = |ty: &Type| program.peel_while(ty, &mut |_| false);
+            let depth = |ty: &Type| program.pointers(ty, shared, &mut |_| false);
             depth(held).saturating_sub(depth(wanted))
         }
     };
-    program.see_through(expr, actual, boxes)
+    program.see_through(expr, actual, pointers)
+}
+
+/// `actual`, the type of a call's argument `arg`, as the `&T` that `expected`
+/// asks for where it is a `&mut T` (spec §3). Only a call lends the value and
+/// gives it back; a variable or a field would keep the `&mut`.
+pub(crate) fn lend_shared(arg: &Expr, expected: &Type, actual: Type, program: &Program) -> Type {
+    match (expected, actual) {
+        (Type::Borrow { mutable: false, .. }, Type::Borrow { mutable: true, ty }) => {
+            let ty = Type::Borrow { mutable: false, ty };
+            program.types.borrow_mut().insert(arg, ty.clone());
+            ty
+        }
+        (_, actual) => actual,
+    }
 }
 
 impl Program {

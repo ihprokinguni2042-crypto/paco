@@ -1,7 +1,7 @@
-error[PACO-E0302] input.paco:13:45: type mismatch: expected i64, found string
+error[PACO-E0302] input.paco:13:50: type mismatch: expected i64, found string
 error[PACO-E0302] input.paco:14:18: type mismatch: expected i64, found string
   note: `I::Item` is `i64` here
-error[PACO-E0302] input.paco:15:33: type mismatch: expected i64, found string
+error[PACO-E0302] input.paco:15:38: type mismatch: expected i64, found string
 error[PACO-E0340] input.paco:16:27: `i64` does not satisfy `Iter`, required by `I` in `Holder`
 error[PACO-E0340] input.paco:17:20: `i64` does not satisfy `Iter`, required by `I` in `Step`
 error[PACO-E0340] input.paco:20:18: `i64` does not satisfy `Iter`, required by `I` in `Step`

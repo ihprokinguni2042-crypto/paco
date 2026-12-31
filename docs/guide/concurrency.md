@@ -97,7 +97,8 @@ fn main() {
   last sender is dropped. Move the sender into the task, so that it is dropped there.
 - `rx.recv()` returns `Result<T, RecvError>`, an `Err` once the channel is closed and
   empty. `tx.send(v)` returns an `Err` when there is no receiver left.
-- `tx.clone()` makes another sender.
+- `tx.clone()` makes another sender, one for each task that sends. `tx.close()` closes
+  the channel for all of them, so let them be dropped instead.
 - Take the pair apart where you create it: `let (tx, rx) = channel<i64>(8);`.
 
 `select` waits until one of its arms can run, and runs that one:

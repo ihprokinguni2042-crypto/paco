@@ -151,5 +151,8 @@ fn main() {
 - Join paths with `path::join`, not with `+`.
 - `Command` runs no shell. Each `arg` arrives as written.
 
-TOML, JSON, command-line parsing, tensors and linear algebra are not in the standard
-library. They are dependencies (see `modules`).
+`net::NetError` has `display()` and `kind` as well.
+
+HTTP, TOML, JSON, command-line parsing, tensors and linear algebra are not in the
+standard library. They are official libraries, each in its own repository (see
+`modules`).

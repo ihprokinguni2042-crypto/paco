@@ -18,6 +18,7 @@ pub mod manifest;
 mod module_names;
 pub mod pkg_cache;
 mod query;
+mod resolve;
 pub mod safetensors;
 #[cfg(test)]
 mod scratch;
@@ -1315,6 +1316,12 @@ impl DiscoveryContext<'_> {
     }
 }
 
+/// A module whose `use` lines are being read, and the dependency it belongs to.
+struct OpenFile {
+    path: PathBuf,
+    dependency: Option<String>,
+}
+
 fn discover_used_files(
     entry_dir: &std::path::Path,
     entry_module: &Module,
@@ -1324,7 +1331,7 @@ fn discover_used_files(
 ) -> Result<(Vec<DiscoveredFile>, Vec<PathBuf>), String> {
     let mut discovered: Vec<DiscoveredFile> = Vec::new();
     let mut resolved: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    let mut on_stack: Vec<PathBuf> = Vec::new();
+    let mut on_stack: Vec<OpenFile> = Vec::new();
     let ctx = DiscoveryContext { entry_dir, project, untrusted: Default::default() };
 
     let uses = discover_uses(entry_module, &ctx, &mut discovered, &mut resolved, &mut on_stack, sources, reporter)?;
@@ -1366,7 +1373,7 @@ fn discover_uses(
     ctx: &DiscoveryContext<'_>,
     discovered: &mut Vec<DiscoveredFile>,
     resolved: &mut std::collections::HashSet<PathBuf>,
-    on_stack: &mut Vec<PathBuf>,
+    on_stack: &mut Vec<OpenFile>,
     sources: &mut SourceMap,
     reporter: &mut Reporter,
 ) -> Result<Vec<PathBuf>, String> {
@@ -1424,7 +1431,7 @@ fn suggested_use_path(decl: &paco_syntax::ast::UseDecl, ctx: &DiscoveryContext<'
                 format!("{}/{}", project.manifest.module, rest.join("/"))
             };
         }
-        if let Some(((key, _), rest)) = manifest::longest_prefix_match(&project.manifest.dependencies, &decl.path) {
+        if let Some(((key, _), rest)) = manifest::longest_prefix_match(&project.modules(), &decl.path) {
             return if rest.is_empty() { key.clone() } else { format!("{key}/{}", rest.join("/")) };
         }
     }
@@ -1436,7 +1443,7 @@ fn discover_one(
     ctx: &DiscoveryContext<'_>,
     discovered: &mut Vec<DiscoveredFile>,
     resolved: &mut std::collections::HashSet<PathBuf>,
-    on_stack: &mut Vec<PathBuf>,
+    on_stack: &mut Vec<OpenFile>,
     sources: &mut SourceMap,
     reporter: &mut Reporter,
 ) -> Result<PathBuf, String> {
@@ -1477,14 +1484,16 @@ fn discover_one(
             None => (use_path_to_file(use_path, ctx.entry_dir), None),
         },
         (None, UsePathKind::Domain) => {
-            let (file, dependency) = resolve_domain_use_path(ctx.project, use_path, &written_use_path(decl, sources))?;
+            let importer = on_stack.last().and_then(|open| open.dependency.as_deref());
+            let written = written_use_path(decl, sources);
+            let (file, dependency) = resolve_domain_use_path(ctx.project, importer, use_path, &written)?;
             (file, Some(dependency))
         }
     };
     if resolved.contains(&file_path) {
         return Ok(file_path);
     }
-    if on_stack.contains(&file_path) {
+    if on_stack.iter().any(|open| open.path == file_path) {
         return Err(format!("circular `use` involving `{}`", file_path.display()));
     }
     if !(if module_dir.is_some() { file_path.is_dir() } else { file_path.exists() }) {
@@ -1496,7 +1505,7 @@ fn discover_one(
         ));
     }
 
-    on_stack.push(file_path.clone());
+    on_stack.push(OpenFile { path: file_path.clone(), dependency: dependency.clone() });
     let (module, qualified_heads) = match &module_dir {
         Some(dir) => parse_module_dir(dir, None, use_path.last().map(String::as_str), sources, reporter)?,
         None => {
@@ -1542,6 +1551,55 @@ struct ProjectManifest {
     project_dir: PathBuf,
 }
 
+impl ProjectManifest {
+    /// `[dependencies]`, then what only a dependency needs, from `paco.lock`.
+    fn modules(&self) -> Vec<(String, manifest::DependencySource)> {
+        let own = &self.manifest.dependencies;
+        let others = self.lock.packages.iter().filter(|package| !own.iter().any(|(path, _)| *path == package.path));
+        own.iter().cloned().chain(others.map(|package| (package.path.clone(), package.source()))).collect()
+    }
+
+    /// Where the module `path` is on this machine, whether or not it is there.
+    fn module_dir(&self, path: &str, source: &manifest::DependencySource) -> PathBuf {
+        if let manifest::DependencySource::Path(local) = source {
+            return self.project_dir.join(local);
+        }
+        // `paco.lock` has a higher tag than `source` when a dependency needs it.
+        let locked = self.lock.find(path).filter(|locked| locked.matches_source(source)).map(|locked| locked.source());
+        let key = locked.as_ref().unwrap_or(source).cache_key().expect("only a `path` source has no cache key");
+        pkg_cache::cache_dir_for(&self.cache_root, path, key)
+    }
+
+    /// Every module the project needs that is on this machine, with its
+    /// directory and its `paco.mod`, if it has one.
+    fn fetched_modules(&self) -> Result<Vec<(String, PathBuf, Option<manifest::Manifest>)>, String> {
+        let known: HashMap<_, _> = self.modules().into_iter().collect();
+        let mut fetched = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut pending: Vec<String> = self.manifest.dependencies.iter().rev().map(|(path, _)| path.clone()).collect();
+        while let Some(path) = pending.pop() {
+            let Some(source) = known.get(&path) else { continue };
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let dir = self.module_dir(&path, source);
+            let manifest = read_module_manifest(&path, &dir)?;
+            pending.extend(manifest.iter().flat_map(|manifest| &manifest.dependencies).map(|(path, _)| path.clone()));
+            fetched.push((path, dir, manifest));
+        }
+        Ok(fetched)
+    }
+}
+
+/// The `paco.mod` in `dir`, where the module `path` is.
+fn read_module_manifest(path: &str, dir: &std::path::Path) -> Result<Option<manifest::Manifest>, String> {
+    let file = dir.join("paco.mod");
+    if !file.is_file() {
+        return Ok(None);
+    }
+    manifest::Manifest::read(&file).map(Some).map_err(|error| format!("in the dependency `{path}`: {error}"))
+}
+
 /// The closest directory with a `paco.mod`: `dir` or one above it, written
 /// relative to the current directory when `dir` is.
 fn project_root(dir: &std::path::Path) -> Option<PathBuf> {
@@ -1569,6 +1627,7 @@ fn load_project_manifest(entry_dir: &std::path::Path) -> Option<Result<ProjectMa
         let lock_path = project_dir.join("paco.lock");
         let lock =
             if lock_path.is_file() { manifest::Lockfile::read(&lock_path)? } else { manifest::Lockfile::default() };
+        manifest.check_ffi(&lock)?;
         let cache_root = pkg_cache::pkg_cache_root(|name| std::env::var_os(name))
             .ok_or_else(|| "cannot determine a package cache directory: set PACO_PKG_CACHE or HOME".to_string())?;
         Ok(ProjectManifest { manifest, lock, cache_root, project_dir })
@@ -1604,7 +1663,7 @@ mod version_tests {
 }
 
 /// Checks `paco.mod`'s optional `paco` field — for the root project and
-/// every already-fetched dependency's own `paco.mod`, if it has one —
+/// every already-fetched module it needs, if that has a `paco.mod` —
 /// against the running compiler's version, before any compilation happens
 /// (spec: "`paco.mod` may declare the compiler versions a module
 /// supports"). A dependency that has not been fetched yet is skipped here;
@@ -1624,17 +1683,8 @@ fn check_compiler_version(project: Option<&Result<ProjectManifest, String>>) -> 
             show(running)
         ));
     }
-    for (dependency_path, source) in &project.manifest.dependencies {
-        // A `path` dependency's own `paco.mod` (if any) is out of scope
-        // here — no cache directory exists for it to look up.
-        let Some(key) = source.cache_key() else { continue };
-        let dependency_manifest_path =
-            pkg_cache::cache_dir_for(&project.cache_root, dependency_path, key).join("paco.mod");
-        if !dependency_manifest_path.is_file() {
-            continue;
-        }
-        let dependency_manifest = manifest::Manifest::read(&dependency_manifest_path)?;
-        if let Some(range) = &dependency_manifest.paco
+    for (dependency_path, _, dependency_manifest) in project.fetched_modules()? {
+        if let Some(range) = dependency_manifest.and_then(|manifest| manifest.paco)
             && !range.contains(running)
         {
             return Err(format!(
@@ -1703,24 +1753,39 @@ fn declared_module(source: &str) -> Option<String> {
 /// (or, if empty, the dependency's own last declared segment) via
 /// `use_path_to_file` rooted at `<cache_dir>/src/` or `<local_dir>/src/`.
 /// Returns the matched dependency's `paco.mod` key with the file.
+///
+/// `importer` is the dependency whose file has the `use`, which may also name
+/// what only `paco.lock` lists. The project's own files name what its
+/// `paco.mod` declares.
 fn resolve_domain_use_path(
     project: Option<&Result<ProjectManifest, String>>,
+    importer: Option<&str>,
     path: &[String],
     written: &str,
 ) -> Result<(PathBuf, String), String> {
-    let undeclared = || {
-        format!(
-            "cannot find `{written}`, which this program or a library it uses imports: \
+    let undeclared = || match importer {
+        None => format!(
+            "cannot find `{written}`, which this program imports: \
              add it to `[dependencies]` in `paco.mod` and run `paco get`"
-        )
+        ),
+        Some(importer) => format!(
+            "cannot find `{written}`, which the dependency `{importer}` imports: run `paco get`, \
+             and if that is not enough, add it to `[dependencies]` in `paco.mod`"
+        ),
     };
-    let not_fetched = || format!("cannot find `{written}`: `paco.mod` declares it, so run `paco get` to fetch it");
+    let not_fetched = || match importer {
+        None => format!("cannot find `{written}`: `paco.mod` declares it, so run `paco get` to fetch it"),
+        Some(importer) => {
+            format!("cannot find `{written}`, which the dependency `{importer}` imports: run `paco get` to fetch it")
+        }
+    };
     let project = match project {
         None => return Err(undeclared()),
         Some(Err(error)) => return Err(format!("cannot find `{written}`: {error}")),
         Some(Ok(project)) => project,
     };
-    let Some((dependency, remainder)) = manifest::longest_prefix_match(&project.manifest.dependencies, path) else {
+    let modules = if importer.is_some() { project.modules() } else { project.manifest.dependencies.clone() };
+    let Some((dependency, remainder)) = manifest::longest_prefix_match(&modules, path) else {
         return Err(undeclared());
     };
     let (dependency_path, source) = dependency;
@@ -1729,21 +1794,18 @@ fn resolve_domain_use_path(
     let effective_path =
         |remainder: Vec<String>| if remainder.is_empty() { vec![last_declared_segment()] } else { remainder };
 
-    if let manifest::DependencySource::Path(local_path) = source {
-        let local_dir = project.project_dir.join(local_path);
-        return Ok((use_path_to_file(&effective_path(remainder), &local_dir.join("src")), dependency_path.clone()));
+    let dir = project.module_dir(dependency_path, source);
+    if matches!(source, manifest::DependencySource::Path(_)) {
+        return Ok((use_path_to_file(&effective_path(remainder), &dir.join("src")), dependency_path.clone()));
     }
 
-    let key = source.cache_key().expect("every DependencySource besides Path has a cache key");
     let Some(locked) = project.lock.find(dependency_path).filter(|locked| locked.matches_source(source)) else {
         return Err(not_fetched());
     };
-    let cache_dir = pkg_cache::cache_dir_for(&project.cache_root, dependency_path, key);
-    if !cache_dir.is_dir() {
+    if !dir.is_dir() {
         return Err(not_fetched());
     }
-    let actual_commit =
-        git::resolve_ref(&cache_dir, "HEAD").map_err(|error| format!("cannot find `{written}`: {error}"))?;
+    let actual_commit = git::resolve_ref(&dir, "HEAD").map_err(|error| format!("cannot find `{written}`: {error}"))?;
     if actual_commit != locked.commit {
         return Err(format!(
             "cannot find `{written}`: the cached copy of `{dependency_path}` is at commit `{actual_commit}`, \
@@ -1751,7 +1813,7 @@ fn resolve_domain_use_path(
             locked.commit
         ));
     }
-    Ok((use_path_to_file(&effective_path(remainder), &cache_dir.join("src")), dependency_path.clone()))
+    Ok((use_path_to_file(&effective_path(remainder), &dir.join("src")), dependency_path.clone()))
 }
 
 /// Gives every module, then every type, of the program a name no other has,
@@ -3146,9 +3208,9 @@ fn clean(path: Option<PathBuf>, cache: bool) -> Result<DriverOutput, String> {
     Ok(DriverOutput { stdout: String::new(), stderr: String::new() })
 }
 
-/// `paco get`: reads `paco.mod`, fetches (or reuses) every declared
-/// dependency into the package cache, and writes `paco.lock` recording
-/// each one's exact resolved commit (`git-module-fetch` tasks 4.1-4.4).
+/// `paco get`: reads `paco.mod`, fetches (or reuses) every module the project
+/// needs into the package cache, and writes `paco.lock` recording each one's
+/// exact resolved commit. An error writes nothing.
 fn run_get(path: Option<PathBuf>) -> Result<DriverOutput, String> {
     let manifest_path = path.unwrap_or_else(|| PathBuf::from("paco.mod"));
     if !manifest_path.is_file() {
@@ -3163,55 +3225,48 @@ fn run_get(path: Option<PathBuf>) -> Result<DriverOutput, String> {
     let lock_path = project_dir.join("paco.lock");
     let existing_lock =
         if lock_path.is_file() { manifest::Lockfile::read(&lock_path)? } else { manifest::Lockfile::default() };
-    // `path` dependencies need no cache at all (task 8.4); only compute
-    // (and require) a cache root when some other dependency needs one.
-    let cache_root = if manifest.dependencies.iter().any(|(_, source)| source.cache_key().is_some()) {
-        Some(
-            pkg_cache::pkg_cache_root(|name| std::env::var_os(name))
-                .ok_or_else(|| "cannot determine a package cache directory: set PACO_PKG_CACHE or HOME".to_string())?,
-        )
-    } else {
-        None
+    // Only an error when some module isn't a `path`.
+    let cache_root = pkg_cache::pkg_cache_root(|name| std::env::var_os(name));
+    let fetch = |path: &str, source: &manifest::DependencySource| {
+        let Some(key) = source.cache_key() else {
+            let manifest::DependencySource::Path(local) = source else { unreachable!("every other source has a key") };
+            let manifest = read_module_manifest(path, &project_dir.join(local))?;
+            return Ok(resolve::Fetched { commit: None, manifest });
+        };
+        let cache_root = cache_root
+            .as_ref()
+            .ok_or_else(|| "cannot determine a package cache directory: set PACO_PKG_CACHE or HOME".to_string())?;
+        let locked = existing_lock.find(path).filter(|locked| locked.source() == *source);
+        let kind = match source {
+            manifest::DependencySource::Rev(_) => pkg_cache::RefKind::Commit,
+            _ => pkg_cache::RefKind::TagOrBranch,
+        };
+        let url = pkg_cache::dependency_url(path);
+        let commit = locked.map(|locked| locked.commit.as_str());
+        let fetched = pkg_cache::fetch_into_cache(cache_root, path, key, kind, &url, commit)?;
+        let manifest = read_module_manifest(path, &pkg_cache::cache_dir_for(cache_root, path, key))?;
+        Ok(resolve::Fetched { commit: Some(fetched.commit), manifest })
     };
+    let resolution = resolve::resolve(&manifest, fetch)?;
+    let lock = manifest::Lockfile { packages: resolution.packages };
+    manifest.check_ffi(&lock)?;
 
-    let mut packages = Vec::with_capacity(manifest.dependencies.len());
     let mut stdout = String::new();
-    for (dependency_path, source) in &manifest.dependencies {
-        // `path` dependencies (task 8.4): no `paco get` fetch step at all,
-        // and no `paco.lock` entry.
-        let Some(key) = source.cache_key() else { continue };
-        let cache_root =
-            cache_root.as_ref().expect("a cache root was computed above whenever any dependency needs one");
-        let existing = existing_lock.find(dependency_path).filter(|package| package.matches_source(source));
-        let locked_commit = existing.map(|package| package.commit.clone());
-        let url = pkg_cache::dependency_url(dependency_path);
-        let ref_kind = if matches!(source, manifest::DependencySource::Rev(_)) {
-            pkg_cache::RefKind::Commit
-        } else {
-            pkg_cache::RefKind::TagOrBranch
-        };
-        let fetched =
-            pkg_cache::fetch_into_cache(cache_root, dependency_path, key, ref_kind, &url, locked_commit.as_deref())?;
-        stdout.push_str(&format!("{dependency_path} {key} => {}\n", fetched.commit));
-        let action = if locked_commit.as_ref() == Some(&fetched.commit) { "unchanged" } else { "fetched" };
-        push_dependency(dependency_path, Some(key), action);
-        let (tag, branch, rev) = match source {
-            manifest::DependencySource::Tag(tag) => (Some(tag.clone()), None, None),
-            manifest::DependencySource::Branch(branch) => (None, Some(branch.clone()), None),
-            manifest::DependencySource::Rev(rev) => (None, None, Some(rev.clone())),
-            manifest::DependencySource::Path(_) => {
-                unreachable!("path dependencies have no cache key and are skipped above")
-            }
-        };
-        packages.push(manifest::LockedPackage {
-            path: dependency_path.clone(),
-            tag,
-            branch,
-            rev,
-            commit: fetched.commit,
-        });
+    for package in &lock.packages {
+        let source = package.source();
+        let key = source.cache_key().expect("paco.lock has no `path` source");
+        stdout.push_str(&format!("{} {key} => {}\n", package.path, package.commit));
+        let known = existing_lock.find(&package.path);
+        let unchanged = known.is_some_and(|known| known.source() == source && known.commit == package.commit);
+        push_dependency(&package.path, Some(key), if unchanged { "unchanged" } else { "fetched" });
     }
-    manifest::Lockfile { packages }.write(&lock_path)?;
+    for raised in &resolution.raised {
+        stdout.push_str(&format!(
+            "`{}` is at {} and not the {} in paco.mod, because `{}` needs it\n",
+            raised.path, raised.to, raised.from, raised.by
+        ));
+    }
+    lock.write(&lock_path)?;
     Ok(DriverOutput { stdout, stderr: String::new() })
 }
 
@@ -3311,12 +3366,28 @@ fn run_mod_tidy(path: Option<PathBuf>) -> Result<DriverOutput, String> {
     let (used_paths, written): (Vec<_>, Vec<_>) = found.into_iter().unzip();
 
     let mut stdout = String::new();
+    // Only read when some dependency isn't used by the project itself.
+    let mut others = None;
     for (dependency_path, source) in &manifest.dependencies {
-        let used = manifest::is_used(dependency_path, &used_paths);
-        push_dependency(dependency_path, source.cache_key(), if used { "unchanged" } else { "removed" });
-        if !used {
-            stdout.push_str(&format!("unused dependency in paco.mod: {dependency_path}\n"));
+        let mut remove = None;
+        if !manifest::is_used(dependency_path, &used_paths) {
+            if others.is_none() {
+                others = Some(dependency_needs(project_dir)?);
+            }
+            let DependencyNeeds { imported, wanted } = others.as_ref().expect("it was set above");
+            // One that no dependency lists, or that changes what they get, does something.
+            let listed = matches!(source, manifest::DependencySource::Tag(tag)
+                if wanted.iter().any(|(path, wanted)| path == dependency_path && resolve::satisfies(wanted, tag)));
+            if listed {
+                remove = Some(format!(
+                    "redundant dependency in paco.mod: {dependency_path} (`paco get` fetches it for the dependency that uses it)\n"
+                ));
+            } else if !manifest::is_used(dependency_path, imported) {
+                remove = Some(format!("unused dependency in paco.mod: {dependency_path}\n"));
+            }
         }
+        push_dependency(dependency_path, source.cache_key(), if remove.is_none() { "unchanged" } else { "removed" });
+        stdout.push_str(&remove.unwrap_or_default());
     }
     let mut undeclared = HashSet::new();
     for (used_path, written) in used_paths.iter().zip(&written) {
@@ -3328,6 +3399,34 @@ fn run_mod_tidy(path: Option<PathBuf>) -> Result<DriverOutput, String> {
         }
     }
     Ok(DriverOutput { stdout, stderr: String::new() })
+}
+
+/// What the fetched dependencies of a project need.
+#[derive(Default)]
+struct DependencyNeeds {
+    /// The `use` paths in their files.
+    imported: Vec<Vec<String>>,
+    /// The modules in their `paco.mod` files, with the tag of each.
+    wanted: Vec<(String, String)>,
+}
+
+fn dependency_needs(project_dir: &std::path::Path) -> Result<DependencyNeeds, String> {
+    let Some(project) = load_project_manifest(project_dir).transpose()? else { return Ok(Default::default()) };
+    let mut needs = DependencyNeeds::default();
+    for (path, dir, manifest) in project.fetched_modules()? {
+        let own = manifest::key_segments(&path);
+        let mut found = Vec::new();
+        if dir.join("src").is_dir() {
+            collect_domain_use_paths(&dir.join("src"), &mut found)?;
+        }
+        needs.imported.extend(found.into_iter().map(|(path, _)| path).filter(|path| !path.starts_with(&own)));
+        for (path, source) in manifest.into_iter().flat_map(|manifest| manifest.dependencies) {
+            if let manifest::DependencySource::Tag(tag) = source {
+                needs.wanted.push((path, tag));
+            }
+        }
+    }
+    Ok(needs)
 }
 
 /// Every `Domain`-kind `use` path, split and as written, in every `.paco` file under `dir`,
@@ -3434,18 +3533,11 @@ fn run_fix(path: Option<PathBuf>) -> Result<DriverOutput, String> {
     Ok(DriverOutput { stdout, stderr: String::new() })
 }
 
-/// The libraries a project needs for the moved modules `paco_files` import, in
-/// `MOVED_STD_MODULES`'s order. `paco.mod` also lists what a dependency imports,
-/// so `math` brings `tensor`, and `blas` brings both.
+/// The libraries that replace the moved modules `paco_files` import, in
+/// `MOVED_STD_MODULES`'s order.
 fn moved_std_modules_used(paco_files: &[PathBuf]) -> Vec<&'static str> {
-    let mut used: std::collections::HashSet<&'static str> =
+    let used: HashSet<&'static str> =
         paco_files.iter().flat_map(|file_path| file_moved_std_modules(file_path)).collect();
-    if used.contains("blas") {
-        used.insert("math");
-    }
-    if used.contains("math") {
-        used.insert("tensor");
-    }
     MOVED_STD_MODULES.iter().map(|(_, new)| *new).filter(|new_module| used.contains(new_module)).collect()
 }
 
@@ -4242,7 +4334,7 @@ mod domain_resolution_tests {
         project: Option<&Result<ProjectManifest, String>>,
         segments: &[&str],
     ) -> Result<(PathBuf, String), String> {
-        resolve_domain_use_path(project, &path(segments), "example.com/team/json")
+        resolve_domain_use_path(project, None, &path(segments), "example.com/team/json")
     }
 
     #[test]

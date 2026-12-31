@@ -59,7 +59,8 @@ fn main() {
   format strings: join text with `+` and `x.display()`.
 - `Mutex` and `RefCell` have no guard: `m.update(|v| *v += 1)`, `m.read(|v| v.len())`.
 - Functions are not `async`. Any call can wait, and only its task is suspended.
-- `&v` on an `Rc`, `Arc` or `Box` is accepted where a `&T` is expected.
+- `&v` on an `Rc`, `Arc` or `Box` is accepted where a `&T` is expected, and a `&mut T`
+  is accepted as the argument for a `&T`.
 
 ## Different from Go
 

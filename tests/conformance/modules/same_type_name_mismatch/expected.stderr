@@ -1,4 +1,4 @@
-error[PACO-E0302] input.paco:12:11: type mismatch: expected &ops_a::Op, found &ops_b::Op
-error[PACO-E0302] input.paco:13:11: type mismatch: expected &ops_a::Op, found &Op
+error[PACO-E0302] input.paco:12:16: type mismatch: expected &ops_a::Op, found &ops_b::Op
+error[PACO-E0302] input.paco:13:16: type mismatch: expected &ops_a::Op, found &Op
 error[PACO-E0311] input.paco:14:11: unknown field `x`
 

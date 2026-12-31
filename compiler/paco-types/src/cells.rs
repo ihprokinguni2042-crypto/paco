@@ -98,6 +98,16 @@ impl Program {
         self.prelude_types.contains(name) && !self.own_structs.contains(name)
     }
 
+    /// What `ty`, an `Rc` or `Arc` of a type with a size, holds.
+    pub(crate) fn counted<'t>(&self, ty: &'t Type) -> Option<&'t Type> {
+        match ty {
+            Type::Struct(name, args) if matches!(name.as_str(), "Rc" | "Arc") && self.is_prelude(name) => {
+                args.first().filter(|inner| !matches!(inner, Type::Dyn(_)))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn register_shared_cells(&mut self) {
         for name in ["Rc", "Arc", "Cell", "RefCell", "Mutex", "RwLock"] {
             let new = FunctionSig {

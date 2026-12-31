@@ -60,11 +60,11 @@ fn matching_static_dimensions_type_check() {
 }
 
 #[test]
-fn mismatched_static_dimensions_report_both_values_at_the_call() {
+fn mismatched_static_dimensions_report_both_values_at_the_argument() {
     let error = rejects("fn f(a: &Tensor<i64, 768, 3072>) {}\nfn main(t: Tensor<i64, 512, 3072>) { f(&t) }");
     assert!(error.contains("PACO-E0336"), "{error}");
     assert!(error.contains("dimension 0 expected `768`, found `512`"), "{error}");
-    assert!(error.contains("main.paco:7:38:"), "the call expression is the primary span: {error}");
+    assert!(error.contains("main.paco:7:40:"), "the argument is the primary span: {error}");
 }
 
 #[test]

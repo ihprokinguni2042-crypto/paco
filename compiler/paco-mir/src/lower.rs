@@ -3720,6 +3720,19 @@ impl<'a> Lowerer<'a> {
         let mut place = self.lower_box_place(expr);
         self.unopened = outer;
         for _ in 0..boxes {
+            if let Type::Borrow { ty: owner, .. } = &ty
+                && let Type::Struct(name, args) = owner.as_ref()
+                && self.is_counted(name)
+            {
+                let opened = Type::Borrow { mutable: false, ty: Box::new(args[0].clone()) };
+                let handle =
+                    Operand::Copy(Place::Deref { address: Box::new(Operand::Copy(place)), ty: owner.as_ref().clone() });
+                let value = self.cell_call("value", vec![handle], opened.clone());
+                let (Operand::Copy(value) | Operand::Move(value)) = value else { panic!("a borrow is a place") };
+                place = value;
+                ty = opened;
+                continue;
+            }
             let (held, opened) = match &ty {
                 Type::Borrow { mutable, ty } => {
                     let held = self.boxed(ty).expect("the type checker found a `Box`").clone();
@@ -4660,6 +4673,12 @@ impl<'a> Lowerer<'a> {
             let clone = self.declare_local(None, ty, false);
             self.push(Statement::Assign(Place::Local(clone), Rvalue::Clone(place)));
             return Operand::Move(Place::Local(clone));
+        }
+        if method == "clone"
+            && matches!(equality::strip_all_borrows(&receiver_ty), Type::Struct(name, _) if self.is_sender(name))
+        {
+            let place = self.lower_place_through_borrows(receiver);
+            return self.clone_place(place, equality::strip_all_borrows(&receiver_ty));
         }
         self.lower_method_call_with(receiver, method, args, call_expr, false, None)
     }

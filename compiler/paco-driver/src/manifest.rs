@@ -12,7 +12,7 @@ use std::path::Path;
 /// `Cargo.toml`'s own dependency-table shape — one key per kind, not a
 /// `source`/`value` pair, so no separate validation step is needed to
 /// check they're a compatible pair).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum DependencySource {
     /// A pinned tag, resolved and re-verified against `paco.lock` exactly
     /// as before task 8.
@@ -55,7 +55,7 @@ pub struct Manifest {
     /// module supports").
     pub paco: Option<VersionRange>,
     /// The optional `ffi` field: the dependencies allowed to contain `extern`
-    /// or `unsafe`. Each one is a key of `dependencies`.
+    /// or `unsafe`. `check_ffi` rejects one that the project doesn't need.
     pub ffi: Vec<String>,
     /// The optional `unstable` field: the unstable features the project uses.
     pub unstable: Vec<String>,
@@ -92,7 +92,7 @@ impl Manifest {
             }
             None => None,
         };
-        let ffi = parse_ffi(table.get("ffi"), &dependencies)?;
+        let ffi = parse_names(table.get("ffi"), "ffi")?;
         let unstable = parse_names(table.get("unstable"), "unstable")?;
         Ok(Manifest { module, dependencies, paco, ffi, unstable })
     }
@@ -102,13 +102,18 @@ impl Manifest {
             std::fs::read_to_string(path).map_err(|error| format!("failed to read `{}`: {error}", path.display()))?;
         Manifest::parse(&source)
     }
-}
 
-fn parse_ffi(value: Option<&toml::Value>, dependencies: &[(String, DependencySource)]) -> Result<Vec<String>, String> {
-    let ffi = parse_names(value, "ffi")?;
-    match ffi.iter().find(|entry| !dependencies.iter().any(|(path, _)| path == *entry)) {
-        Some(entry) => Err(format!("paco.mod's `ffi` field names `{entry}`, which is not in `[dependencies]`")),
-        None => Ok(ffi),
+    /// An `ffi` entry is a module the project needs: in `[dependencies]`, or
+    /// needed by one of those and so in `lock`.
+    pub fn check_ffi(&self, lock: &Lockfile) -> Result<(), String> {
+        let known =
+            |entry: &String| self.dependencies.iter().any(|(path, _)| path == entry) || lock.find(entry).is_some();
+        match self.ffi.iter().find(|entry| !known(entry)) {
+            Some(entry) => Err(format!(
+                "paco.mod's `ffi` field names `{entry}`, which is not in `[dependencies]` and which no dependency needs"
+            )),
+            None => Ok(()),
+        }
     }
 }
 
@@ -148,28 +153,37 @@ fn parse_dependency_source(dependency_path: &str, value: &toml::Value) -> Result
 /// One `paco.lock` entry: a dependency's declared path, exactly one of the
 /// tag/branch/rev it was resolved from (a `path` dependency never gets a
 /// lock entry at all — see `DependencySource::Path`), and the exact commit
-/// `paco get` resolved it to.
+/// `paco get` resolved it to. `requested` is the tag in the project's own
+/// `paco.mod`, when a dependency needs the higher one in `tag`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LockedPackage {
     pub path: String,
     pub tag: Option<String>,
     pub branch: Option<String>,
     pub rev: Option<String>,
+    pub requested: Option<String>,
     pub commit: String,
 }
 
 impl LockedPackage {
+    /// What `commit` is a checkout of.
+    pub fn source(&self) -> DependencySource {
+        match (&self.branch, &self.rev) {
+            (Some(branch), _) => DependencySource::Branch(branch.clone()),
+            (_, Some(rev)) => DependencySource::Rev(rev.clone()),
+            _ => DependencySource::Tag(self.tag.clone().unwrap_or_default()),
+        }
+    }
+
     /// Whether this lock entry was resolved from the same declared source
     /// (same kind, same tag/branch/rev value) — `paco get` reuses an
     /// existing lock entry's commit only when this holds, so a `paco.mod`
     /// edit that changes which tag/branch/rev a dependency names triggers
     /// a fresh resolution instead of silently keeping a stale pin.
     pub fn matches_source(&self, source: &DependencySource) -> bool {
-        match source {
-            DependencySource::Tag(tag) => self.tag.as_deref() == Some(tag.as_str()),
-            DependencySource::Branch(branch) => self.branch.as_deref() == Some(branch.as_str()),
-            DependencySource::Rev(rev) => self.rev.as_deref() == Some(rev.as_str()),
-            DependencySource::Path(_) => false,
+        match (&self.requested, source) {
+            (Some(requested), DependencySource::Tag(tag)) => requested == tag,
+            _ => self.source() == *source,
         }
     }
 }
@@ -204,6 +218,7 @@ impl Lockfile {
                     tag: field_opt("tag"),
                     branch: field_opt("branch"),
                     rev: field_opt("rev"),
+                    requested: field_opt("requested"),
                     commit: field("commit")?,
                 });
             }
@@ -230,6 +245,9 @@ impl Lockfile {
             }
             if let Some(rev) = &package.rev {
                 out.push_str(&format!("rev = {rev:?}\n"));
+            }
+            if let Some(requested) = &package.requested {
+                out.push_str(&format!("requested = {requested:?}\n"));
             }
             out.push_str(&format!("commit = {:?}\n\n", package.commit));
         }
@@ -496,8 +514,11 @@ mod tests {
         let parse = |ffi: &str| Manifest::parse(&format!("module = \"m\"\n{ffi}\n{dependencies}"));
         assert!(parse("").unwrap().ffi.is_empty());
         assert_eq!(parse("ffi = [\"example.com/team/gpu\"]").unwrap().ffi, ["example.com/team/gpu"]);
-        let error = parse("ffi = [\"example.com/team\"]").unwrap_err();
+        let trusted = parse("ffi = [\"example.com/team\"]").unwrap();
+        let error = trusted.check_ffi(&Lockfile::default()).unwrap_err();
         assert!(error.contains("`example.com/team`"), "{error}");
+        let needed = LockedPackage { path: "example.com/team".to_string(), ..Default::default() };
+        assert_eq!(trusted.check_ffi(&Lockfile { packages: vec![needed] }), Ok(()));
         for malformed in ["ffi = true", "ffi = \"example.com/team/gpu\"", "ffi = [1]"] {
             assert!(parse(malformed).unwrap_err().contains("array of strings"), "{malformed}");
         }

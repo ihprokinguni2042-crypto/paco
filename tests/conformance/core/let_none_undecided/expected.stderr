@@ -3,5 +3,5 @@ error[PACO-E0360] input.paco:10:5: cannot infer the type of this binding (`&Opti
 error[PACO-E0360] input.paco:11:5: cannot infer the type of this binding (`Result<_, string>`); add a type annotation
 error[PACO-E0360] input.paco:12:5: cannot infer the type of this binding (`Tree<_>`); add a type annotation
 error[PACO-E0360] input.paco:13:5: cannot infer the type of this binding (`(Option<_>, i64)`); add a type annotation
-error[PACO-E0302] input.paco:16:9: type mismatch: expected i64, found string
+error[PACO-E0302] input.paco:16:14: type mismatch: expected i64, found string
 

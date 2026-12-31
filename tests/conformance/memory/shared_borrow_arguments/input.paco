@@ -1,0 +1,80 @@
+use stdlib::string;
+
+struct Store {
+    n: i64,
+    name: string,
+}
+
+trait Show {
+    fn show(&self) -> string;
+}
+
+methods Store {
+    pub fn show(&self) -> string { self.name.clone() }
+}
+
+fn show(store: &Mutex<Store>) -> i64 {
+    store.read(|s| s.n)
+}
+
+fn size(store: &Store) -> i64 {
+    store.n
+}
+
+fn grow(store: &mut Store) -> i64 {
+    store.n += 1;
+    let one = size(store);
+    store.n += 1;
+    one + size(store)
+}
+
+fn name(store: &Store) -> &string { &store.name }
+
+fn total(items: &[]i64) -> i64 {
+    let mut t = 0;
+    for i in items { t += *i; }
+    t
+}
+fn len(v: &Vec<i64>) -> i64 { v.len() }
+fn text(s: &string) -> i64 { s.len() }
+fn dynamic(s: &dyn Show) -> string { s.show() }
+fn push(v: &mut Vec<i64>) -> i64 { v.push(4); len(v) }
+fn view(v: &mut []i64) -> i64 { v[0] = 9; total(v) }
+fn arr(v: &mut [i64; 3]) -> i64 { v[0] = 9; total(v) }
+fn whole(v: &[i64; 3]) -> i64 { v[0] }
+
+struct Reader { size: i64 }
+methods Reader {
+    fn of(&self, s: &Store) -> i64 { self.size + s.n }
+    fn all(s: &Store) -> i64 { s.n }
+}
+
+fn main() {
+    let shared = Arc::new(Mutex::new(Store { n: 1, name: "a" }));
+    print(show(&shared));
+    let mut own = Store { n: 1, name: "b" };
+    print(grow(&mut own));
+    let counted = Rc::new(Store { n: 5, name: "c" });
+    print(size(&counted));
+    let again = counted.clone();
+    print(size(&again) + counted.strong_count());
+    let deep = Arc::new(Box::new(Rc::new(Store { n: 6, name: "deep" })));
+    print(size(&deep));
+    print(name(&deep));
+    print(dynamic(&counted));
+    print(total(&Rc::new([1, 2, 3])));
+    print(text(&Rc::new("héllo")));
+    let mut v: Vec<i64> = Vec::new();
+    print(push(&mut v));
+    let mut a = [1, 2, 3];
+    print(arr(&mut a));
+    print(whole(&mut a));
+    let r = Reader { size: 100 };
+    print(r.of(&counted));
+    print(r.of(&mut own));
+    print(Reader::all(&deep));
+    let f = |s: &Store| s.n;
+    print(f(&counted));
+    let kept: &Store = &counted;
+    print(kept.n);
+}

@@ -829,6 +829,7 @@ dependencies = [
  "paco-syntax",
  "paco-test-harness",
  "paco-types",
+ "semver",
  "serde_json",
  "tempfile",
  "toml",

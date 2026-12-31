@@ -764,6 +764,14 @@ impl Program {
             FunctionSignature { generics: Vec::new(), params: vec![self_ref.clone()], return_ty: None },
         );
         self.methods.insert(
+            ("Sender".to_string(), "clone".to_string()),
+            FunctionSignature {
+                generics: Vec::new(),
+                params: vec![self_ref.clone()],
+                return_ty: Some(Ty::Generic { path: vec!["Sender".to_string()], args: vec![t()], span: root }),
+            },
+        );
+        self.methods.insert(
             ("Receiver".to_string(), "recv".to_string()),
             FunctionSignature {
                 generics: Vec::new(),
@@ -2899,13 +2907,17 @@ fn check_argument_temporary_borrow_conflicts_with(
     // borrow of it, not with one that only reads it to compute a value.
     let mut lent = Vec::new();
     for arg in args {
-        let referent = lent_referent(arg, true, program, state).map(BorrowBinding::from);
+        let referents = lent_referents(arg, true, program, state).into_iter().map(BorrowBinding::from);
         let kept = temporary_borrows_for_expr(arg, program, state);
-        for (borrow, is_kept) in kept.into_iter().map(|borrow| (borrow, true)).chain(referent.map(|lent| (lent, false)))
+        // The branches of one argument may lend the same place: only one runs.
+        let (kept_before, lent_before) = (temporaries.len(), lent.len());
+        for (borrow, is_kept) in
+            kept.into_iter().map(|borrow| (borrow, true)).chain(referents.map(|lent| (lent, false)))
         {
-            if let Some(existing) = temporaries
+            let others = if is_kept { temporaries.len() } else { kept_before };
+            if let Some(existing) = temporaries[..others]
                 .iter()
-                .chain(&lent)
+                .chain(&lent[..lent_before])
                 .find(|existing| existing.owner.overlaps(&borrow.owner) && (existing.mutable || borrow.mutable))
             {
                 reporter.push(with_borrow_labels(
@@ -4289,7 +4301,7 @@ fn borrow_origins_from_params(
             arg.map(|arg| {
                 borrow_origins_from_expr(arg, program, state)
                     .into_iter()
-                    .chain(lent_referent(arg, returned_mutable, program, state))
+                    .chain(lent_referents(arg, returned_mutable, program, state))
                     .map(|origin| BorrowOrigin {
                         owner: origin.owner,
                         mutable: returned_mutable,
@@ -4476,8 +4488,31 @@ fn reached_through(owner: &Owner, state: &OwnershipState) -> Vec<LocalId> {
 /// and, when it is a `&mut` variable, the use of that variable.
 fn kept_origins(arg: &Expr, program: &Program, state: &OwnershipState) -> Vec<BorrowOrigin> {
     let mut origins = borrow_origins_from_expr(arg, program, state);
-    origins.extend(lent_referent(arg, true, program, state));
+    origins.extend(lent_referents(arg, true, program, state));
     origins
+}
+
+/// `lent_referent` of each place that `arg` can give: of every branch, when it
+/// is an `if`, a `match` or a block.
+fn lent_referents(arg: &Expr, mutable: bool, program: &Program, state: &OwnershipState) -> Vec<BorrowOrigin> {
+    let tail = |block: &Block| {
+        block.tail.as_deref().map_or_else(Vec::new, |tail| lent_referents(tail, mutable, program, state))
+    };
+    match arg {
+        Expr::Block(block) | Expr::Unsafe(block, _) => tail(block),
+        Expr::If { then_branch, else_branch, .. } => {
+            let mut origins = tail(then_branch);
+            if let Some(other) = else_branch {
+                origins.extend(lent_referents(other, mutable, program, state));
+            }
+            origins
+        }
+        Expr::Match { arms, .. } => {
+            arms.iter().flat_map(|arm| lent_referents(&arm.body, mutable, program, state)).collect()
+        }
+        Expr::Select { arms, default, .. } => arms.iter().map(|arm| &arm.body).chain(default).flat_map(tail).collect(),
+        _ => lent_referent(arg, mutable, program, state).into_iter().collect(),
+    }
 }
 
 /// What a call borrows of the referent when it is passed `arg`, a place that

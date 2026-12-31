@@ -214,7 +214,7 @@ impl Lowerer<'_> {
 
     /// A clone of the value at `place`, whose type satisfies `Clone`. A
     /// tuple's elements are cloned in order.
-    fn clone_place(&mut self, place: Place, ty: &Type) -> Operand {
+    pub(super) fn clone_place(&mut self, place: Place, ty: &Type) -> Operand {
         let erased = paco_types::erase_symbolic(ty);
         match ty {
             Type::Tuple(items) => {
@@ -232,6 +232,11 @@ impl Lowerer<'_> {
                 }
             }
             Type::Fn(..) => {
+                let clone = self.declare_local(None, erased, false);
+                self.push(Statement::Assign(Place::Local(clone), Rvalue::Clone(place)));
+                Operand::Move(Place::Local(clone))
+            }
+            Type::Struct(name, _) if self.is_sender(name) => {
                 let clone = self.declare_local(None, erased, false);
                 self.push(Statement::Assign(Place::Local(clone), Rvalue::Clone(place)));
                 Operand::Move(Place::Local(clone))
@@ -272,7 +277,7 @@ impl Lowerer<'_> {
     }
 }
 
-fn strip_all_borrows(mut ty: &Type) -> &Type {
+pub(super) fn strip_all_borrows(mut ty: &Type) -> &Type {
     while let Type::Borrow { ty: referent, .. } = ty {
         ty = referent;
     }
