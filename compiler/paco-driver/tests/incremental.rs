@@ -58,8 +58,8 @@ struct Function {
     wrong: bool,
 }
 
-const KINDS: usize = 9;
-const EDITS: usize = 13;
+const KINDS: usize = 11;
+const EDITS: usize = 14;
 
 #[derive(Clone)]
 struct Program {
@@ -67,11 +67,13 @@ struct Program {
     functions: Vec<Function>,
     next: usize,
     heading: usize,
+    /// Whether `relay` gives its argument to a task, which an `Rc` may not.
+    crosses: bool,
 }
 
 impl Program {
     fn new(random: &mut Random) -> Self {
-        let mut program = Self { data: Vec::new(), functions: Vec::new(), next: 0, heading: 0 };
+        let mut program = Self { data: Vec::new(), functions: Vec::new(), next: 0, heading: 0, crosses: false };
         for index in 0..12 {
             program.data.push(Data { name: format!("Data{index}"), fields: 1 + index % 3, drops: index % 2 == 0 });
         }
@@ -166,6 +168,10 @@ impl Program {
                 self.functions[*at].constant += 1;
                 format!("changes what the generator of {} keeps", self.functions[*at].name)
             }
+            12 => {
+                self.crosses = !self.crosses;
+                "changes what the body of relay does".to_string()
+            }
             _ => {
                 function.wrong = !function.wrong;
                 format!("makes {name} wrong or right")
@@ -177,6 +183,8 @@ impl Program {
         let mut text = String::new();
         (0..self.heading).for_each(|line| line!(text, "// line {line}"));
         text.push_str(HEAD);
+        let relayed = if self.crosses { "let _ = spawn drop_it(v);" } else { "drop_it(v);" };
+        line!(text, "fn relay<T>(v: T) {{\n    {relayed}\n}}\n");
         for data in &self.data {
             line!(text, "struct {} {{", data.name);
             (0..data.fields).for_each(|field| line!(text, "    n{field}: i64,"));
@@ -247,6 +255,9 @@ impl Program {
                 "let held = keep({} {{ label: \"{name}\"{fields} }}, {constant});\n    held.second + held.first.n0 + base",
                 data.name
             ),
+            8 => format!("middle(Rc::new({constant}));\n    base + {constant}"),
+            // A warning.
+            9 => format!("risky(n);\n    base + {constant}"),
             _ => format!(
                 "let speaker: Box<dyn Speak> = Box::new(Loud {{ by: {constant} }});\n    base + speaker.speak(n)"
             ),
@@ -282,6 +293,18 @@ struct Held<T> {
 
 fn keep<T>(first: T, second: i64) -> Held<T> {
     Held { first: first, second: second }
+}
+
+fn drop_it<T>(v: T) {
+    let _ = v;
+}
+
+fn middle<U>(v: U) {
+    relay(Some(v));
+}
+
+fn risky(n: i64) -> Result<i64, string> {
+    Ok(n)
 }
 
 fn apply(f: &mut fn(i64) -> i64, n: i64) -> i64 {
@@ -342,15 +365,17 @@ fn edit_one_program(seed: usize, mut random: Random) {
         for checked in [check(&source, &kept), check(&source, &kept)] {
             assert_eq!(checked, clean_check, "edit {number}, which {edit}, in `paco check`");
         }
-        let wrong = program.functions.iter().any(|function| function.wrong);
+        let wrong = program.functions.iter().any(|function| function.wrong || program.crosses && function.kind == 8);
         assert_eq!(clean.0.is_some(), !wrong, "edit {number}: {}\n{text}", clean.1);
         // A program stays wrong for one edit.
         program.functions.iter_mut().for_each(|function| function.wrong = false);
+        program.crosses = false;
         // The short run has every kind of edit too.
         let kind = if number < EDITS { (seed * edits() + number) % EDITS } else { random.below(EDITS) };
         edit = program.edit(kind, &mut random);
     }
     program.functions.iter_mut().for_each(|function| function.wrong = false);
+    program.crosses = false;
     fs::write(&source, program.source()).expect("the program is written");
     let (binary, printed) = build(&source, &kept, true);
     assert!(binary.is_some(), "a build that verifies the cache fails: {printed}");

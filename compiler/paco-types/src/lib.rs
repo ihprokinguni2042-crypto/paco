@@ -45,7 +45,7 @@ use traits::{Bound, Bounds, Definers, ImplInfo, Member, TraitHead, match_templat
 use paco_diag::{Diagnostic, Reporter, Severity};
 use paco_match::{Constructor, Shape, Signature, analyze_match, empty_range, missed_by};
 use paco_resolve::LocalId;
-use paco_span::{Node, NodeId, NodeMap, NodeSet, Span};
+use paco_span::{Definition, Node, NodeId, NodeMap, NodeSet, Span};
 use paco_syntax::ast::{
     self, BinaryOp, Block, ConstDecl, EnumDecl, Expr, ExternBlock, FnDecl, FnSignature, Item, LetStmt, Literal,
     MatchArm, MethodsBlock, Module, Param, Pat, QuoteBody, Stmt, StructDecl, Ty, UnaryOp, VariantFields, Visit,
@@ -303,11 +303,17 @@ pub struct TypedModule<'a> {
     dyn_traits: HashMap<String, TraitId>,
     task_types: TaskTypes,
     generic_calls: Vec<GenericCall>,
+    instantiating: HashSet<Definition>,
     offered: Vec<offered::Offered>,
     _module: PhantomData<&'a Module>,
 }
 
 impl<'a> TypedModule<'a> {
+    /// The functions that count towards the instantiation limit of another.
+    pub fn instantiating(&self) -> &HashSet<Definition> {
+        &self.instantiating
+    }
+
     /// What may be written in the place of [`offered::CURSOR`] after a value
     /// or a type.
     pub fn offered(&self) -> &[offered::Offered] {
@@ -680,6 +686,7 @@ pub fn infer_module_partially<'a>(
         locals: program.locals,
         task_types: program.task_types,
         generic_calls,
+        instantiating: program.instantiations.into_inner().iter().map(|edge| edge.span.anchor()).collect(),
         offered: program.offered.into_inner(),
         _module: PhantomData,
     }
@@ -699,7 +706,7 @@ fn run_checks_with_imports(module: &Module, imports: &[(String, &Module)], repor
     for item in &module.items {
         match item {
             Item::Fn(function) => {
-                let Some(signature) = program.functions.get(&function.name) else {
+                let Some(signature) = program.functions.get(&function.name).filter(|_| !function.is_unread) else {
                     continue;
                 };
                 check_function(function, &function.name, signature, &[], &program, reporter);
@@ -4422,7 +4429,7 @@ fn check_attached_function(
     program.self_types.borrow_mut().insert(function, self_ty.clone());
     let key = (type_name.to_string(), function.name.clone());
     let signature = program.methods.get(&key).or_else(|| program.associated.get(&key));
-    if let Some(signature) = signature {
+    if let Some(signature) = signature.filter(|_| !function.is_unread) {
         check_method_generics_inferable(function, type_name, signature, reporter);
         check_function(
             function,

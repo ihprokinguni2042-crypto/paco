@@ -10,6 +10,8 @@ prints it.
 
 ### Changed
 
+- After an edit in the body of a function, `paco check` doesn't read or check again the
+  bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
   printed before, errors and warnings included. A build checks the types and borrows of
   the main module once, not twice ([#646](https://github.com/pacolang/paco/issues/646)).

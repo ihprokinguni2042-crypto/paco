@@ -2,7 +2,7 @@
 //! task"): the checks inside one function, and the ones a type parameter
 //! postpones to the call that instantiates it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use paco_span::Definition;
 use paco_syntax::ast::{base_method_name, split_method_symbol};
@@ -34,6 +34,30 @@ pub struct TaskSummary {
     /// Each function and `Type::method` declared here, with a method's `Self`.
     items: HashMap<String, Option<Type>>,
     needs: Needs,
+    /// See [`TaskLinks::functions`].
+    linked: HashSet<Definition>,
+}
+
+/// What [`check_task_needs`] found to go from one function to another.
+#[derive(Debug, Default)]
+pub struct TaskLinks {
+    items: BTreeSet<(usize, String)>,
+    functions: HashSet<Definition>,
+}
+
+impl TaskLinks {
+    /// The items, by module, whose type parameters have to be something.
+    pub fn items(&self) -> &BTreeSet<(usize, String)> {
+        &self.items
+    }
+
+    /// The functions that a check of only some of the program can't leave
+    /// out, because what they say reaches another: those that need something
+    /// of their type parameters, that call one of [`TaskLinks::items`], or
+    /// that count towards an instantiation limit.
+    pub fn functions(&self) -> &HashSet<Definition> {
+        &self.functions
+    }
 }
 
 /// Per item, what its type parameters have to be, with the place a value
@@ -62,11 +86,18 @@ impl TaskSummary {
                 items.insert(item_key(method, typed), typed.self_type_of(method).cloned());
             }
         }
-        Self { types: typed.task_types().clone(), calls: typed.generic_calls().to_vec(), items, needs: HashMap::new() }
+        Self {
+            types: typed.task_types().clone(),
+            calls: typed.generic_calls().to_vec(),
+            items,
+            needs: HashMap::new(),
+            linked: typed.instantiating().clone(),
+        }
     }
 
     fn require(&mut self, item: &str, need: fn(String) -> Need, params: HashSet<String>, span: Span) {
         for param in params {
+            self.linked.insert(span.anchor());
             let needs = self.needs.entry(item.to_string()).or_default();
             needs.entry(need(param.clone())).or_insert((span, param));
         }
@@ -442,14 +473,16 @@ pub(super) fn report_bare_reference(name: &str, direct: bool, span: Span, report
 
 /// Checks what each function asked of its type parameters against every call
 /// that instantiates them, across all the modules of a program.
-pub fn check_task_needs(modules: &[TaskModule<'_>], reporter: &mut Reporter) {
+pub fn check_task_needs(modules: &[TaskModule<'_>], reporter: &mut Reporter) -> TaskLinks {
+    let linked = modules.iter().flat_map(|module| &module.tasks.linked).copied().collect();
     if modules.iter().all(|module| module.tasks.needs.is_empty()) {
-        return;
+        return TaskLinks { items: BTreeSet::new(), functions: linked };
     }
     let mut solver = Solver {
         modules,
         needs: modules.iter().map(|module| module.tasks.needs.clone()).collect(),
         found: BTreeMap::new(),
+        linked,
         changed: true,
     };
     while std::mem::take(&mut solver.changed) {
@@ -465,6 +498,9 @@ pub fn check_task_needs(modules: &[TaskModule<'_>], reporter: &mut Reporter) {
     for diagnostic in solver.found.into_values() {
         reporter.push(diagnostic);
     }
+    let items = solver.needs.iter().enumerate();
+    let items = items.flat_map(|(module, needs)| needs.keys().map(move |item| (module, item.clone()))).collect();
+    TaskLinks { items, functions: solver.linked }
 }
 
 struct Solver<'a> {
@@ -472,6 +508,7 @@ struct Solver<'a> {
     needs: Vec<Needs>,
     /// One diagnostic per call and message.
     found: BTreeMap<(Definition, usize, String), Diagnostic>,
+    linked: HashSet<Definition>,
     changed: bool,
 }
 
@@ -525,6 +562,7 @@ impl Solver<'_> {
         substitutions: &[(String, Type)],
     ) {
         let Some(needs) = self.needs[home].get(item).cloned() else { return };
+        self.linked.insert(call.span.anchor());
         for (need, origin) in needs {
             let (Need::TaskSafe(param)
             | Need::Owned(param)
@@ -597,6 +635,7 @@ impl Solver<'_> {
             on => on,
         };
         if let Type::Generic(param) = on {
+            self.linked.insert(call.span.anchor());
             self.add(module, &call.caller, Need::Method(param.clone(), name.to_string()), (call.span, param.clone()));
             return;
         }

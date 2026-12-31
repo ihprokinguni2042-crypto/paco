@@ -1274,8 +1274,8 @@ medians; `compiler/paco-driver/tests/run_latency.rs` and
 | medium program, cache hit | 6.4 ms | `cargo run` 37.4 ms |
 | medium program, miss | 71.9 ms | `rustc` + run 326.2 ms, fresh `cargo run` 446.7 ms |
 
-This cache is all or nothing: one changed byte compiles the whole program again,
-with the code of §18.2 as the only part it can reuse.
+This cache is all or nothing. After a changed byte, a build can reuse only the
+code of §18.2, and a check only the bodies of §18.3.
 
 ### 18.2 The code of a development build
 
@@ -1345,6 +1345,45 @@ not the program. The checker records what `value.__cursor__` could name from the
 it checks a call with, and `complete` finds the rest in the `Index`.
 
 ---
+
+### 18.3 The bodies a check skips
+
+`paco check` prints nothing about a body it has nothing against, so the cache
+only keeps which bodies those are (`paco-driver/src/bodies.rs`): the length and
+the hash of the text of each, by its order in its file, and one hash of
+everything around them. That hash has the tokens outside of those bodies, in the
+program and in the standard library, the project files, the settings and the
+compiler.
+
+At the `{` after a `fn` and its name, the lexer compares the text there with the
+hash kept for that body, and makes one `Body` token of it when they are the same.
+The parser takes that token only as the body of a function, and marks the function
+`is_unread`: names, types and borrows collect its signature and go past it. Once
+every file is read, the check compares the hash of what is around the bodies. If it
+isn't the same, or there was an error before that, the check starts again and
+reads every body. So a changed signature, type, constant or `use` line checks
+everything.
+
+A body has no hash, and is checked each time, when something else depends on it:
+
+- a warning is on it, or an `#[allow]` or another attribute;
+- it is a `next`, an `iter fn` or a trait's default, or takes `self` by value,
+  because other checks read those bodies;
+- it needs something of its type parameters to give a value to a task, or calls
+  a function that does (`TaskLinks`). When that set of functions changes, the
+  check starts again with every body;
+- it counts towards an `#[instantiation_limit]`;
+- it is in the standard library and the program derives something other than
+  `Copy`, because the check runs those functions.
+
+A program is checked whole when the check also lowers it, as with `comptime`,
+`grad`, a packed struct or an assignment through a dereference, and when it
+declares a derive. Nothing is kept from a check with an error, so the bodies
+from before it are still there once it is fixed.
+
+`PACO_CACHE_VERIFY=1` also checks every body and fails when that says something
+else. With one file of 4,000 functions on 4 cores, `paco check` after an edit in
+one body takes about 50 ms, from 660.
 
 ## 19. Testing infrastructure (`paco-test-harness`)
 

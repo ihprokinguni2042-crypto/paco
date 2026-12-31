@@ -70,6 +70,7 @@ fn default_method(decl: &TraitDecl, method: &FnSignature) -> Option<FnDecl> {
         is_unsafe: false,
         is_iter: false,
         is_comptime: false,
+        is_unread: false,
         extern_abi: None,
         attrs: method.attrs.clone(),
         span: method.span,

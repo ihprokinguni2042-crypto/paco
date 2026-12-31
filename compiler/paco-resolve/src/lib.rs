@@ -404,6 +404,9 @@ impl Resolver<'_, '_> {
     }
 
     fn function(&mut self, function: &FnDecl, owner_params: &[GenericParam]) {
+        if function.is_unread {
+            return;
+        }
         if let Some(reporter) = self.reporter.as_deref_mut() {
             for param in &function.generics {
                 check_reserved_name(&param.name, param.span, reporter);

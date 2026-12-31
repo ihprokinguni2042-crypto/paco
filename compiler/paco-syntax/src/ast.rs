@@ -146,6 +146,10 @@ pub struct FnDecl {
     pub is_comptime: bool,
     pub extern_abi: Option<String>,
     pub attrs: Vec<Attribute>,
+    /// Its body is a [`TokenKind::Body`](crate::lex::TokenKind::Body), and
+    /// `{ loop {} }` here: the last check had nothing against the function and
+    /// nothing around it changed, so there is nothing to check.
+    pub is_unread: bool,
     pub span: Span,
 }
 

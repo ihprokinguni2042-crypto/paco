@@ -93,6 +93,12 @@ fn parse_tokens(tokens: &[Token], reporter: &mut Reporter, recover: bool) -> Par
     })
 }
 
+/// `{ loop {} }`, which every signature accepts, for a [`TokenKind::Body`].
+fn unread_body(span: Span) -> Block {
+    let forever = Expr::Loop { body: Block { stmts: Vec::new(), tail: None, span }, span };
+    Block { stmts: Vec::new(), tail: Some(Box::new(forever)), span }
+}
+
 /// What the body of a struct, an enum or a `methods` block can have.
 #[derive(Default)]
 struct Members {
@@ -254,7 +260,8 @@ impl Parser<'_, '_> {
         self.consume(TokenKind::RightParen, "expected `)` after parameters")?;
         let return_ty = if self.matches(TokenKind::Arrow) { Some(self.existential_ty()?) } else { None };
         self.where_clause(&mut generics)?;
-        let body = self.block()?;
+        let is_unread = self.matches(TokenKind::Body);
+        let body = if is_unread { unread_body(self.previous().span) } else { self.block()? };
         let span = Span::new(self.previous().span.file_id(), start, body.span.end().max(self.previous().span.end()));
         Ok(FnDecl {
             name,
@@ -267,6 +274,7 @@ impl Parser<'_, '_> {
             is_unsafe,
             is_iter,
             is_comptime: false,
+            is_unread,
             extern_abi,
             attrs: Vec::new(),
             span,
