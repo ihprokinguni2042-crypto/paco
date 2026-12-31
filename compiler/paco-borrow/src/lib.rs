@@ -2300,10 +2300,22 @@ fn check_assign(
     }
     // What the statements of a block in `value` gave its result is known only now.
     if !matches!(target, Expr::Ident(..)) || through_self {
-        stored.extend(borrow_origins_from_expr(value, program, state));
+        for origin in borrow_origins_from_expr(value, program, state) {
+            if !stored.iter().any(|known| {
+                known.owner.id == origin.owner.id
+                    && known.created_at == origin.created_at
+                    && known.field_path == origin.field_path
+            }) {
+                stored.push(origin);
+            }
+        }
     }
     if let (Some(target), Some(borrows)) = (target_identifier(target), &mut assigned_borrows) {
-        borrows.extend(borrow_bindings_for_name(value, current_last_use(target, state), program, state));
+        for borrow in borrow_bindings_for_name(value, current_last_use(target, state), program, state) {
+            if !holds_borrow(borrows, &borrow) {
+                borrows.push(borrow);
+            }
+        }
     }
     // Only now does the place keep what `value` borrows.
     store_borrows(target, &stored, attach_to_root, span, program, state, reporter);

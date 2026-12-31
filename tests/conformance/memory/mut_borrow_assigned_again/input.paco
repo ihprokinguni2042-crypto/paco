@@ -1,0 +1,19 @@
+module main;
+
+fn relay(x: &mut i64) -> &mut i64 {
+    x
+}
+
+fn touch(x: &mut i64) {
+    *x += 1;
+}
+
+fn main() {
+    let mut a = 0;
+    let mut b = 0;
+    let mut r = &mut a;
+    touch(relay(r));
+    r = &mut b;
+    touch(relay(r));
+    print(a + b);
+}

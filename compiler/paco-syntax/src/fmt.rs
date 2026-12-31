@@ -1630,14 +1630,31 @@ impl<'a> Formatter<'a> {
     }
 }
 
-/// Whether `expr` starts with a block and goes on with an operator after it.
+/// Whether `expr` starts with a block and goes on after it with more than a `.` or a `?`.
 fn continues_block(expr: &Expr) -> bool {
-    let first = match expr {
-        Expr::Binary { left, .. } => left,
-        Expr::Cast { expr, .. } => expr,
-        _ => return false,
-    };
-    is_block_like(first) || continues_block(first)
+    match expr {
+        Expr::Binary { left: first, .. } | Expr::Cast { expr: first, .. } => starts_with_block(first),
+        Expr::Index { base: first, .. } | Expr::Call { callee: first, .. } => {
+            is_block_like(first) || continues_block(first)
+        }
+        Expr::MethodCall { receiver: first, .. } | Expr::Field { base: first, .. } | Expr::Try { expr: first, .. } => {
+            continues_block(first)
+        }
+        _ => false,
+    }
+}
+
+fn starts_with_block(expr: &Expr) -> bool {
+    match expr {
+        Expr::Binary { left: first, .. }
+        | Expr::Cast { expr: first, .. }
+        | Expr::Index { base: first, .. }
+        | Expr::Call { callee: first, .. }
+        | Expr::MethodCall { receiver: first, .. }
+        | Expr::Field { base: first, .. }
+        | Expr::Try { expr: first, .. } => starts_with_block(first),
+        _ => is_block_like(expr),
+    }
 }
 
 fn expr_precedence(expr: &Expr) -> u8 {

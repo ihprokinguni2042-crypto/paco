@@ -414,3 +414,19 @@ fn an_arm_that_goes_on_after_a_block_keeps_its_parentheses() {
     let source = "fn f(n: i64) -> i64 {\n    match n {\n        0 => (if true {\n            1\n        } else {\n            2\n        } + 3),\n        _ => 1,\n    }\n}\n";
     assert_eq!(format_module(&parse_source(source), Some(source)), source);
 }
+
+#[test]
+fn an_arm_that_goes_on_after_a_block_through_a_chain_round_trips() {
+    for body in [
+        "(if a { 1 } else { 2 }).max(3) + 3",
+        "(if a { x } else { y })[0]",
+        "(if a { f } else { g })(1)",
+        "(if a { f } else { g })(1).abs()",
+        "if a { x } else { y }.len()",
+        "if a { x } else { y }.items[0]",
+    ] {
+        let source = format!("fn f() {{\n    match n {{\n        0 => {body},\n        _ => 1,\n    }}\n}}\n");
+        let once = format_module(&parse_source(&source), None);
+        assert_eq!(format_module(&parse_source(&once), None), once, "{body}");
+    }
+}
