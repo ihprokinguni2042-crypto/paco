@@ -45,6 +45,8 @@ mod lazy_runtime;
 mod leak_check;
 mod lints;
 mod lsp;
+#[cfg(target_os = "linux")]
+mod map_memory;
 mod matrix_shapes;
 mod migrate_command;
 mod module_fetch;
