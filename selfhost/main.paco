@@ -51,7 +51,7 @@ fn run() {
         match args[1] {
             "resolve" => resolve::resolve_module(&parsed, &mut reporter),
             "locals" => text = dump::dump_locals(&resolve::resolve_locals(&parsed)),
-            "matches" => text = dump::dump_matches(parsed),
+            "matches" => text = dump::dump_matches(&parsed),
             _ => text = dump::dump_ast(&parsed),
         }
     }

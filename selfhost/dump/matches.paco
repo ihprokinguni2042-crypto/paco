@@ -8,32 +8,24 @@ use stdlib::string;
 /// A few lines per `match`, in source order: what no arm covers, then what
 /// each arm leaves out, whether its range is empty and what makes it
 /// unreachable.
-pub fn dump_matches(module_: ast::Module) -> string {
-    let mut finder = MatchFinder { found: Vec::new(), spans: Vec::new() };
-    finder.visit_module(&module_);
-    let shapes = PatternShapes { module_ };
+pub fn dump_matches(module_: &ast::Module) -> string {
     let mut out = StringBuf::new();
-    for index in 0..finder.found.len() {
-        out.push_str(finder.spans[index].clone());
-        out.push('\n');
-        dump_arms(&mut out, &finder.found[index], &shapes);
-    }
+    let mut dumper = MatchDumper { out: &mut out, shapes: PatternShapes { module_ } };
+    dumper.visit_module(module_);
     out.to_string()
 }
 
-// shortcut: #531, a struct can't hold the module it visits and lend it out.
-struct MatchFinder {
-    found: Vec<Vec<ast::MatchArm>>,
-    spans: Vec<string>,
+struct MatchDumper {
+    out: &mut StringBuf,
+    shapes: PatternShapes,
 }
 
-methods MatchFinder: ast::Visit {
+methods MatchDumper: ast::Visit {
     fn visit_expr(&mut self, expr: &ast::Expr) {
         if let ast::Expr::Match { arms, span, .. } = expr {
-            self.found.push(arms.clone());
-            let mut range = StringBuf::new();
-            push_range(&mut range, span.start(), span.end());
-            self.spans.push(range.to_string());
+            push_range(self.out, span.start(), span.end());
+            self.out.push('\n');
+            dump_arms(self.out, arms, &self.shapes);
         }
         ast::walk_expr(&mut self, expr);
     }
@@ -65,7 +57,7 @@ fn dump_arms(out: &mut StringBuf, arms: &Vec<ast::MatchArm>, shapes: &PatternSha
 /// Reads the type of a value off the patterns it is matched with, since there
 /// is no type checker here: a type is the list of those patterns.
 struct PatternShapes {
-    module_: ast::Module,
+    module_: &ast::Module,
 
     /// The type that has the constructor `path`.
     fn named(&self, path: &Vec<string>, heads: &Vec<ast::Pat>) -> matching::Shape<Vec<ast::Pat>> {

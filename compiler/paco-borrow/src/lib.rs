@@ -1796,7 +1796,10 @@ fn store_argument_borrows(
 
 /// The type of an argument, or of the place it is a borrow of.
 fn argument_ty(arg: &Expr, program: &Program, state: &OwnershipState) -> Option<Ty> {
-    expr_ty(arg, program, state).or_else(|| type_to_ty(program.expr_types.get(arg)?, expr_span(arg)))
+    let checked = || type_to_ty(program.expr_types.get(arg)?, expr_span(arg));
+    let Some(ty) = expr_ty(arg, program, state) else { return checked() };
+    // `&Vec::new()` doesn't say what the `Vec` holds.
+    if omits_arguments(&without_borrow(ty.clone()), program) { checked().or(Some(ty)) } else { Some(ty) }
 }
 
 fn without_borrow(ty: Ty) -> Ty {
