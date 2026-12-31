@@ -87,10 +87,13 @@ pub fn run(_command: &str, path: &str, source: &str, prelude: &Module) -> Result
     Ok(dump_types(&types) + &ported.emit_to_string(&sources))
 }
 
-/// Whether `selfhost/` reports it too. `PACO-E0340` is also what an argument
-/// that doesn't satisfy its parameter's bound has, which comes later.
+/// Whether `selfhost/` reports it too. `PACO-E0340` is also what a type that
+/// doesn't satisfy a bound has, of a parameter or of a trait's associated type,
+/// which comes later.
 fn is_ported(diagnostic: &Diagnostic) -> bool {
-    PORTED.contains(&diagnostic.code()) && !diagnostic.primary().message.contains("`, required by `")
+    let is_of_a_bound =
+        ["`, required by `", "` requires `"].iter().any(|text| diagnostic.primary().message.contains(text));
+    PORTED.contains(&diagnostic.code()) && !is_of_a_bound
 }
 
 /// One type per line, in source order: `<start>..<end> <type>`. Below it, two
