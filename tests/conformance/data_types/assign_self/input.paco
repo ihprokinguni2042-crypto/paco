@@ -1,0 +1,85 @@
+module main;
+
+// Assigning to `self` in a `&mut self` method writes the caller's value, and
+// drops the one it had.
+
+struct Cart {
+    owner: string,
+    items: Vec<i64>,
+}
+
+enum Light {
+    Red,
+    Green(Vec<i64>),
+}
+
+trait Reset {
+    fn reset(&mut self);
+}
+
+methods Cart {
+    fn clear(&mut self) {
+        self = Cart { owner: self.owner.clone(), items: Vec::new() };
+    }
+}
+
+methods Light {
+    fn next(&mut self) {
+        self = match self {
+            Light::Red => Light::Green([1, 2].iter().map(|x| *x).collect()),
+            Light::Green(_) => Light::Red,
+        };
+    }
+
+    fn show(&self) -> string {
+        match self {
+            Light::Red => "red",
+            Light::Green(items) => "green " + items.len().to_string(),
+        }
+    }
+}
+
+methods i64 {
+    fn bump(&mut self) {
+        self += 1;
+    }
+
+    fn twice(&mut self) {
+        self.bump();
+        self.bump();
+    }
+}
+
+methods i64: Reset {
+    fn reset(&mut self) {
+        self = 0;
+    }
+}
+
+fn reset(what: &mut dyn Reset) {
+    what.reset();
+}
+
+fn main() {
+    let mut cart = Cart { owner: "ana", items: (0..3).collect() };
+    cart.clear();
+    print((cart.items.len(), cart.owner));
+
+    let mut light = Light::Red;
+    light.next();
+    print(light.show());
+    light.next();
+    print(light.show());
+
+    let mut count = 41;
+    count.bump();
+    print(count);
+    count.twice();
+    print(count);
+    reset(&mut count);
+    print(count);
+
+    let mut counts = [1, 2];
+    counts[1].bump();
+    print(counts);
+}

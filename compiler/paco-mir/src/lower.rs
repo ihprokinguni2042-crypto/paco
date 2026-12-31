@@ -3807,11 +3807,23 @@ impl<'a> Lowerer<'a> {
         } else {
             self.evaluate_place_operands(target, has_effects(value));
             let rvalue = self.lower_rvalue(value);
-            (self.lower_place(target), rvalue)
+            (self.lower_target(target), rvalue)
         };
         let span = if matches!(place, Place::Index { .. }) { expr_span(target) } else { expr_span(value) };
         self.at(span, |this| this.push(Statement::Assign(place, rvalue)));
         Operand::Constant(Constant::Unit)
+    }
+
+    /// The place an assignment to `target` writes. That of a `self` taken by
+    /// `&mut` is what it points to.
+    fn lower_target(&mut self, target: &Expr) -> Place {
+        if let Expr::Ident(name, _) = target
+            && name == "self"
+            && let Some(Captured { place, ty: Type::Borrow { mutable: true, ty }, .. }) = self.try_resolve(target)
+        {
+            return Place::Deref { address: Box::new(Operand::Copy(place)), ty: *ty };
+        }
+        self.lower_place(target)
     }
 
     /// `target op= rhs`: the target's sub-expressions, `rhs`, and only then
@@ -3826,7 +3838,7 @@ impl<'a> Lowerer<'a> {
         if effects {
             self.evaluate_now(right);
         }
-        let place = self.lower_place(target);
+        let place = self.lower_target(target);
         let key = left.as_ref();
         self.evaluated_places.insert(key, place.clone());
         let rvalue = self.lower_rvalue(value);
@@ -4044,9 +4056,9 @@ impl<'a> Lowerer<'a> {
             Some(held) => Operand::Copy(held.place),
             None => {
                 let ty = self.type_of(receiver);
-                // An aggregate operand is its own address; a pointer-sized
-                // handle's has to be taken.
-                if !matches!(&ty, Type::Struct(name, _) if !self.layouts.has_struct(name)) {
+                // An aggregate operand is its own address; that of a
+                // pointer-sized handle or a number has to be taken.
+                if !is_scalar(&ty) && !matches!(&ty, Type::Struct(name, _) if !self.layouts.has_struct(name)) {
                     return self.lower_operand(receiver);
                 }
                 let place = self.lower_place(receiver);
@@ -4096,17 +4108,16 @@ impl<'a> Lowerer<'a> {
         &mut self,
         receiver: &Expr,
         receiver_ty: Type,
-        self_param: Option<&Ty>,
+        function: Option<&FnDecl>,
         args: &[Expr],
         borrow_args: bool,
     ) -> Vec<(Operand, Type)> {
+        let self_param = function.and_then(|function| function.params.first()).map(|param| &param.ty);
         let effects = args.iter().any(has_effects);
         // `&self` on a number, `bool` or `char` is passed as the value.
         let scalar = strip_borrow(&receiver_ty);
-        if matches!(receiver_ty, Type::Borrow { .. })
-            && matches!(self_param, Some(Ty::Borrow { mutable: false, .. }))
-            && matches!(scalar, Type::Int(_) | Type::Float(_) | Type::Bool | Type::Char)
-        {
+        let as_value = function.is_some_and(|function| takes_self_by_value(scalar, function));
+        if as_value && matches!(receiver_ty, Type::Borrow { .. }) {
             // `receiver_ty` is a single borrow, whatever the source type is.
             let address = Box::new(self.lower_operand(receiver));
             let value = Operand::Copy(Place::Deref { address, ty: scalar.clone() });
@@ -4114,7 +4125,8 @@ impl<'a> Lowerer<'a> {
             let scalar = scalar.clone();
             return std::iter::once((value, scalar)).chain(self.lower_arguments(args, borrow_args)).collect();
         }
-        let by_ref = matches!(self_param, Some(Ty::Borrow { .. })) && !matches!(receiver_ty, Type::Borrow { .. });
+        let borrows = matches!(self_param, Some(Ty::Borrow { .. })) && !matches!(receiver_ty, Type::Borrow { .. });
+        let by_ref = borrows && !as_value;
         if by_ref
             && matches!(self_param, Some(Ty::Borrow { mutable: false, .. }))
             && let Some(literal) = self.lower_string_const(receiver)
@@ -4122,7 +4134,7 @@ impl<'a> Lowerer<'a> {
             let borrow = self.borrow_static(literal);
             return std::iter::once(borrow).chain(self.lower_arguments(args, borrow_args)).collect();
         }
-        if by_ref {
+        if borrows {
             self.check_receiver_alignment(receiver);
         }
         if effects && by_ref && matches!(self_param, Some(Ty::Borrow { mutable: true, .. })) {
@@ -5185,6 +5197,39 @@ fn checked_in_width(value: i128, width: IntWidth) -> Option<i64> {
     (min..=max).contains(&value).then(|| width.from_i128(value))
 }
 
+/// A type whose whole value fits in a register.
+fn is_scalar(ty: &Type) -> bool {
+    matches!(ty, Type::Int(_) | Type::Float(_) | Type::Bool | Type::Char)
+}
+
+/// Whether `function` receives its `&self` of type `ty` as the value: a number,
+/// `bool` or `char` is, unless the function changes it or what it gives may
+/// still point to it.
+fn takes_self_by_value(ty: &Type, function: &FnDecl) -> bool {
+    is_scalar(ty)
+        && matches!(
+            function.params.first().map(|param| &param.ty),
+            Some(Ty::Borrow { mutable: false, lifetime: None, .. })
+        )
+        && function.return_ty.as_ref().is_none_or(holds_no_borrow)
+}
+
+/// Whether no value of `ty`, as written, can hold a borrow. A name that isn't
+/// known here, such as a struct's, may.
+fn holds_no_borrow(ty: &Ty) -> bool {
+    let known = |path: &[String]| matches!(path, [name] if name == "Self" || primitive_named(name).is_some());
+    match ty {
+        Ty::Path(path, _) => known(path),
+        Ty::Generic { path, args, .. } => {
+            matches!(path.as_slice(), [name] if matches!(name.as_str(), "Option" | "Result" | "Vec"))
+                && args.iter().all(holds_no_borrow)
+        }
+        Ty::Tuple(items, _) => items.iter().all(holds_no_borrow),
+        Ty::Never(_) => true,
+        _ => false,
+    }
+}
+
 fn strip_borrow(ty: &Type) -> &Type {
     match ty {
         Type::Borrow { ty, .. } => strip_borrow(ty),
@@ -5559,8 +5604,11 @@ pub fn lower_instance(
     for param in &function.params {
         let ty = typed.type_of_param(param).cloned().unwrap_or(Type::Unknown);
         let ty = paco_types::erase_symbolic(&paco_types::substitute_generics(&ty, substitutions));
+        let is_number_self = is_scalar(&ty) && matches!(&param.pattern, Pat::Ident(name, _) if name == "self");
         let ty = match &param.ty {
-            Ty::Borrow { mutable, .. } if !registry.is_copy(&ty) => {
+            Ty::Borrow { mutable, .. }
+                if !registry.is_copy(&ty) || is_number_self && !takes_self_by_value(&ty, function) =>
+            {
                 Type::Borrow { mutable: *mutable, ty: Box::new(ty) }
             }
             _ => ty,

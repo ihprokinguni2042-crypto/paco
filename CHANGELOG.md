@@ -48,6 +48,22 @@ prints it.
 
 ### Added
 
+- Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
+  `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
+  `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
+  like, `to_digit` and `len_utf8` on `char`
+  ([#699](https://github.com/pacolang/paco/issues/699)).
+- Integers have `min`, `max`, `clamp`, `pow`, `abs`, `signum` and `rem_euclid`. `f64` and
+  `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
+  the text with that many decimals. `collect` joins an iterator of `string` into one
+  `string` ([#704](https://github.com/pacolang/paco/issues/704)).
+- A trait can say what its associated type satisfies, `type Node: Eq + Hash;`. Generic code
+  over the trait uses it without a `where`, and a type whose `Node` lacks a bound is
+  refused where it says so ([#707](https://github.com/pacolang/paco/issues/707)).
+- `drop(value)` drops a value before the end of its block, such as the last sender of a
+  channel ([#702](https://github.com/pacolang/paco/issues/702)).
+- `char::from_u32(code)` gives the character of a code point, or `None`
+  ([#649](https://github.com/pacolang/paco/issues/649)).
 - `paco fix` makes the fixes that can only be right, until none is left, and says what
   it did; `--dry-run` changes nothing. Every fix now says whether it is `mechanical`,
   `review` or `placeholder`, in `paco check` and in its JSON, and an editor prefers the
@@ -65,22 +81,6 @@ prints it.
   ([#281](https://github.com/pacolang/paco/issues/281)).
 - In VS Code, `.paco` files have the Paco face as their icon, and so has the extension
   ([#688](https://github.com/pacolang/paco/issues/688)).
-- Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
-  `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
-  `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
-  like, `to_digit` and `len_utf8` on `char`
-  ([#699](https://github.com/pacolang/paco/issues/699)).
-- Integers have `min`, `max`, `clamp`, `pow`, `abs`, `signum` and `rem_euclid`. `f64` and
-  `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
-  the text with that many decimals. `collect` joins an iterator of `string` into one
-  `string` ([#704](https://github.com/pacolang/paco/issues/704)).
-- A trait can say what its associated type satisfies, `type Node: Eq + Hash;`. Generic code
-  over the trait uses it without a `where`, and a type whose `Node` lacks a bound is
-  refused where it says so ([#707](https://github.com/pacolang/paco/issues/707)).
-- `drop(value)` drops a value before the end of its block, such as the last sender of a
-  channel ([#702](https://github.com/pacolang/paco/issues/702)).
-- `char::from_u32(code)` gives the character of a code point, or `None`
-  ([#649](https://github.com/pacolang/paco/issues/649)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
   ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file
@@ -104,6 +104,11 @@ prints it.
 
 ### Fixed
 
+- A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
+  of the value it was called on, and no longer that of a copy that is gone
+  ([#734](https://github.com/pacolang/paco/issues/734)).
+- `self = value` in a method that takes `&mut self` writes the value. It did nothing
+  ([#735](https://github.com/pacolang/paco/issues/735)).
 - The build cache stays near its limit of 1 GiB however many programs run in a day. It was
   checked once a day, and could fill the disk before that
   ([#712](https://github.com/pacolang/paco/issues/712)).

@@ -1,4 +1,5 @@
 error[PACO-E0307] input.paco:11:10: cannot take a mutable borrow of immutable `count`
+  fix (review): declare `count` as `mut`
 error[PACO-E0307] input.paco:12:10: cannot take a mutable borrow of immutable `LIMIT`
 error[PACO-E0307] input.paco:13:10: cannot take a mutable borrow of a value that is not in a `mut` variable
 

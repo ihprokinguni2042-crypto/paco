@@ -119,7 +119,6 @@ impl<'a> Lowerer<'a> {
         let (target, slots) = self.instance(&callee, &symbolic);
 
         let receiver_ty = self.single_borrow(receiver);
-        let self_param = callee.function.and_then(|function| function.params.first()).map(|param| &param.ty);
         // `other: &Self` of `T: Eq` and `T: Ord`, with `T` a reference.
         if let Some(call) = self.typed.trait_call(call_expr)
             && matches!(call.trait_id.as_str(), "Eq" | "Ord")
@@ -132,7 +131,7 @@ impl<'a> Lowerer<'a> {
                 self.single_borrow(arg);
             }
         }
-        let lowered = self.lower_receiver_and_arguments(receiver, receiver_ty, self_param, args, borrow_args);
+        let lowered = self.lower_receiver_and_arguments(receiver, receiver_ty, callee.function, args, borrow_args);
         let mut call_args = self.hidden_values(callee.owner, callee.function, &slots, &symbolic, &lowered);
         call_args.extend(lowered.into_iter().map(|(operand, _)| operand));
 
