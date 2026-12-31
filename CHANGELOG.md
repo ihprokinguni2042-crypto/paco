@@ -140,6 +140,9 @@ prints it.
   constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
 - Calling a method added with `methods f64` no longer crashes the compiler
   ([#706](https://github.com/pacolang/paco/issues/706)).
+- `paco check` no longer takes twice as long for each method call or operator that a chain
+  adds: one with 20 calls took 4 seconds
+  ([#761](https://github.com/pacolang/paco/issues/761)).
 - `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
   `place` that is not in the program
   ([#701](https://github.com/pacolang/paco/issues/701)).

@@ -5104,12 +5104,13 @@ fn expr_ty(expr: &Expr, program: &Program, state: &OwnershipState) -> Option<Ty>
         Expr::Unary { op: UnaryOp::Deref, expr: pointer, .. } if program.is_box(pointer) => typed(),
         Expr::Binary { op, left, right, .. }
             if let Some(method) = operator_method(*op)
-                && let Some(signature) = method_signature(left, method, program, state) =>
+                && let left_ty = used_ty(left, program, state)
+                && let Some(signature) = signature_on(left, left_ty.as_ref(), method, program, state) =>
         {
             signature.return_ty.clone().map(|ty| {
                 let mut substitutions =
                     method_call_substitutions(signature, std::slice::from_ref(right.as_ref()), program, state);
-                if let Some(receiver_ty) = expr_ty(left, program, state) {
+                if let Some(receiver_ty) = left_ty {
                     let receiver_ty = match receiver_ty {
                         Ty::Borrow { ty, .. } => *ty,
                         other => other,
@@ -5181,10 +5182,12 @@ fn method_call_ty(
     program: &Program,
     state: &OwnershipState,
 ) -> Option<Ty> {
-    method_signature(receiver, method, program, state).and_then(|signature| {
+    // Taken once: in a chain, the receiver is every call before this one.
+    let receiver_ty = used_ty(receiver, program, state);
+    signature_on(receiver, receiver_ty.as_ref(), method, program, state).and_then(|signature| {
         signature.return_ty.clone().map(|ty| {
             let mut substitutions = method_call_substitutions(signature, args, program, state);
-            if let Some(receiver_ty) = used_ty(receiver, program, state) {
+            if let Some(receiver_ty) = receiver_ty {
                 let receiver_ty = match receiver_ty {
                     Ty::Borrow { ty, .. } if !program.takes_borrow_as_self(receiver, method) => *ty,
                     other => other,
@@ -5509,6 +5512,17 @@ fn method_signature<'a>(
     program: &'a Program,
     state: &OwnershipState,
 ) -> Option<&'a FunctionSignature> {
+    signature_on(receiver, used_ty(receiver, program, state).as_ref(), method, program, state)
+}
+
+/// `method_signature` for a receiver whose type, by `used_ty`, is `receiver_ty`.
+fn signature_on<'a>(
+    receiver: &Expr,
+    receiver_ty: Option<&Ty>,
+    method: &str,
+    program: &'a Program,
+    state: &OwnershipState,
+) -> Option<&'a FunctionSignature> {
     // `for_iter_value` has already turned an iterator's `$iter` into the iterator itself.
     let method = if method == ast::FOR_ITER_METHOD { for_iter_method(receiver, program, state) } else { method };
     if let Some(name) = program.object_trait(receiver, method) {
@@ -5516,8 +5530,7 @@ fn method_signature<'a>(
     }
     let site = receiver.node();
     let lookup = |name: String| program.method(&name, method, site);
-    used_ty(receiver, program, state)
-        .as_ref()
+    receiver_ty
         .and_then(type_name)
         .and_then(lookup)
         // A local bound from `+`, a builtin, or a generic's `T` has no syntactic type here; the checker knows it.

@@ -57,3 +57,27 @@ fn a_mutable_method_call_on_such_a_local_is_still_a_mutable_borrow() {
     assert!(!error.contains("PACO-E0501"), "{error}");
     assert!(error.contains("`c`"), "{error}");
 }
+
+/// Each call or operator asks for the type of everything before it. Asking
+/// twice doubles the work at each one, and this never ends.
+#[test]
+fn a_long_chain_of_calls_or_operators_is_checked_at_once() {
+    let source = format!(
+        "
+    struct Sum {{
+        value: i64,
+
+        fn plus(self, other: i64) -> Sum {{ Sum {{ value: self.value + other }} }}
+        fn add(self, other: Sum) -> Sum {{ Sum {{ value: self.value + other.value }} }}
+    }}
+    fn main() {{
+        let called = Sum {{ value: 0 }}{};
+        let added = called{};
+        print(added.value);
+    }}
+    ",
+        ".plus(1)".repeat(200),
+        " + Sum { value: 1 }".repeat(200)
+    );
+    assert_eq!(check_source(&source), None);
+}
