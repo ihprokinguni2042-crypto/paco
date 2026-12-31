@@ -43,6 +43,8 @@ prints it.
 
 ### Added
 
+- In VS Code, `.paco` files have the Paco face as their icon, and so has the extension
+  ([#688](https://github.com/pacolang/paco/issues/688)).
 - `paco check --no-cache` and `paco build --no-cache` use nothing from the build cache
   ([#646](https://github.com/pacolang/paco/issues/646)).
 - `paco lsp` is a language server for any editor: errors while you type, also in a file
@@ -123,6 +125,9 @@ prints it.
 - `paco build script` and `paco clean script`, with a source file that has no
   extension, refuse to run. They wrote the executable over the source and deleted it
   ([#616](https://github.com/pacolang/paco/issues/616)).
+- `paco test` with a path that does not exist fails and names the path. It ran every
+  test of the directory around it
+  ([#617](https://github.com/pacolang/paco/issues/617)).
 
 ## [0.1.0-rc.1] - 2026-12-31
 

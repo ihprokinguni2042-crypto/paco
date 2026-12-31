@@ -394,6 +394,32 @@ fn test_project(name: &str, files: &[(&str, &str)], target: &str) -> Result<Stri
         .map(|output| output.stdout)
 }
 
+/// `paco test` with a path that does not exist fails with an error naming
+/// the path as it was typed, and runs no test of the directory around it.
+#[test]
+fn a_missing_path_is_an_error_naming_it() {
+    let dir = scratch::dir("missing_path");
+    fs::write(dir.join("a_test.paco"), "#[test]\nfn works() {}\n").unwrap();
+
+    for missing in [dir.join("typo"), dir.join("missing/a_test.paco")] {
+        let missing = missing.to_str().expect("a UTF-8 path");
+        let cli = Cli::try_parse_from(["paco", "test", missing]).expect("valid arguments");
+        let error = run(cli).expect_err("a missing path is refused");
+        assert!(error.contains(&format!("`{missing}`")), "{error}");
+        assert!(!error.contains("running"), "{error}");
+    }
+
+    // A flag or a filter after the path doesn't change which argument is
+    // the path.
+    let missing = dir.join("typo");
+    let missing = missing.to_str().expect("a UTF-8 path");
+    for extra in ["--bench", "works"] {
+        let cli = Cli::try_parse_from(["paco", "test", missing, extra]).expect("valid arguments");
+        let error = run(cli).expect_err("a missing path is refused");
+        assert!(error.contains(&format!("`{missing}`")), "{error}");
+    }
+}
+
 const MAIN: &str = "module demo;\n\nfn double(x: i64) -> i64 { x * 2 }\n\nfn main() { print(double(1)) }\n";
 
 #[test]
