@@ -50,7 +50,7 @@ struct Walk {
 
     /// Lists and checks the bounds of `params`, some of those `scope` has.
     fn bounds(&mut self, params: &Vec<ast::GenericParam>, scope: &Scope) {
-        self.program.check_bounds_declared(params, self.reporter);
+        self.program.check_bounds_declared(params, scope, self.reporter);
         for param in params {
             for bound in self.program.resolve_bounds(param, scope) {
                 self.written.push((param.span, Written::Bound { param: param.name.clone(), bound }));

@@ -93,6 +93,10 @@ prints it.
 - The error for a method of a `methods T: Trait` block that isn't what the trait declares
   says when it is `unsafe` or `comptime`
   ([#726](https://github.com/pacolang/paco/issues/726)).
+- A trait's constant parameter takes a number, as a struct's does: `methods A: Sized<3>`
+  and `T: Sized<3>` ([#725](https://github.com/pacolang/paco/issues/725)).
+- A bound's arguments are checked: `T: Holds<Missing>` was accepted, and so was a number
+  where the trait takes a type ([#727](https://github.com/pacolang/paco/issues/727)).
 - A `match` or `select` arm whose body is a block ends with the block, as a statement
   does, so the next pattern may start with `(`, `[`, `-` or `&`. It was read as part of
   the body, a call for `(` ([#685](https://github.com/pacolang/paco/issues/685)).

@@ -14,8 +14,8 @@ use paco_span::{Node, NodeId, Span};
 use paco_syntax::ast::{self, Expr, FnDecl, Item, MethodsBlock, Module, Ty};
 
 use super::{
-    Dim, FunctionContext, FunctionSig, Program, TraitInfo, Type, generic_substitutions, instantiate_ty, is_copy_type,
-    is_open_var, substitute_generics, target_type_name, ty_span,
+    Dim, FunctionContext, FunctionSig, ParamKind, Program, TraitInfo, Type, generic_substitutions, instantiate_ty,
+    is_copy_type, is_open_var, param_kinds, substitute_generics, target_type_name, ty_span,
 };
 
 /// The traits `satisfies` decides without a declaration, so a bound naming
@@ -103,6 +103,7 @@ pub fn trait_name(id: &str) -> &str {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TraitHead {
     generics: Vec<String>,
+    kinds: Vec<ParamKind>,
     assoc: Vec<String>,
     /// Declared by the prelude or by `stdlib::autodiff`: one the compiler
     /// itself looks for by name.
@@ -450,6 +451,7 @@ impl Program {
                 };
                 let head = TraitHead {
                     generics: ast::generic_names(&decl.generics),
+                    kinds: param_kinds(&decl.generics),
                     assoc: decl.assoc_types.iter().map(|assoc| assoc.name.clone()).collect(),
                     known: !id.contains("::") || is_autodiff(declared),
                 };
@@ -507,26 +509,49 @@ impl Program {
                         Ty::Generic { path, args, .. } => (path, args),
                         _ => return None,
                     };
-                    let mut resolved = Bound { id: self.trait_id(path)?, args: Vec::new(), assoc: Vec::new() };
-                    for arg in args {
-                        match arg {
-                            // `Self::Item` in a bound is the bounded type's.
-                            Ty::AssocBinding(name, ty, _) => {
-                                resolved.assoc.push((name.clone(), self.ty_from_ast(ty, env, &mut quiet)));
-                            }
-                            other => resolved.args.push(self.type_arg_from_ast(other, env, false, &mut quiet)),
-                        }
-                    }
-                    Some(resolved)
+                    Some(self.resolve_bound(self.trait_id(path)?, args, env, &mut quiet))
                 });
                 (param.name.clone(), bounds.collect())
             })
             .collect()
     }
 
+    fn resolve_bound(&self, id: TraitId, args: &[Ty], env: &HashMap<String, Type>, reporter: &mut Reporter) -> Bound {
+        let mut assoc = Vec::new();
+        let mut positional = Vec::new();
+        for arg in args {
+            match arg {
+                // `Self::Item` in a bound is the bounded type's.
+                Ty::AssocBinding(name, ty, _) => assoc.push((name.clone(), self.ty_from_ast(ty, env, reporter))),
+                other => positional.push(other),
+            }
+        }
+        let args = self.trait_args(&id, positional, env, reporter);
+        Bound { id, args, assoc }
+    }
+
+    /// The arguments written for the parameters of the trait `id`.
+    fn trait_args<'t>(
+        &self,
+        id: &str,
+        args: impl IntoIterator<Item = &'t Ty>,
+        env: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) -> Vec<Type> {
+        let kinds = self.trait_heads.get(id).map_or(&[][..], |head| &head.kinds);
+        let kinds = kinds.iter().copied().chain(std::iter::repeat(ParamKind::Type));
+        let args = args.into_iter().zip(kinds);
+        args.map(|(arg, kind)| self.generic_arg_from_ast(trait_name(id), kind, arg, env, false, reporter)).collect()
+    }
+
     /// Reports each bound in `params` that names no trait, gives one the wrong
-    /// number of arguments, or fixes an associated type it does not have.
-    pub(crate) fn check_bounds_declared(&self, params: &[ast::GenericParam], reporter: &mut Reporter) {
+    /// arguments, or fixes an associated type it does not have.
+    pub(crate) fn check_bounds_declared(
+        &self,
+        params: &[ast::GenericParam],
+        env: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) {
         for param in params {
             for bound in &param.bounds {
                 let (path, args, span): (_, &[Ty], _) = match bound {
@@ -542,6 +567,7 @@ impl Program {
                 let Some(head) = self.trait_heads.get(&id) else { continue };
                 let positional = args.iter().filter(|arg| !matches!(arg, Ty::AssocBinding(..))).count();
                 self.check_generic_arity(name, head.generics.len(), positional, span, reporter);
+                self.resolve_bound(id, args, env, reporter);
                 for arg in args {
                     if let Ty::AssocBinding(assoc, _, span) = arg
                         && !head.assoc.contains(assoc)
@@ -770,7 +796,7 @@ impl Program {
         let id = self.trait_id(path)?;
         let expected = self.trait_heads.get(&id).map_or(0, |head| head.generics.len());
         self.check_generic_arity(trait_name(&id), expected, args.len(), span, reporter);
-        let args = args.iter().map(|arg| self.type_arg_from_ast(arg, generics, false, reporter)).collect();
+        let args = self.trait_args(&id, args, generics, reporter);
         Some(Bound { id, args, assoc: Vec::new() })
     }
 
@@ -881,7 +907,7 @@ impl Program {
             }
             return None;
         };
-        let args: Vec<Type> = args.iter().map(|arg| self.type_arg_from_ast(arg, &env, false, reporter)).collect();
+        let args = self.trait_args(&trait_id, args, &env, reporter);
         let head = self.trait_heads.get(&trait_id).cloned().unwrap_or_default();
         let known = head.known || is_native(&trait_id);
         if own {

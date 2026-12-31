@@ -63,6 +63,7 @@ pub struct Bound {
 /// What is known of a trait before any type is resolved.
 struct TraitHead {
     generics: Vec<string>,
+    kinds: Vec<ParamKind>,
     assoc: Vec<string>,
 
     fn declared(decl: &ast::TraitDecl) -> TraitHead {
@@ -70,7 +71,7 @@ struct TraitHead {
         for declared in &decl.assoc_types {
             assoc.push(declared.name.clone());
         }
-        TraitHead { generics: ast::generic_names(&decl.generics), assoc }
+        TraitHead { generics: ast::generic_names(&decl.generics), kinds: param_kinds(&decl.generics), assoc }
     }
 }
 

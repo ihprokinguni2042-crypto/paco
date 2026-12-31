@@ -3226,38 +3226,80 @@ impl Program {
     /// Reports every bound in the module that `check_bounds_declared` rejects,
     /// once, rather than where the bounds are resolved.
     fn check_generic_bounds_declared(&self, module: &Module, reporter: &mut Reporter) {
-        let check_params =
-            |params: &[ast::GenericParam], reporter: &mut Reporter| self.check_bounds_declared(params, reporter);
+        let none = HashMap::new();
+        let mut quiet = Reporter::new();
         for item in &module.items {
             match item {
-                Item::Fn(decl) => check_params(&decl.generics, reporter),
+                Item::Fn(decl) => self.check_params_declared(&[], &decl.generics, &none, reporter),
                 Item::Struct(decl) => {
-                    check_params(&decl.generics, reporter);
+                    let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
+                    let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
                     }
                 }
                 Item::Enum(decl) => {
-                    check_params(&decl.generics, reporter);
+                    let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
+                    let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
                     }
                 }
                 Item::Trait(decl) => {
-                    check_params(&decl.generics, reporter);
+                    let env = self.self_env(&decl.generics, Type::Generic("Self".to_string()), &[]);
+                    self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
                     }
                 }
                 Item::Methods(block) => {
-                    check_params(&block.generics, reporter);
+                    let env = generic_substitutions(&ast::generic_names(&block.generics));
+                    let target = self.ty_from_ast(&block.target, &env, &mut quiet);
+                    let env = self.self_env(&block.generics, target, &block.assoc_types);
+                    self.check_params_declared(&[], &block.generics, &env, reporter);
                     for method in &block.methods {
-                        check_params(&method.generics, reporter);
+                        self.check_params_declared(&block.generics, &method.generics, &env, reporter);
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// What `Self` and each `Self::Name` of a declaration with `params` are.
+    fn self_env(
+        &self,
+        params: &[ast::GenericParam],
+        self_ty: Type,
+        assoc_types: &[ast::AssocTypeDecl],
+    ) -> HashMap<String, Type> {
+        let mut env = generic_substitutions(&ast::generic_names(params));
+        env.insert("Self".to_string(), self_ty);
+        let own: Vec<_> = assoc_types
+            .iter()
+            .filter_map(|decl| {
+                let ty = self.ty_from_ast(decl.default.as_ref()?, &env, &mut Reporter::new());
+                Some((format!("Self::{}", decl.name), ty))
+            })
+            .collect();
+        env.extend(own);
+        env
+    }
+
+    fn check_params_declared(
+        &self,
+        owner: &[ast::GenericParam],
+        params: &[ast::GenericParam],
+        outer: &HashMap<String, Type>,
+        reporter: &mut Reporter,
+    ) {
+        let mut env = outer.clone();
+        env.extend(generic_substitutions(&ast::generic_names(params)));
+        let previous = named::set_rigid(named::dim_param_names(owner.iter().chain(params)));
+        self.check_bounds_declared(params, &env, reporter);
+        named::set_rigid(previous);
     }
 
     /// What a name that is not a variable stands for, as a message says it.
@@ -4047,24 +4089,7 @@ impl Program {
         }
         let mut out = Vec::with_capacity(kinds.len());
         for (arg, kind) in args.iter().zip(kinds).take(fixed) {
-            out.push(match kind {
-                ParamKind::Const => {
-                    let dimension = self.const_arg_from_ast(arg, generics, reporter);
-                    if named::is_named(&dimension) {
-                        reporter.push(Diagnostic::error(
-                            "PACO-E0347",
-                            ty_span(arg),
-                            format!(
-                                "a `const` parameter of `{key}` cannot take the run-time dimension `{}`; declare the parameter `dim`",
-                                dimension.name()
-                            ),
-                        ));
-                    }
-                    dimension
-                }
-                ParamKind::Dim => self.const_arg_from_ast(arg, generics, reporter),
-                _ => self.type_arg_from_ast(arg, generics, allow_omitted, reporter),
-            });
+            out.push(self.generic_arg_from_ast(key, *kind, arg, generics, allow_omitted, reporter));
         }
         if let Some(diagnostic) = self.cell_content_error(key, &out, span) {
             reporter.push(diagnostic);
@@ -4096,6 +4121,36 @@ impl Program {
             out.push(pack_type(pack));
         }
         out
+    }
+
+    /// One argument of the type or trait `key`, for a parameter of `kind`.
+    fn generic_arg_from_ast(
+        &self,
+        key: &str,
+        kind: ParamKind,
+        arg: &Ty,
+        generics: &HashMap<String, Type>,
+        allow_omitted: bool,
+        reporter: &mut Reporter,
+    ) -> Type {
+        match kind {
+            ParamKind::Const => {
+                let dimension = self.const_arg_from_ast(arg, generics, reporter);
+                if named::is_named(&dimension) {
+                    reporter.push(Diagnostic::error(
+                        "PACO-E0347",
+                        ty_span(arg),
+                        format!(
+                            "a `const` parameter of `{key}` cannot take the run-time dimension `{}`; declare the parameter `dim`",
+                            dimension.name()
+                        ),
+                    ));
+                }
+                dimension
+            }
+            ParamKind::Dim => self.const_arg_from_ast(arg, generics, reporter),
+            _ => self.type_arg_from_ast(arg, generics, allow_omitted, reporter),
+        }
     }
 
     fn type_arg_from_ast(

@@ -146,12 +146,13 @@ pub methods Program {
                 return None;
             }
         };
-        let mut args: Vec<Type> = Vec::new();
+        let mut positional: Vec<&ast::Ty> = Vec::new();
         if let Some(written_args) = written.args {
             for arg in written_args {
-                args.push(self.type_arg_from_ast(arg, &scope, reporter));
+                positional.push(arg);
             }
         }
+        let args = self.trait_args(&id, &positional, &scope, reporter);
         let expected = match self.trait_heads.get(&id) {
             Some(head) => head.generics.len(),
             None => 0,

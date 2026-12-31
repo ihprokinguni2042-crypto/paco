@@ -312,3 +312,44 @@ methods bool: Items {
         loop {}
     }
 }
+
+/// A trait's constant parameter takes a number.
+trait Sized<const N: i64> {
+    fn all(&self) -> [i64; N];
+}
+
+methods Row<4>: Sized<3> {
+    fn all(&self) -> [i64; 3] {
+        [1, 2, 3]
+    }
+}
+
+methods Row<5>: Sized<3> {
+    fn all(&self) -> [i64; 2] {
+        [1, 2]
+    }
+}
+
+methods Row<6>: Sized<bool> {
+    fn all(&self) -> [i64; 2] {
+        [1, 2]
+    }
+}
+
+fn three<T: Sized<3>, U: Sized<bool>, V: Shows<3>>(x: &T, y: &U) {}
+
+fn unknown<T: Shows<Missing>, U: Gives<Item = Missing>, V: Shows<T::Item>>(x: &T) {}
+
+methods<T: Shows<Lost>, dim D> Asked<T> {
+    fn inner<U: Shows<Vec<Self>>, V: Sized<D>>(&self, x: U) {}
+}
+
+trait Shows<T> {
+    fn shows(&self) -> T;
+}
+
+trait Gives {
+    type Item;
+
+    fn gives<U: Shows<Self::Item>, V: Shows<Gone>>(&self, x: U);
+}
