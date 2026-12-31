@@ -603,8 +603,17 @@ pub methods<K: Hash + Eq, V> Map<K, V> {
         slot_in(&self.keys, &self.used, &self.deleted, key)
     }
 
+    /// Moves the entries to a table without tombstones, twice the size unless
+    /// the tombstones are what filled this one.
     fn grow(&mut self) {
-        let capacity = if self.keys.len() == 0 { 8 } else { self.keys.len() * 2 };
+        let slots = self.keys.len();
+        let capacity = if slots == 0 {
+            8
+        } else if self.len * 4 <= slots {
+            slots
+        } else {
+            slots * 2
+        };
         let mut keys: []K = slice_of_zeros<K>(capacity);
         let mut values: []V = slice_of_zeros<V>(capacity);
         let mut used: []bool = slice_of_zeros<bool>(capacity);
