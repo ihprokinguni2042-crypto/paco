@@ -32,7 +32,7 @@ struct NormPullback {
 }
 
 #[derivative(of = Vec2::norm)]
-fn norm_derivative(v: Vec2) -> (f64, NormPullback) {
+fn norm_derivative(v: &Vec2) -> (f64, NormPullback) {
     let n = v.norm();
     (n, NormPullback { v: Vec2 { x: v.x, y: v.y }, n: n })
 }

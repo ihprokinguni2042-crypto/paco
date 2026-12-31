@@ -2343,8 +2343,8 @@ fn norm_derivative(v: &Vec2) -> (f64, NormPullback) {
 }
 ```
 
-The derivative takes the original function's parameters and returns its result
-together with a value satisfying `stdlib::autodiff::Pullback`, whose
+The derivative takes the original function's parameters, with the receiver of a
+method first (`&self` on `V` is `&V`), and returns its result together with a value satisfying `stdlib::autodiff::Pullback`, whose
 `pullback(self, seed)` maps the gradient of the result (`Seed`) to the
 gradients of the differentiable parameters (`Gradients`, a tuple when there are
 several). It may be declared in any module, including a fetched library, which

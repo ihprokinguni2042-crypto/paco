@@ -1,0 +1,54 @@
+module main;
+
+use stdlib::autodiff;
+
+struct V {
+    data: []f64,
+    type Tangent = V;
+
+    fn zeros() -> V {
+        V { data: slice_of_zeros<f64>(2) }
+    }
+
+    fn zero_tangent(&self) -> V {
+        V::zeros()
+    }
+
+    fn move_by(&mut self, offset: &V) {}
+
+    fn first(&self) -> f64 {
+        self.data[0]
+    }
+}
+
+struct FirstPullback {
+    type Seed = f64;
+    type Gradients = V;
+
+    fn pullback(self, seed: f64) -> V {
+        let mut out = V::zeros();
+        out.data[0] = seed;
+        out
+    }
+}
+
+#[derivative(of = V::first)]
+fn first_derivative(v: &V) -> (f64, FirstPullback) {
+    (v.first(), FirstPullback {})
+}
+
+// It only borrows `v`, so the derivative must not free it.
+fn first_of(v: &V) -> f64 {
+    v.first()
+}
+
+#[differentiable]
+fn loss(v: V) -> f64 {
+    first_of(&v)
+}
+
+fn main() {
+    let (value, gradient) = autodiff::grad(loss, V::zeros());
+    print(value);
+    print(gradient.data[0]);
+}
