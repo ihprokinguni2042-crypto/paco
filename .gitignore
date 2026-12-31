@@ -7,6 +7,8 @@
 
 compiler/target/
 runtime/target/
+/selfhost/main
+/selfhost/main.exe
 dist/
 
 .idea/

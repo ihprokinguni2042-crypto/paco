@@ -1,0 +1,637 @@
+module ast;
+
+use pacoc/span;
+
+/// The method a desugared `for x in e` calls on `e` for its iterator: later
+/// passes read `e.$iter()` as `e` itself when `e`'s type has `next`, else as
+/// `e.iter()` for a `&C`, `e.iter_mut()` for a `&mut C` and `e.into_iter()`
+/// for a `C` (`paco_types::for_iter_method`). The `$` keeps it out of reach
+/// of source code.
+pub const FOR_ITER_METHOD: string = "$iter";
+
+/// The prelude types `a..b` and `a..=b` build, through their `new`.
+pub const RANGE_TYPE: string = "Range";
+
+pub const RANGE_INCLUSIVE_TYPE: string = "RangeInclusive";
+
+/// Begins the name of the iterator that a `for` loop steps through.
+pub const FOR_CURSOR_PREFIX: string = "$paco_for_iter_";
+
+/// The prelude function whose argument is the bare name of a field.
+pub const OFFSET_OF: string = "offset_of";
+
+/// Inside a `quote` template, a name that is spliced rather than written.
+/// A struct-literal field named this holds `(#(name), value)` as an
+/// `Expr::Tuple`; an `Expr::AssociatedCall` whose `function` is this takes
+/// its name from `args[0]`'s splice (`T::#(name)(..)`). No source
+/// identifier can contain `#`, so the marker never collides with a name.
+pub const SPLICED_NAME: string = "#";
+
+/// Inside a `quote` template, a splice of a list of `Code`: a
+/// struct-literal field named this, whose value is the `Expr::Splice`
+/// (`T { #(fields) }`), and a match arm whose body is `Expr::Ident` of
+/// this, whose pattern is the `Pat::Splice` (`match e { #(arms) }`).
+pub const SPLICED_LIST: string = "#..";
+
+/// Inside a `quote` template, the first field of a struct literal that builds a
+/// variant of a spliced type (`#(t)::Rect { .. }`, `#(t)::#(name) { .. }`). Its
+/// value is the variant's name: a string literal, or the `Expr::Splice`.
+pub const SPLICED_VARIANT: string = "#::";
+
+#[derive(Clone)]
+pub struct Module {
+    pub name: Option<ModuleDecl>,
+    pub items: Vec<Item>,
+    pub span: span::Span,
+}
+
+/// The name in front of a call's argument `index`, as in `f(capacity: 8)`.
+#[derive(Clone)]
+pub struct ArgName {
+    pub index: i64,
+    pub name: string,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct ModuleDecl {
+    pub name: string,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Trait(TraitDecl),
+    Methods(MethodsBlock),
+    Use(UseDecl),
+    Const(ConstDecl),
+    Extern(ExternBlock),
+}
+
+/// The body of a `quote { .. }` expression (`Expr::Quote`,
+/// `phase-9-comptime` Decision 7): the template parses as an item when
+/// its content starts with an item keyword (e.g. `methods`), as a match
+/// arm when it holds a top-level `=>`, as a struct-literal field when it
+/// starts with `name:` or `#(name):`, and as an expression otherwise. An
+/// arm or a field is only ever spliced into a list (`match e { #(arms) }`,
+/// `T { #(fields) }`).
+#[derive(Clone)]
+pub enum QuoteBody {
+    Item(Item),
+    Expr(Expr),
+    Arm(MatchArm),
+    /// One struct-literal field, in `Expr::StructLiteral`'s own form.
+    Field(string, Expr),
+}
+
+/// `#[derive(Display, Serialize)]` (grammar.ebnf's `OuterAttribute`).
+/// `name` is the bare identifier (`derive`); `args` is empty for a
+/// bare `#[name]` with no parenthesized argument list at all (`()` with
+/// zero args, e.g. `#[test]`, parses to `Some(vec![])` — distinct from no
+/// parens — but this AST collapses both to an empty `args`, since no
+/// current consumer needs to tell them apart).
+#[derive(Clone)]
+pub struct Attribute {
+    pub name: string,
+    pub args: Vec<AttributeArg>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum AttributeArg {
+    Literal(Literal, span::Span),
+    Path(Vec<string>, span::Span),
+    Nested(Attribute),
+    /// `key = path`, as in `#[derivative(of = f)]`.
+    Assign(string, Vec<string>, span::Span),
+    /// `key = literal`, as in `#[link(name = "m")]`.
+    AssignLiteral(string, Literal, span::Span),
+    /// `name(args)`, as in `#[repr(align(64))]`.
+    Call(string, Vec<AttributeArg>, span::Span),
+}
+
+#[derive(Clone)]
+pub struct ExternBlock {
+    pub abi: string,
+    pub functions: Vec<FnSignature>,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+/// `const NAME: Type = Expr` (RFC 0008, constants). `ty` is mandatory — unlike
+/// `LetStmt.ty`, a `const`'s type is never inferred.
+#[derive(Clone)]
+pub struct ConstDecl {
+    pub name: string,
+    pub ty: Ty,
+    pub value: Expr,
+    pub is_pub: bool,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct FnDecl {
+    pub name: string,
+    pub name_splice: Option<Box<Expr>>,
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<Param>,
+    pub return_ty: Option<Ty>,
+    pub body: Block,
+    pub is_pub: bool,
+    pub is_unsafe: bool,
+    pub is_iter: bool,
+    pub is_comptime: bool,
+    pub extern_abi: Option<string>,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct GenericParam {
+    pub name: string,
+    pub kind: GenericParamKind,
+    pub bounds: Vec<Ty>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum GenericParamKind {
+    Type,
+    Lifetime,
+    Const(Ty),
+    ConstPack(Ty),
+    Dim,
+    /// `where T::Item: Ord`: no parameter, only the bounds of a projection,
+    /// whose `name` is `T::Item`.
+    Projection,
+}
+
+#[derive(Clone)]
+pub struct Param {
+    pub pattern: Pat,
+    pub ty: Ty,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct StructDecl {
+    pub name: string,
+    pub generics: Vec<GenericParam>,
+    pub fields: Vec<FieldDecl>,
+    pub fns: Vec<FnDecl>,
+    pub consts: Vec<ConstDecl>,
+    /// `type Name = Ty;` members, e.g. `Differentiable`'s `Tangent`.
+    pub assoc_types: Vec<AssocTypeDecl>,
+    pub is_pub: bool,
+    /// Declared with `union`: every field is at offset 0.
+    pub is_union: bool,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct FieldDecl {
+    pub name: string,
+    pub ty: Ty,
+    pub is_pub: bool,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct EnumDecl {
+    pub name: string,
+    pub generics: Vec<GenericParam>,
+    pub variants: Vec<EnumVariant>,
+    pub fns: Vec<FnDecl>,
+    pub consts: Vec<ConstDecl>,
+    pub assoc_types: Vec<AssocTypeDecl>,
+    pub is_pub: bool,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct EnumVariant {
+    pub name: string,
+    pub fields: VariantFields,
+    /// `Red = 4`: the value C sees, on an enum with a `#[repr]`.
+    pub discriminant: Option<Expr>,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum VariantFields {
+    Unit,
+    Tuple(Vec<Ty>),
+    Struct(Vec<FieldDecl>),
+}
+
+#[derive(Clone)]
+pub struct TraitDecl {
+    pub name: string,
+    pub generics: Vec<GenericParam>,
+    pub fns: Vec<FnSignature>,
+    pub consts: Vec<ConstDecl>,
+    pub assoc_types: Vec<AssocTypeDecl>,
+    pub is_pub: bool,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct FnSignature {
+    pub name: string,
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<Param>,
+    pub return_ty: Option<Ty>,
+    pub body: Option<Block>,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct AssocTypeDecl {
+    pub name: string,
+    pub default: Option<Ty>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct MethodsBlock {
+    pub generics: Vec<GenericParam>,
+    pub target: Ty,
+    /// The trait of a qualified block, `methods T: Trait<Args> { .. }`. Its
+    /// methods are named by `qualified_method_name`, so two blocks that both
+    /// define `from` never collide.
+    pub trait_ref: Option<Ty>,
+    pub fns: Vec<FnDecl>,
+    pub consts: Vec<ConstDecl>,
+    /// `type Name = Ty;` members, which only a qualified block may have.
+    pub assoc_types: Vec<AssocTypeDecl>,
+    pub attrs: Vec<Attribute>,
+    pub span: span::Span,
+}
+
+/// Which grammar form (RFC 0012, modules and visibility) a `UseDecl.path` was parsed from: plain
+/// `::`-separated (`use a::b::c`) or `DomainPath` (`use a.b/c`). Both
+/// flatten to the same `Vec<String>`, so this is the only way downstream
+/// code (e.g. `git-module-fetch`'s dependency resolution) can tell them
+/// apart once parsing is done.
+#[derive(Copy, Clone)]
+pub enum UsePathKind {
+    Plain,
+    Domain,
+}
+
+#[derive(Clone)]
+pub struct UseDecl {
+    pub path: Vec<string>,
+    pub alias: Option<string>,
+    pub kind: UsePathKind,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum Stmt {
+    Let(LetStmt),
+    Expr(Expr),
+    Item(Item),
+}
+
+#[derive(Clone)]
+pub struct LetStmt {
+    pub mutable: bool,
+    pub pattern: Pat,
+    pub ty: Option<Ty>,
+    pub value: Option<Expr>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum Expr {
+    Literal(Literal, span::Span),
+    Ident(string, span::Span),
+    Block(Box<Block>),
+    Unsafe(Box<Block>, span::Span),
+    If {
+        condition: Box<Expr>,
+        then_branch: Block,
+        else_branch: Option<Box<Expr>>,
+        span: span::Span
+    },
+    Loop {
+        body: Block,
+        span: span::Span
+    },
+    While {
+        condition: Box<Expr>,
+        body: Block,
+        span: span::Span
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+        span: span::Span
+    },
+    Call {
+        callee: Box<Expr>,
+        type_args: Vec<Ty>,
+        args: Vec<Expr>,
+        names: Vec<ArgName>,
+        span: span::Span
+    },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: string,
+        // Where `method` is written.
+        name_span: span::Span,
+        type_args: Vec<Ty>,
+        args: Vec<Expr>,
+        names: Vec<ArgName>,
+        span: span::Span
+    },
+    AssociatedCall {
+        ty: Ty,
+        function: string,
+        // Where `function` is written.
+        name_span: span::Span,
+        args: Vec<Expr>,
+        names: Vec<ArgName>,
+        // False for the path `T::name`: a unit variant or a constant.
+        called: bool,
+        span: span::Span
+    },
+    Binary {
+        op: BinaryOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+        span: span::Span
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+        span: span::Span
+    },
+    /// `target = value`, or with `op` the compound `target op= rhs`. A
+    /// compound assignment keeps `value` as `target op rhs`, whose `left` is
+    /// a copy of `target` that stands for the place's current value: the
+    /// place is evaluated once, then read, then written.
+    Assign {
+        target: Box<Expr>,
+        value: Box<Expr>,
+        op: Option<BinaryOp>,
+        span: span::Span
+    },
+    Field {
+        base: Box<Expr>,
+        field: string,
+        span: span::Span
+    },
+    Index {
+        base: Box<Expr>,
+        index: Vec<Expr>,
+        span: span::Span
+    },
+    Try {
+        expr: Box<Expr>,
+        span: span::Span
+    },
+    Cast {
+        expr: Box<Expr>,
+        ty: Ty,
+        span: span::Span
+    },
+    Return(Option<Box<Expr>>, span::Span),
+    Break(Option<Box<Expr>>, span::Span),
+    Continue(span::Span),
+    Spawn {
+        expr: Box<Expr>,
+        span: span::Span
+    },
+    Closure {
+        // `move |..| ..`: captures by value instead of by borrow.
+        is_move: bool,
+        params: Vec<ClosureParam>,
+        body: Box<Expr>,
+        span: span::Span
+    },
+    Select {
+        arms: Vec<SelectArm>,
+        default: Option<Block>,
+        span: span::Span
+    },
+    Comptime {
+        expr: Box<Expr>,
+        span: span::Span
+    },
+    /// `quote { .. }` (`phase-9-comptime` Decision 7): a comptime-only
+    /// template, parsed with the ordinary `Item`/`Expr` grammar except
+    /// for `#(expr)` splice points (`Expr::Splice`/`Ty::Splice`) — one
+    /// item (e.g. a `methods` block) or one expression, decided by
+    /// whichever the template's own body parses as. Evaluating it walks
+    /// the template, evaluates each splice, and produces a `Code` value.
+    Quote(Box<QuoteBody>, span::Span),
+    /// `#(expr)` outside a type position — an expression-position splice
+    /// point, only meaningful inside a `quote { .. }` template. `expr` is
+    /// evaluated when the enclosing template is spliced, and its value
+    /// becomes a literal (or, if it is itself a `Code`, that `Code`'s own
+    /// AST is embedded directly).
+    Splice(Box<Expr>, span::Span),
+    Yield(Box<Expr>, span::Span),
+    StructLiteral {
+        ty: Ty,
+        fields: Vec<(string, Expr)>,
+        span: span::Span
+    },
+    Borrow {
+        mutable: bool,
+        expr: Box<Expr>,
+        span: span::Span
+    },
+    /// `(a, b)`; `()` is the unit value.
+    Tuple(Vec<Expr>, span::Span),
+    /// `[a, b, c]`
+    Array(Vec<Expr>, span::Span),
+    /// `[value; len]`, whose length is written like that of a `[T; N]`.
+    ArrayRepeat {
+        value: Box<Expr>,
+        len: Box<Ty>,
+        span: span::Span
+    },
+}
+
+#[derive(Clone)]
+pub struct MatchArm {
+    pub pattern: Pat,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct ClosureParam {
+    pub pattern: Pat,
+    pub ty: Option<Ty>,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub struct SelectArm {
+    /// A name or `_`; `None` when the arm has no `=`.
+    pub binding: Option<Pat>,
+    pub operation: Expr,
+    pub body: Block,
+    pub span: span::Span,
+}
+
+#[derive(Clone)]
+pub enum Literal {
+    /// Wide enough for every `u64` and for the magnitude of `i64::MIN`; the
+    /// type checker decides whether the value fits the type it gets.
+    Int { negative: bool, magnitude: u64 },
+    Float(f64),
+    Bool(bool),
+    String(string),
+    Char(char),
+}
+
+#[derive(Copy, Clone)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+#[derive(Copy, Clone)]
+pub enum UnaryOp {
+    Not,
+    Neg,
+    Deref,
+    BitNot,
+}
+
+#[derive(Clone)]
+pub enum Pat {
+    Ident(string, span::Span),
+    Wildcard(span::Span),
+    Literal(Literal, span::Span),
+    Tuple(Vec<Pat>, span::Span),
+    Struct {
+        path: Vec<string>,
+        fields: Vec<(string, Pat)>,
+        rest: bool,
+        span: span::Span
+    },
+    Enum {
+        path: Vec<string>,
+        fields: Vec<Pat>,
+        span: span::Span
+    },
+    Range {
+        start: Box<Pat>,
+        end: Box<Pat>,
+        inclusive: bool,
+        span: span::Span
+    },
+    Or(Vec<Pat>, span::Span),
+    Binding {
+        name: string,
+        pattern: Box<Pat>,
+        span: span::Span
+    },
+    Reference {
+        mutable: bool,
+        pattern: Box<Pat>,
+        span: span::Span
+    },
+    /// `#(p)` in a `quote` template's pattern: the boxed expression is the
+    /// `Expr::Splice` itself, so a visitor reaches it like any other splice
+    /// (`walk_arm`). Substitution replaces it before anything else reads
+    /// the pattern.
+    Splice(Box<Expr>, span::Span),
+}
+
+#[derive(Clone)]
+pub enum Ty {
+    Path(Vec<string>, span::Span),
+    Generic {
+        path: Vec<string>,
+        args: Vec<Ty>,
+        span: span::Span
+    },
+    Tuple(Vec<Ty>, span::Span),
+    Slice(Box<Ty>, span::Span),
+    /// `[T; N]`: the element type, then the length as a const generic argument.
+    Array(Vec<Ty>, span::Span),
+    Borrow {
+        mutable: bool,
+        lifetime: Option<string>,
+        ty: Box<Ty>,
+        span: span::Span
+    },
+    RawPointer {
+        mutable: bool,
+        ty: Box<Ty>,
+        span: span::Span
+    },
+    Dyn {
+        trait_path: Vec<string>,
+        args: Vec<Ty>,
+        span: span::Span
+    },
+    Fn {
+        params: Vec<Ty>,
+        return_ty: Option<Box<Ty>>,
+        // `Some("C")` for `extern "C" fn(..)`; `None` for a plain `fn(..)`
+        // higher-order-parameter type.
+        extern_abi: Option<string>,
+        // `unsafe extern "C" fn(..)`, as a foreign function coerces to.
+        is_unsafe: bool,
+        // `move fn(..)`: the type of a closure that owns its captures.
+        is_move: bool,
+        span: span::Span
+    },
+    Infer(span::Span),
+    Never(span::Span),
+    Const(Box<Expr>, span::Span),
+    DynDim(span::Span),
+    Expand(string, span::Span),
+    /// `Item = T`, only as an argument of a bound: the bound's associated
+    /// type `Item` must be `T`.
+    AssocBinding(string, Box<Ty>, span::Span),
+    /// `?b`: a dimension chosen by the producer, opened by the consumer.
+    Existential(string, span::Span),
+    /// `#(expr)` in a type position, only meaningful inside a `quote { ..
+    /// }` template (`phase-9-comptime` Decision 7) — `expr` is evaluated
+    /// (to a `Value::Type`) when the template is spliced, becoming a
+    /// `Ty::Path` in the resulting `Code`.
+    Splice(Box<Expr>, span::Span),
+}

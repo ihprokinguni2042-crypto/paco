@@ -1,0 +1,807 @@
+module dump;
+
+use pacoc/ast;
+use pacoc/span;
+
+/// One node per line, `<field>: (<Kind> <start>..<end> <attributes>`, with its
+/// children below it, two spaces deeper, in declaration order of the fields.
+/// `<field>` names the parent's field the node is in. `Item::Fn(decl)`,
+/// `Stmt::Expr(expr)` and `Expr::Block(block)` add nothing to the node they
+/// hold and print as it.
+pub fn dump_ast(parsed: &ast::Module) -> string {
+    let mut dump = Dump { out: StringBuf::new(), depth: 0 };
+    dump.module_(parsed);
+    dump.out.push('\n');
+    dump.out.to_string()
+}
+
+struct Dump {
+    out: StringBuf,
+    depth: i64,
+
+    fn open(&mut self, field: string, kind: string, span: span::Span) {
+        if self.depth > 0 {
+            self.out.push('\n');
+        }
+        for _ in 0..self.depth {
+            self.out.push_str("  ");
+        }
+        if field.len() > 0 {
+            self.out.push_str(field);
+            self.out.push_str(": ");
+        }
+        self.out.push('(');
+        self.out.push_str(kind);
+        self.out.push(' ');
+        push_range(&mut self.out, span.start(), span.end());
+        self.depth += 1;
+    }
+
+    fn close(&mut self) {
+        self.out.push(')');
+        self.depth -= 1;
+    }
+
+    fn flag(&mut self, name: string, set: bool) {
+        if set {
+            self.out.push(' ');
+            self.out.push_str(name);
+        }
+    }
+
+    fn word(&mut self, name: string, value: string) {
+        self.out.push(' ');
+        self.out.push_str(name);
+        self.out.push('=');
+        self.out.push_str(value);
+    }
+
+    fn place(&mut self, name: string, span: span::Span) {
+        self.word(name, "");
+        push_range(&mut self.out, span.start(), span.end());
+    }
+
+    fn text(&mut self, name: string, value: &string) {
+        self.word(name, "");
+        push_quoted(&mut self.out, value, '"');
+    }
+
+    fn path(&mut self, name: string, path: &Vec<string>) {
+        self.text(name, &path.join(&"::"));
+    }
+
+    fn literal(&mut self, literal: &ast::Literal) {
+        match literal {
+            ast::Literal::Int { negative, magnitude } => {
+                let sign = if *negative && *magnitude > 0 { "-" } else { "" };
+                self.word("int", sign + magnitude.to_string());
+            }
+            ast::Literal::Float(value) => self.word("float", float_to_string(*value)),
+            ast::Literal::Bool(value) => self.word("bool", if *value { "true" } else { "false" }),
+            ast::Literal::String(value) => self.text("string", value),
+            ast::Literal::Char(value) => {
+                self.word("char", "");
+                push_quoted(&mut self.out, &value.to_string(), '\'');
+            }
+        }
+    }
+
+    fn module_(&mut self, module_: &ast::Module) {
+        self.open("", "Module", module_.span);
+        if let Some(name) = &module_.name {
+            self.open("name", "ModuleDecl", name.span);
+            self.text("name", &name.name);
+            self.close();
+        }
+        for item in &module_.items {
+            self.item("items", item);
+        }
+        self.close();
+    }
+
+    fn item(&mut self, field: string, item: &ast::Item) {
+        match item {
+            ast::Item::Fn(decl) => self.fn_decl(field, decl),
+            ast::Item::Struct(decl) => self.struct_decl(field, decl),
+            ast::Item::Enum(decl) => self.enum_decl(field, decl),
+            ast::Item::Trait(decl) => self.trait_decl(field, decl),
+            ast::Item::Methods(block) => self.methods_block(field, block),
+            ast::Item::Use(decl) => self.use_decl(field, decl),
+            ast::Item::Const(decl) => self.const_decl(field, decl),
+            ast::Item::Extern(block) => self.extern_block(field, block),
+        }
+    }
+
+    fn attribute(&mut self, field: string, attribute: &ast::Attribute) {
+        self.open(field, "Attribute", attribute.span);
+        self.text("name", &attribute.name);
+        for arg in &attribute.args {
+            self.attribute_arg("args", arg);
+        }
+        self.close();
+    }
+
+    fn attribute_arg(&mut self, field: string, arg: &ast::AttributeArg) {
+        match arg {
+            ast::AttributeArg::Literal(literal, span) => {
+                self.open(field, "AttributeArg::Literal", *span);
+                self.literal(literal);
+            }
+            ast::AttributeArg::Path(path, span) => {
+                self.open(field, "AttributeArg::Path", *span);
+                self.path("path", path);
+            }
+            ast::AttributeArg::Nested(attribute) => return self.attribute(field, attribute),
+            ast::AttributeArg::Assign(key, path, span) => {
+                self.open(field, "AttributeArg::Assign", *span);
+                self.text("key", key);
+                self.path("path", path);
+            }
+            ast::AttributeArg::AssignLiteral(key, literal, span) => {
+                self.open(field, "AttributeArg::AssignLiteral", *span);
+                self.text("key", key);
+                self.literal(literal);
+            }
+            ast::AttributeArg::Call(name, args, span) => {
+                self.open(field, "AttributeArg::Call", *span);
+                self.text("name", name);
+                for arg in args {
+                    self.attribute_arg("args", arg);
+                }
+            }
+        }
+        self.close();
+    }
+
+    fn attributes(&mut self, attributes: &Vec<ast::Attribute>) {
+        for attribute in attributes {
+            self.attribute("attrs", attribute);
+        }
+    }
+
+    fn generics(&mut self, generics: &Vec<ast::GenericParam>) {
+        for param in generics {
+            self.open("generics", "GenericParam", param.span);
+            self.text("name", &param.name);
+            match &param.kind {
+                ast::GenericParamKind::Type => self.word("kind", "Type"),
+                ast::GenericParamKind::Lifetime => self.word("kind", "Lifetime"),
+                ast::GenericParamKind::Const(ty) => {
+                    self.word("kind", "Const");
+                    self.ty("ty", ty);
+                }
+                ast::GenericParamKind::ConstPack(ty) => {
+                    self.word("kind", "ConstPack");
+                    self.ty("ty", ty);
+                }
+                ast::GenericParamKind::Dim => self.word("kind", "Dim"),
+                ast::GenericParamKind::Projection => self.word("kind", "Projection"),
+            }
+            self.tys("bounds", &param.bounds);
+            self.close();
+        }
+    }
+
+    fn params(&mut self, params: &Vec<ast::Param>) {
+        for param in params {
+            self.open("params", "Param", param.span);
+            self.pat("pattern", &param.pattern);
+            self.ty("ty", &param.ty);
+            self.close();
+        }
+    }
+
+    fn fn_decl(&mut self, field: string, decl: &ast::FnDecl) {
+        self.open(field, "FnDecl", decl.span);
+        self.text("name", &decl.name);
+        self.flag("pub", decl.is_pub);
+        self.flag("unsafe", decl.is_unsafe);
+        self.flag("iter", decl.is_iter);
+        self.flag("comptime", decl.is_comptime);
+        if let Some(abi) = &decl.extern_abi {
+            self.text("extern_abi", abi);
+        }
+        if let Some(splice) = &decl.name_splice {
+            self.expr("name_splice", splice);
+        }
+        self.generics(&decl.generics);
+        self.params(&decl.params);
+        if let Some(ty) = &decl.return_ty {
+            self.ty("return_ty", ty);
+        }
+        self.block("body", &decl.body);
+        self.attributes(&decl.attrs);
+        self.close();
+    }
+
+    fn fn_signature(&mut self, field: string, signature: &ast::FnSignature) {
+        self.open(field, "FnSignature", signature.span);
+        self.text("name", &signature.name);
+        self.generics(&signature.generics);
+        self.params(&signature.params);
+        if let Some(ty) = &signature.return_ty {
+            self.ty("return_ty", ty);
+        }
+        if let Some(body) = &signature.body {
+            self.block("body", body);
+        }
+        self.attributes(&signature.attrs);
+        self.close();
+    }
+
+    fn members(&mut self, fns: &Vec<ast::FnDecl>, consts: &Vec<ast::ConstDecl>, assoc_types: &Vec<ast::AssocTypeDecl>) {
+        for method in fns {
+            self.fn_decl("methods", method);
+        }
+        for decl in consts {
+            self.const_decl("consts", decl);
+        }
+        self.assoc_types(assoc_types);
+    }
+
+    fn assoc_types(&mut self, assoc_types: &Vec<ast::AssocTypeDecl>) {
+        for decl in assoc_types {
+            self.open("assoc_types", "AssocTypeDecl", decl.span);
+            self.text("name", &decl.name);
+            if let Some(ty) = &decl.default {
+                self.ty("default", ty);
+            }
+            self.close();
+        }
+    }
+
+    fn fields(&mut self, fields: &Vec<ast::FieldDecl>) {
+        for decl in fields {
+            self.open("fields", "FieldDecl", decl.span);
+            self.text("name", &decl.name);
+            self.flag("pub", decl.is_pub);
+            self.ty("ty", &decl.ty);
+            self.attributes(&decl.attrs);
+            self.close();
+        }
+    }
+
+    fn struct_decl(&mut self, field: string, decl: &ast::StructDecl) {
+        self.open(field, "StructDecl", decl.span);
+        self.text("name", &decl.name);
+        self.flag("pub", decl.is_pub);
+        self.flag("union", decl.is_union);
+        self.generics(&decl.generics);
+        self.fields(&decl.fields);
+        self.members(&decl.fns, &decl.consts, &decl.assoc_types);
+        self.attributes(&decl.attrs);
+        self.close();
+    }
+
+    fn enum_decl(&mut self, field: string, decl: &ast::EnumDecl) {
+        self.open(field, "EnumDecl", decl.span);
+        self.text("name", &decl.name);
+        self.flag("pub", decl.is_pub);
+        self.generics(&decl.generics);
+        for variant in &decl.variants {
+            self.enum_variant("variants", variant);
+        }
+        self.members(&decl.fns, &decl.consts, &decl.assoc_types);
+        self.attributes(&decl.attrs);
+        self.close();
+    }
+
+    fn enum_variant(&mut self, field: string, variant: &ast::EnumVariant) {
+        self.open(field, "EnumVariant", variant.span);
+        self.text("name", &variant.name);
+        match &variant.fields {
+            ast::VariantFields::Unit => self.word("fields", "Unit"),
+            ast::VariantFields::Tuple(tys) => {
+                self.word("fields", "Tuple");
+                self.tys("fields", tys);
+            }
+            ast::VariantFields::Struct(fields) => {
+                self.word("fields", "Struct");
+                self.fields(fields);
+            }
+        }
+        if let Some(value) = &variant.discriminant {
+            self.expr("discriminant", value);
+        }
+        self.attributes(&variant.attrs);
+        self.close();
+    }
+
+    fn trait_decl(&mut self, field: string, decl: &ast::TraitDecl) {
+        self.open(field, "TraitDecl", decl.span);
+        self.text("name", &decl.name);
+        self.flag("pub", decl.is_pub);
+        self.generics(&decl.generics);
+        for method in &decl.fns {
+            self.fn_signature("methods", method);
+        }
+        for constant in &decl.consts {
+            self.const_decl("consts", constant);
+        }
+        self.assoc_types(&decl.assoc_types);
+        self.attributes(&decl.attrs);
+        self.close();
+    }
+
+    fn methods_block(&mut self, field: string, block: &ast::MethodsBlock) {
+        self.open(field, "MethodsBlock", block.span);
+        self.generics(&block.generics);
+        self.ty("target", &block.target);
+        if let Some(ty) = &block.trait_ref {
+            self.ty("trait_ref", ty);
+        }
+        self.members(&block.fns, &block.consts, &block.assoc_types);
+        self.attributes(&block.attrs);
+        self.close();
+    }
+
+    fn use_decl(&mut self, field: string, decl: &ast::UseDecl) {
+        self.open(field, "UseDecl", decl.span);
+        self.path("path", &decl.path);
+        if let Some(alias) = &decl.alias {
+            self.text("alias", alias);
+        }
+        let kind = match decl.kind {
+            ast::UsePathKind::Plain => "Plain",
+            ast::UsePathKind::Domain => "Domain",
+        };
+        self.word("kind", kind);
+        self.close();
+    }
+
+    fn const_decl(&mut self, field: string, decl: &ast::ConstDecl) {
+        self.open(field, "ConstDecl", decl.span);
+        self.text("name", &decl.name);
+        self.flag("pub", decl.is_pub);
+        self.ty("ty", &decl.ty);
+        self.expr("value", &decl.value);
+        self.attributes(&decl.attrs);
+        self.close();
+    }
+
+    fn extern_block(&mut self, field: string, block: &ast::ExternBlock) {
+        self.open(field, "ExternBlock", block.span);
+        self.text("abi", &block.abi);
+        for function in &block.functions {
+            self.fn_signature("functions", function);
+        }
+        self.attributes(&block.attrs);
+        self.close();
+    }
+
+    fn block(&mut self, field: string, block: &ast::Block) {
+        self.open(field, "Block", block.span);
+        for statement in &block.stmts {
+            match statement {
+                ast::Stmt::Let(statement) => {
+                    self.open("stmts", "LetStmt", statement.span);
+                    self.flag("mut", statement.mutable);
+                    self.pat("pattern", &statement.pattern);
+                    if let Some(ty) = &statement.ty {
+                        self.ty("ty", ty);
+                    }
+                    if let Some(value) = &statement.value {
+                        self.expr("value", value);
+                    }
+                    self.close();
+                }
+                ast::Stmt::Expr(expr) => self.expr("stmts", expr),
+                ast::Stmt::Item(item) => self.item("stmts", item),
+            }
+        }
+        if let Some(tail) = &block.tail {
+            self.expr("tail", tail);
+        }
+        self.close();
+    }
+
+    fn exprs(&mut self, field: string, exprs: &Vec<ast::Expr>) {
+        for expr in exprs {
+            self.expr(field.clone(), expr);
+        }
+    }
+
+    fn arg_names(&mut self, names: &Vec<ast::ArgName>) {
+        for name in names {
+            self.open("names", "ArgName", name.span);
+            self.word("index", name.index.to_string());
+            self.text("name", &name.name);
+            self.close();
+        }
+    }
+
+    fn match_arm(&mut self, field: string, arm: &ast::MatchArm) {
+        self.open(field, "MatchArm", arm.span);
+        self.pat("pattern", &arm.pattern);
+        if let Some(guard) = &arm.guard {
+            self.expr("guard", guard);
+        }
+        self.expr("body", &arm.body);
+        self.close();
+    }
+
+    fn select_arm(&mut self, field: string, arm: &ast::SelectArm) {
+        self.open(field, "SelectArm", arm.span);
+        if let Some(binding) = &arm.binding {
+            self.pat("binding", binding);
+        }
+        self.expr("operation", &arm.operation);
+        self.block("body", &arm.body);
+        self.close();
+    }
+
+    fn expr(&mut self, field: string, expr: &ast::Expr) {
+        match expr {
+            ast::Expr::Literal(literal, span) => {
+                self.open(field, "Expr::Literal", *span);
+                self.literal(literal);
+            }
+            ast::Expr::Ident(name, span) => {
+                self.open(field, "Expr::Ident", *span);
+                self.text("name", name);
+            }
+            ast::Expr::Block(block) => return self.block(field, block),
+            ast::Expr::Unsafe(block, span) => {
+                self.open(field, "Expr::Unsafe", *span);
+                self.block("body", block);
+            }
+            ast::Expr::If { condition, then_branch, else_branch, span } => {
+                self.open(field, "Expr::If", *span);
+                self.expr("condition", condition);
+                self.block("then_branch", then_branch);
+                if let Some(branch) = else_branch {
+                    self.expr("else_branch", branch);
+                }
+            }
+            ast::Expr::Loop { body, span } => {
+                self.open(field, "Expr::Loop", *span);
+                self.block("body", body);
+            }
+            ast::Expr::While { condition, body, span } => {
+                self.open(field, "Expr::While", *span);
+                self.expr("condition", condition);
+                self.block("body", body);
+            }
+            ast::Expr::Match { scrutinee, arms, span } => {
+                self.open(field, "Expr::Match", *span);
+                self.expr("scrutinee", scrutinee);
+                for arm in arms {
+                    self.match_arm("arms", arm);
+                }
+            }
+            ast::Expr::Call { callee, type_args, args, names, span } => {
+                self.open(field, "Expr::Call", *span);
+                self.expr("callee", callee);
+                self.tys("type_args", type_args);
+                self.exprs("args", args);
+                self.arg_names(names);
+            }
+            ast::Expr::MethodCall { receiver, method, name_span, type_args, args, names, span } => {
+                self.open(field, "Expr::MethodCall", *span);
+                self.text("method", method);
+                self.place("name_span", *name_span);
+                self.expr("receiver", receiver);
+                self.tys("type_args", type_args);
+                self.exprs("args", args);
+                self.arg_names(names);
+            }
+            ast::Expr::AssociatedCall { ty, function, name_span, args, names, called, span } => {
+                self.open(field, "Expr::AssociatedCall", *span);
+                self.text("function", function);
+                self.place("name_span", *name_span);
+                self.flag("called", *called);
+                self.ty("ty", ty);
+                self.exprs("args", args);
+                self.arg_names(names);
+            }
+            ast::Expr::Binary { op, left, right, span } => {
+                self.open(field, "Expr::Binary", *span);
+                self.word("op", binary_op_name(*op));
+                self.expr("left", left);
+                self.expr("right", right);
+            }
+            ast::Expr::Unary { op, expr, span } => {
+                self.open(field, "Expr::Unary", *span);
+                self.word("op", unary_op_name(*op));
+                self.expr("expr", expr);
+            }
+            ast::Expr::Assign { target, value, op, span } => {
+                self.open(field, "Expr::Assign", *span);
+                if let Some(op) = op {
+                    self.word("op", binary_op_name(*op));
+                }
+                self.expr("target", target);
+                self.expr("value", value);
+            }
+            ast::Expr::Field { base, field: name, span } => {
+                self.open(field, "Expr::Field", *span);
+                self.text("field", name);
+                self.expr("base", base);
+            }
+            ast::Expr::Index { base, index, span } => {
+                self.open(field, "Expr::Index", *span);
+                self.expr("base", base);
+                self.exprs("index", index);
+            }
+            ast::Expr::Try { expr, span } => {
+                self.open(field, "Expr::Try", *span);
+                self.expr("expr", expr);
+            }
+            ast::Expr::Cast { expr, ty, span } => {
+                self.open(field, "Expr::Cast", *span);
+                self.expr("expr", expr);
+                self.ty("ty", ty);
+            }
+            ast::Expr::Return(value, span) => {
+                self.open(field, "Expr::Return", *span);
+                if let Some(value) = value {
+                    self.expr("value", value);
+                }
+            }
+            ast::Expr::Break(value, span) => {
+                self.open(field, "Expr::Break", *span);
+                if let Some(value) = value {
+                    self.expr("value", value);
+                }
+            }
+            ast::Expr::Continue(span) => self.open(field, "Expr::Continue", *span),
+            ast::Expr::Spawn { expr, span } => {
+                self.open(field, "Expr::Spawn", *span);
+                self.expr("expr", expr);
+            }
+            ast::Expr::Closure { is_move, params, body, span } => {
+                self.open(field, "Expr::Closure", *span);
+                self.flag("move", *is_move);
+                for param in params {
+                    self.open("params", "ClosureParam", param.span);
+                    self.pat("pattern", &param.pattern);
+                    if let Some(ty) = &param.ty {
+                        self.ty("ty", ty);
+                    }
+                    self.close();
+                }
+                self.expr("body", body);
+            }
+            ast::Expr::Select { arms, default, span } => {
+                self.open(field, "Expr::Select", *span);
+                for arm in arms {
+                    self.select_arm("arms", arm);
+                }
+                if let Some(block) = default {
+                    self.block("default", block);
+                }
+            }
+            ast::Expr::Comptime { expr, span } => {
+                self.open(field, "Expr::Comptime", *span);
+                self.expr("expr", expr);
+            }
+            ast::Expr::Quote(body, span) => {
+                self.open(field, "Expr::Quote", *span);
+                match &**body {
+                    ast::QuoteBody::Item(item) => self.item("item", item),
+                    ast::QuoteBody::Expr(expr) => self.expr("expr", expr),
+                    ast::QuoteBody::Arm(arm) => self.match_arm("arm", arm),
+                    ast::QuoteBody::Field(name, value) => {
+                        self.text("field", name);
+                        self.expr("value", value);
+                    }
+                }
+            }
+            ast::Expr::Splice(expr, span) => {
+                self.open(field, "Expr::Splice", *span);
+                self.expr("expr", expr);
+            }
+            ast::Expr::Yield(value, span) => {
+                self.open(field, "Expr::Yield", *span);
+                self.expr("value", value);
+            }
+            ast::Expr::StructLiteral { ty, fields, span } => {
+                self.open(field, "Expr::StructLiteral", *span);
+                self.ty("ty", ty);
+                for (name, value) in fields {
+                    self.expr("fields." + name.clone(), value);
+                }
+            }
+            ast::Expr::Borrow { mutable, expr, span } => {
+                self.open(field, "Expr::Borrow", *span);
+                self.flag("mut", *mutable);
+                self.expr("expr", expr);
+            }
+            ast::Expr::Tuple(items, span) => {
+                self.open(field, "Expr::Tuple", *span);
+                self.exprs("items", items);
+            }
+            ast::Expr::Array(items, span) => {
+                self.open(field, "Expr::Array", *span);
+                self.exprs("items", items);
+            }
+            ast::Expr::ArrayRepeat { value, len, span } => {
+                self.open(field, "Expr::ArrayRepeat", *span);
+                self.expr("value", value);
+                self.ty("len", len);
+            }
+        }
+        self.close();
+    }
+
+    fn pats(&mut self, field: string, patterns: &Vec<ast::Pat>) {
+        for pattern in patterns {
+            self.pat(field.clone(), pattern);
+        }
+    }
+
+    fn pat(&mut self, field: string, pattern: &ast::Pat) {
+        match pattern {
+            ast::Pat::Ident(name, span) => {
+                self.open(field, "Pat::Ident", *span);
+                self.text("name", name);
+            }
+            ast::Pat::Wildcard(span) => self.open(field, "Pat::Wildcard", *span),
+            ast::Pat::Literal(literal, span) => {
+                self.open(field, "Pat::Literal", *span);
+                self.literal(literal);
+            }
+            ast::Pat::Tuple(items, span) => {
+                self.open(field, "Pat::Tuple", *span);
+                self.pats("items", items);
+            }
+            ast::Pat::Struct { path, fields, rest, span } => {
+                self.open(field, "Pat::Struct", *span);
+                self.path("path", path);
+                self.flag("rest", *rest);
+                for (name, pattern) in fields {
+                    self.pat("fields." + name.clone(), pattern);
+                }
+            }
+            ast::Pat::Enum { path, fields, span } => {
+                self.open(field, "Pat::Enum", *span);
+                self.path("path", path);
+                self.pats("fields", fields);
+            }
+            ast::Pat::Range { start, end, inclusive, span } => {
+                self.open(field, "Pat::Range", *span);
+                self.flag("inclusive", *inclusive);
+                self.pat("start", start);
+                self.pat("end", end);
+            }
+            ast::Pat::Or(patterns, span) => {
+                self.open(field, "Pat::Or", *span);
+                self.pats("patterns", patterns);
+            }
+            ast::Pat::Binding { name, pattern, span } => {
+                self.open(field, "Pat::Binding", *span);
+                self.text("name", name);
+                self.pat("pattern", pattern);
+            }
+            ast::Pat::Reference { mutable, pattern, span } => {
+                self.open(field, "Pat::Reference", *span);
+                self.flag("mut", *mutable);
+                self.pat("pattern", pattern);
+            }
+            ast::Pat::Splice(expr, span) => {
+                self.open(field, "Pat::Splice", *span);
+                self.expr("expr", expr);
+            }
+        }
+        self.close();
+    }
+
+    fn tys(&mut self, field: string, tys: &Vec<ast::Ty>) {
+        for ty in tys {
+            self.ty(field.clone(), ty);
+        }
+    }
+
+    fn ty(&mut self, field: string, ty: &ast::Ty) {
+        match ty {
+            ast::Ty::Path(path, span) => {
+                self.open(field, "Ty::Path", *span);
+                self.path("path", path);
+            }
+            ast::Ty::Generic { path, args, span } => {
+                self.open(field, "Ty::Generic", *span);
+                self.path("path", path);
+                self.tys("args", args);
+            }
+            ast::Ty::Tuple(items, span) => {
+                self.open(field, "Ty::Tuple", *span);
+                self.tys("items", items);
+            }
+            ast::Ty::Slice(ty, span) => {
+                self.open(field, "Ty::Slice", *span);
+                self.ty("ty", ty);
+            }
+            ast::Ty::Array(items, span) => {
+                self.open(field, "Ty::Array", *span);
+                self.tys("items", items);
+            }
+            ast::Ty::Borrow { mutable, lifetime, ty, span } => {
+                self.open(field, "Ty::Borrow", *span);
+                self.flag("mut", *mutable);
+                if let Some(lifetime) = lifetime {
+                    self.text("lifetime", lifetime);
+                }
+                self.ty("ty", ty);
+            }
+            ast::Ty::RawPointer { mutable, ty, span } => {
+                self.open(field, "Ty::RawPointer", *span);
+                self.flag("mut", *mutable);
+                self.ty("ty", ty);
+            }
+            ast::Ty::Dyn { trait_path, args, span } => {
+                self.open(field, "Ty::Dyn", *span);
+                self.path("trait_path", trait_path);
+                self.tys("args", args);
+            }
+            ast::Ty::Fn { params, return_ty, extern_abi, is_unsafe, is_move, span } => {
+                self.open(field, "Ty::Fn", *span);
+                self.flag("unsafe", *is_unsafe);
+                self.flag("move", *is_move);
+                if let Some(abi) = extern_abi {
+                    self.text("extern_abi", abi);
+                }
+                self.tys("params", params);
+                if let Some(ty) = return_ty {
+                    self.ty("return_ty", ty);
+                }
+            }
+            ast::Ty::Infer(span) => self.open(field, "Ty::Infer", *span),
+            ast::Ty::Never(span) => self.open(field, "Ty::Never", *span),
+            ast::Ty::Const(expr, span) => {
+                self.open(field, "Ty::Const", *span);
+                self.expr("expr", expr);
+            }
+            ast::Ty::DynDim(span) => self.open(field, "Ty::DynDim", *span),
+            ast::Ty::Expand(name, span) => {
+                self.open(field, "Ty::Expand", *span);
+                self.text("name", name);
+            }
+            ast::Ty::AssocBinding(name, ty, span) => {
+                self.open(field, "Ty::AssocBinding", *span);
+                self.text("name", name);
+                self.ty("ty", ty);
+            }
+            ast::Ty::Existential(name, span) => {
+                self.open(field, "Ty::Existential", *span);
+                self.text("name", name);
+            }
+            ast::Ty::Splice(expr, span) => {
+                self.open(field, "Ty::Splice", *span);
+                self.expr("expr", expr);
+            }
+        }
+        self.close();
+    }
+}
+
+fn binary_op_name(op: ast::BinaryOp) -> string {
+    match op {
+        ast::BinaryOp::Add => "Add",
+        ast::BinaryOp::Sub => "Sub",
+        ast::BinaryOp::Mul => "Mul",
+        ast::BinaryOp::Div => "Div",
+        ast::BinaryOp::Rem => "Rem",
+        ast::BinaryOp::Eq => "Eq",
+        ast::BinaryOp::Ne => "Ne",
+        ast::BinaryOp::Lt => "Lt",
+        ast::BinaryOp::Le => "Le",
+        ast::BinaryOp::Gt => "Gt",
+        ast::BinaryOp::Ge => "Ge",
+        ast::BinaryOp::And => "And",
+        ast::BinaryOp::Or => "Or",
+        ast::BinaryOp::BitAnd => "BitAnd",
+        ast::BinaryOp::BitOr => "BitOr",
+        ast::BinaryOp::BitXor => "BitXor",
+        ast::BinaryOp::Shl => "Shl",
+        ast::BinaryOp::Shr => "Shr",
+    }
+}
+
+fn unary_op_name(op: ast::UnaryOp) -> string {
+    match op {
+        ast::UnaryOp::Not => "Not",
+        ast::UnaryOp::Neg => "Neg",
+        ast::UnaryOp::Deref => "Deref",
+        ast::UnaryOp::BitNot => "BitNot",
+    }
+}

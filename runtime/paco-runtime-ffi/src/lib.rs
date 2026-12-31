@@ -22,6 +22,8 @@ mod fd;
 mod fs;
 mod helpers;
 mod math;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", any(target_env = "musl", test)))]
+mod memcpy;
 mod net;
 mod os_error;
 mod panic;

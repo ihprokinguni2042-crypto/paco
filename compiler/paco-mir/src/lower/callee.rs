@@ -126,7 +126,7 @@ impl<'a> Lowerer<'a> {
         {
             for arg in args {
                 let nested = matches!(self.type_of(arg), Type::Borrow { ty, .. } if matches!(*ty, Type::Borrow { .. }));
-                if nested && has_effects(receiver) && !self.evaluated.contains_key(&std::ptr::from_ref(receiver)) {
+                if nested && has_effects(receiver) && !self.evaluated.contains_key(receiver) {
                     self.evaluate_now(receiver);
                 }
                 self.single_borrow(arg);
@@ -195,7 +195,7 @@ impl<'a> Lowerer<'a> {
             let operand = self.innermost_borrow(operand, &ty);
             let temp = self.declare_local(None, single.clone(), false);
             self.push(Statement::Assign(Place::Local(temp), Rvalue::Use(operand)));
-            self.evaluated.insert(std::ptr::from_ref(expr), temp);
+            self.evaluated.insert(expr, temp);
         }
         single.clone()
     }

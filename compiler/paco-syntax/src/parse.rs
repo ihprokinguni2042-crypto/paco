@@ -3,7 +3,7 @@
 use std::num::{IntErrorKind, ParseIntError};
 
 use paco_diag::{Diagnostic, Reporter, Suggestion};
-use paco_span::Span;
+use paco_span::{SourceMap, Span};
 
 use crate::{
     ast::{
@@ -30,14 +30,31 @@ pub const MAX_NESTING: usize = 256;
 /// nests nothing in the source but adds a level to the tree for each link.
 pub const MAX_CHAIN: usize = 1024;
 
+/// A file's module, its nodes numbered and its positions counted from their
+/// definitions. Printing one of those takes a map from [`parse_into`].
 pub fn parse_module(tokens: &[Token], reporter: &mut Reporter) -> ParseResult<Module> {
+    let mut module = parse_unplaced(tokens, reporter)?;
+    crate::place::place_module(&mut module);
+    Ok(module)
+}
+
+/// `parse_module` that also tells `sources` where each definition starts.
+pub fn parse_into(sources: &mut SourceMap, tokens: &[Token], reporter: &mut Reporter) -> ParseResult<Module> {
+    let mut module = parse_unplaced(tokens, reporter)?;
+    sources.place(crate::place::place_module(&mut module));
+    Ok(module)
+}
+
+/// A file's module with every position counted from the start of the file and
+/// no numbers, for a tool that works on the text.
+pub fn parse_unplaced(tokens: &[Token], reporter: &mut Reporter) -> ParseResult<Module> {
     parse_written_module(tokens, reporter).map(|mut module| {
         crate::self_type::expand(&mut module);
         module
     })
 }
 
-/// The module as its source spells it, to print it again: `parse_module`
+/// The module as its source spells it, to print it again: `parse_unplaced`
 /// replaces the `Self` of a method's body with the type it stands for.
 pub fn parse_written_module(tokens: &[Token], reporter: &mut Reporter) -> ParseResult<Module> {
     Parser {
@@ -47,6 +64,7 @@ pub fn parse_written_module(tokens: &[Token], reporter: &mut Reporter) -> ParseR
         allow_struct_literals: true,
         allow_existentials: false,
         allow_assoc_bindings: false,
+        for_depth: 0,
         nesting: 0,
         chain: 0,
         quotes: 0,
@@ -69,6 +87,8 @@ struct Parser<'a, 'reporter> {
     allow_existentials: bool,
     /// Inside a bound, whose arguments may be `Item = Type`.
     allow_assoc_bindings: bool,
+    /// How many `for` bodies this is in, which tells their cursors apart.
+    for_depth: usize,
     /// How many levels are open here; see `MAX_NESTING`.
     nesting: usize,
     /// A bound on the height of the expressions parsed so far at this level;
@@ -2460,7 +2480,10 @@ impl Parser<'_, '_> {
         let pattern = self.pattern()?;
         self.consume(TokenKind::In, "expected `in` after loop binding")?;
         let iterable = self.expr_without_struct_literals()?;
-        let body = self.block()?;
+        self.for_depth += 1;
+        let body = self.block();
+        self.for_depth -= 1;
+        let body = body?;
         // `a..b` in the loop head counts without calling `Range::next`;
         // `a..=b`, which must stop at its type's largest value, goes through
         // `RangeInclusive::next` like any other iterator.
@@ -2470,9 +2493,9 @@ impl Parser<'_, '_> {
                 if function == "new" && matches!(path.as_slice(), [name] if name == RANGE_TYPE)
         );
         Ok(if counts {
-            for_range_expr(start, pattern, iterable, body)
+            for_range_expr(start, self.for_depth, pattern, iterable, body)
         } else {
-            for_iter_expr(start, pattern, iterable, body)
+            for_iter_expr(start, self.for_depth, pattern, iterable, body)
         })
     }
 
@@ -2768,7 +2791,7 @@ pub fn expr_span(expr: &Expr) -> Span {
     }
 }
 
-fn pat_span(pattern: &Pat) -> Span {
+pub fn pat_span(pattern: &Pat) -> Span {
     match pattern {
         Pat::Ident(_, span)
         | Pat::Wildcard(span)
@@ -2790,9 +2813,9 @@ fn empty_block_expr(span: Span) -> Expr {
 
 /// `for pat in a..b`: a counting loop over the fields of a `Range::new(a, b)`
 /// cursor, so `b` is evaluated once and a literal `a` takes `b`'s type.
-fn for_range_expr(start: Span, pattern: Pat, range: Expr, body: Block) -> Expr {
+fn for_range_expr(start: Span, depth: usize, pattern: Pat, range: Expr, body: Block) -> Expr {
     let name_span = pat_span(&pattern);
-    let cursor_name = format!("$paco_for_cursor_{}", start.start());
+    let cursor_name = format!("$paco_for_cursor_{depth}");
     let field = |field: &str| Expr::Field {
         base: Box::new(Expr::Ident(cursor_name.clone(), name_span)),
         field: field.to_string(),
@@ -2845,9 +2868,9 @@ fn for_range_expr(start: Span, pattern: Pat, range: Expr, body: Block) -> Expr {
     }))
 }
 
-fn for_iter_expr(start: Span, pattern: Pat, iterable: Expr, body: Block) -> Expr {
+fn for_iter_expr(start: Span, depth: usize, pattern: Pat, iterable: Expr, body: Block) -> Expr {
     let name_span = pat_span(&pattern);
-    let cursor_name = format!("{FOR_CURSOR_PREFIX}{}", start.start());
+    let cursor_name = format!("{FOR_CURSOR_PREFIX}{depth}");
     let end = body.span.end();
     let full_span = Span::new(start.file_id(), start.start(), end);
 

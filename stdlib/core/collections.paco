@@ -774,8 +774,9 @@ pub struct StringBuf {
                 new_cap = new_cap * 2;
             }
             let mut grown: []u8 = slice_of_zeros<u8>(new_cap);
-            for i in 0..self.len {
-                grown[i] = self.bytes[i];
+            let used = &self.bytes[0..self.len];
+            for i in 0..used.len() {
+                grown[i] = used[i];
             }
             self.bytes = grown;
         }

@@ -10,7 +10,7 @@ fn type_checker_reports_a_type_error_inside_a_comptime_expression() {
     // error inside it is still reported, through the same ordinary
     // diagnostic path as outside a `comptime` block.
     let span = Span::new_root(0, 1);
-    let module = Module {
+    let mut module = Module {
         name: None,
         items: vec![Item::Fn(FnDecl {
             name: "main".to_string(),
@@ -35,6 +35,7 @@ fn type_checker_reports_a_type_error_inside_a_comptime_expression() {
     };
     let mut reporter = Reporter::new();
 
+    paco_syntax::place::place_module(&mut module);
     let result = check_module(&module, &mut reporter);
 
     assert!(result.is_err());
@@ -44,7 +45,7 @@ fn type_checker_reports_a_type_error_inside_a_comptime_expression() {
 #[test]
 fn type_checker_reports_unknown_path_types() {
     let span = Span::new_root(0, 1);
-    let module = Module {
+    let mut module = Module {
         name: None,
         items: vec![Item::Fn(FnDecl {
             name: "main".to_string(),
@@ -65,6 +66,7 @@ fn type_checker_reports_unknown_path_types() {
     };
     let mut reporter = Reporter::new();
 
+    paco_syntax::place::place_module(&mut module);
     let result = check_module(&module, &mut reporter);
 
     assert!(result.is_err());

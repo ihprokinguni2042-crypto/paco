@@ -542,7 +542,7 @@ pub(crate) fn join(pieces: Vec<QuoteBody>, separator: &str) -> Result<QuoteBody,
     let file = sources.add_file("<Code::join>", &wrapped);
     let mut reporter = paco_diag::Reporter::new();
     let tokens = paco_syntax::lex::lex(sources.source(file).unwrap_or(""), file, &mut reporter);
-    let module = paco_syntax::parse::parse_module(&tokens, &mut reporter).ok().filter(|_| !reporter.has_errors());
+    let module = paco_syntax::parse::parse_unplaced(&tokens, &mut reporter).ok().filter(|_| !reporter.has_errors());
     let Some(mut module) = module else {
         return Err(format!("Code::join produced invalid Paco syntax: {joined:?}"));
     };

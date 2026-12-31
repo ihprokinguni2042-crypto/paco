@@ -9,7 +9,7 @@ use paco_syntax::ast::Module;
 use paco_syntax::doc_comments::misplaced_doc_comments;
 use paco_syntax::fmt::format_module_with_comments;
 use paco_syntax::lex::lex_with_comments;
-use paco_syntax::parse::parse_module;
+use paco_syntax::parse::parse_unplaced;
 
 fn parsed(source: &str) -> Option<(Module, Vec<paco_syntax::lex::Comment>)> {
     let mut reporter = Reporter::new();
@@ -17,7 +17,7 @@ fn parsed(source: &str) -> Option<(Module, Vec<paco_syntax::lex::Comment>)> {
     if reporter.has_errors() {
         return None;
     }
-    let module = parse_module(&tokens, &mut reporter).ok()?;
+    let module = parse_unplaced(&tokens, &mut reporter).ok()?;
     if reporter.has_errors() { None } else { Some((module, comments)) }
 }
 

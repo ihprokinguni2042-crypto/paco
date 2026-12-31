@@ -1,0 +1,197 @@
+module lex;
+
+use stdlib::string;
+
+/// One escape: its character, or the message of its error, and its length in
+/// bytes.
+pub struct Escape {
+    pub value: Result<char, string>,
+    pub len: i64,
+}
+
+/// The escape at `at` in `text`, where there is a `\`. `end` is where the text
+/// to read stops and `delimiter` delimits the literal: it is the only quote the
+/// literal can escape.
+pub fn read_escape(text: &[]u8, at: i64, end: i64, delimiter: char) -> Escape {
+    let kind = match char_at(text, at + 1, end) {
+        Some(kind) => kind,
+        None => return Escape { value: Err("a `\\` at the end of a literal escapes nothing"), len: 1 },
+    };
+    let len = 1 + len_utf8(kind);
+    let value = match kind {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        '\\' => '\\',
+        'u' => {
+            let Escape { value, len: code_len } = read_code_point(text, at + len, end);
+            return Escape { value, len: len + code_len };
+        }
+        _ if kind == delimiter => delimiter,
+        _ if is_control(kind) => {
+            return Escape { value: Err("unknown escape `\\` before `" + escape_control(kind) + "`"), len };
+        }
+        _ => return Escape { value: Err("unknown escape `\\" + kind.to_string() + "`"), len },
+    };
+    Escape { value: Ok(value), len }
+}
+
+/// The `{e9}` of a `\u{e9}`, with the same result as `read_escape`.
+fn read_code_point(text: &[]u8, at: i64, end: i64) -> Escape {
+    let mut digits_end = at;
+    loop {
+        match char_at(text, digits_end, end) {
+            Some(ch) if is_alphanumeric(ch) || ch == '{' || ch == '_' => digits_end += len_utf8(ch),
+            _ => break,
+        }
+    }
+    let opened = at < end && text[at] as char == '{';
+    if !opened || digits_end >= end || text[digits_end] as char != '}' {
+        let len = if opened { digits_end - at } else { 0 };
+        return Escape { value: Err("`\\u` takes a code point in braces, as in `\\u{e9}`"), len };
+    }
+    let len = digits_end - at + 1;
+    let count = digits_end - at - 1;
+    let mut code: i64 = 0;
+    let mut hexadecimal = count >= 1 && count <= 6;
+    if hexadecimal {
+        for i in at + 1..digits_end {
+            match digit_value(text[i] as char, 16) {
+                Some(digit) => code = code * 16 + digit,
+                None => hexadecimal = false,
+            }
+        }
+    }
+    if !hexadecimal {
+        return Escape { value: Err("`\\u{...}` takes one to six hexadecimal digits"), len };
+    }
+    match char_from_code(code) {
+        Some(ch) => Escape { value: Ok(ch), len },
+        None => {
+            let digits = text_between(text, at + 1, digits_end);
+            Escape { value: Err("`" + digits + "` is not a Unicode scalar value"), len }
+        }
+    }
+}
+
+/// The text `literal`, which includes its quotes, stands for. A wrong escape,
+/// already reported, is left out.
+pub fn literal_text(literal: &string, delimiter: char) -> string {
+    let text = literal.as_bytes();
+    let end = text.len() - 1;
+    let mut decoded = StringBuf::new();
+    if end < 1 || text[0] as char != delimiter || text[end] as char != delimiter {
+        return "";
+    }
+    let mut at = 1;
+    while let Some(ch) = char_at(text, at, end) {
+        if ch == '\\' {
+            let escape = read_escape(text, at, end, delimiter);
+            at += escape.len;
+            if let Ok(value) = escape.value {
+                decoded.push(value);
+            }
+        } else {
+            at += len_utf8(ch);
+            decoded.push(ch);
+        }
+    }
+    decoded.to_string()
+}
+
+/// The character that starts at byte `at` of `text`, or `None` from `end` on.
+pub fn char_at(text: &[]u8, at: i64, end: i64) -> Option<char> {
+    if at >= end {
+        return None;
+    }
+    let first = text[at];
+    if first < 128 {
+        return Some(first as char);
+    }
+    let len = if first < 224 { 2 } else if first < 240 { 3 } else { 4 };
+    text_between(text, at, at + len).chars().next()
+}
+
+pub fn len_utf8(ch: char) -> i64 {
+    let code = ch as i64;
+    if code < 128 { 1 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 }
+}
+
+/// The bytes from `start` to `end`, which are character boundaries.
+pub fn text_between(text: &[]u8, start: i64, end: i64) -> string {
+    string_from_bytes(text, start, end).expect("a token starts and ends on character boundaries")
+}
+
+/// The character with the code point `code`, or `None` for a surrogate or a
+/// value past U+10FFFF.
+fn char_from_code(code: i64) -> Option<char> {
+    let mut bytes = "\u{10000}".to_bytes();
+    let mut len = 0;
+    if code < 128 {
+        return Some(code as u8 as char);
+    }
+    if code < 2048 {
+        bytes[0] = (192 | (code >> 6)) as u8;
+        len = 1;
+    } else if code < 65536 {
+        bytes[0] = (224 | (code >> 12)) as u8;
+        bytes[1] = (128 | ((code >> 6) & 63)) as u8;
+        len = 2;
+    } else if code < 1114112 {
+        bytes[0] = (240 | (code >> 18)) as u8;
+        bytes[1] = (128 | ((code >> 12) & 63)) as u8;
+        bytes[2] = (128 | ((code >> 6) & 63)) as u8;
+        len = 3;
+    } else {
+        return None;
+    }
+    bytes[len] = (128 | (code & 63)) as u8;
+    // A surrogate is not UTF-8, so this is where one is refused.
+    match string_from_bytes(&bytes, 0, len + 1) {
+        Some(text) => text.chars().next(),
+        None => None,
+    }
+}
+
+/// The value of `ch` as a digit of base `radix`, up to 16.
+pub fn digit_value(ch: char, radix: i64) -> Option<i64> {
+    let value = match ch {
+        '0'..='9' => ch as i64 - '0' as i64,
+        'a'..='f' => ch as i64 - 'a' as i64 + 10,
+        'A'..='F' => ch as i64 - 'A' as i64 + 10,
+        _ => return None,
+    };
+    if value < radix { Some(value) } else { None }
+}
+
+/// Every character past ASCII counts as a letter: the stdlib does not classify
+/// them, and the two only differ in the length of a wrong `\u` escape.
+fn is_alphanumeric(ch: char) -> bool {
+    is_ascii_alphanumeric(ch) || ch as i64 >= 160
+}
+
+fn is_control(ch: char) -> bool {
+    let code = ch as i64;
+    code < 32 || code >= 127 && code < 160
+}
+
+/// A control character as Rust's `char::escape_debug` writes it.
+fn escape_control(ch: char) -> string {
+    match ch {
+        '\0' => "\\0",
+        '\t' => "\\t",
+        '\r' => "\\r",
+        '\n' => "\\n",
+        _ => {
+            let digits = "0123456789abcdef".as_bytes();
+            let code = ch as i64;
+            let mut hex = StringBuf::new();
+            if code >= 16 {
+                hex.push(digits[code / 16] as char);
+            }
+            hex.push(digits[code % 16] as char);
+            "\\u{" + hex.to_string() + "}"
+        }
+    }
+}

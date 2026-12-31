@@ -28,7 +28,7 @@ fn takes_self_by_value(concrete: &Type, function: &FnDecl) -> bool {
 impl Lowerer<'_> {
     /// `expr` as the trait object, or the view, `coercion` makes of it.
     pub(super) fn lower_dyn_coercion(&mut self, expr: &Expr, coercion: &Coercion) -> Operand {
-        let outer = self.uncoerced.replace(std::ptr::from_ref(expr));
+        let outer = std::mem::replace(&mut self.uncoerced, expr.node());
         let operand = self.lower_uncoerced(expr, coercion);
         self.uncoerced = outer;
         operand

@@ -15,6 +15,12 @@ prints it.
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
   reports a dependency that only another one needs as redundant, and `paco fix` no
   longer adds those ([#635](https://github.com/pacolang/paco/issues/635)).
+- Moving a struct is faster in programs for x86-64 Linux: the runtime has its own
+  `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
+  `selfhost/` takes a third less time
+  ([#538](https://github.com/pacolang/paco/issues/538)).
+- A `StringBuf` grows, and memory is freed, with less work
+  ([#539](https://github.com/pacolang/paco/issues/539)).
 
 ### Added
 

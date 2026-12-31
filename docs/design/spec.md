@@ -2212,7 +2212,8 @@ fn step(x: Grid<f32, Dyn, 784>, y: Grid<i64, Dyn>) -> Result<f32, dims::DimError
 `paco shapes file.paco` prints the shape of every `let`, with the origin of each
 name. Dimension diagnostics show where each name was bound, the expression as
 written and its normal form, and at most two fixes, machine-applicable under
-`--json`; `paco explain <code>` prints what a code means.
+`--json`; `paco explain <code>` prints what a code means. Diagnostic codes
+are case-insensitive, and the `PACO-` prefix is optional.
 
 Type parameters take trait bounds (`T: Add + Mul`); a bound is checked where
 the item is used, and allows the operators it names inside a generic body.

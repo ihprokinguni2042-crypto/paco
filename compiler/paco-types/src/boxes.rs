@@ -117,8 +117,8 @@ impl Program {
             return raw;
         }
         let ty = peel(&raw, boxes);
-        self.see_through.borrow_mut().insert(expr as *const Expr, SeeThrough { raw, boxes });
-        self.types.borrow_mut().insert(expr as *const Expr, ty.clone());
+        self.see_through.borrow_mut().insert(expr, SeeThrough { raw, boxes });
+        self.types.borrow_mut().insert(expr, ty.clone());
         ty
     }
 
@@ -167,7 +167,7 @@ pub(crate) fn lend_shared(arg: &Expr, expected: &Type, actual: Type, program: &P
     match (expected, actual) {
         (Type::Borrow { mutable: false, .. }, Type::Borrow { mutable: true, ty }) => {
             let ty = Type::Borrow { mutable: false, ty };
-            program.types.borrow_mut().insert(std::ptr::from_ref(arg), ty.clone());
+            program.types.borrow_mut().insert(arg, ty.clone());
             ty
         }
         (_, actual) => actual,

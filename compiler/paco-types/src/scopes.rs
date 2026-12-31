@@ -34,7 +34,7 @@ impl Program {
 
     fn note_role(&self, args: &[Expr], role: ScopeRole) {
         if let [closure @ Expr::Closure { .. }] = args {
-            self.scope_roles.borrow_mut().insert(std::ptr::from_ref(closure), role);
+            self.scope_roles.borrow_mut().insert(closure, role);
         }
     }
 
@@ -51,7 +51,7 @@ impl Program {
     }
 
     fn role_of(&self, closure: &Expr) -> Option<ScopeRole> {
-        self.scope_roles.borrow().get(&std::ptr::from_ref(closure)).copied()
+        self.scope_roles.borrow().get(closure).copied()
     }
 }
 

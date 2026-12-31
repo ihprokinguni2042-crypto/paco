@@ -20,8 +20,8 @@
 - **§5–§16** walk the pipeline phase by phase: lexer, parser, AST, HIR, name
   resolution, type and trait check, pattern exhaustiveness, ownership and
   borrow check, the Paco IR, `comptime`, codegen, linking and the runtime ABI.
-- **§17–§19** cover the cross-cutting infrastructure: diagnostics, the query
-  model, and the test harness.
+- **§17–§19** cover the cross-cutting infrastructure: diagnostics, incremental
+  compilation, and the test harness.
 - **§20** maps each architectural piece to the phases of the roadmap.
 - **§21** notes the architectural consequences of two later decisions.
 
@@ -244,9 +244,20 @@ skipping tokens until it finds the next item keyword at the same brace depth.
 Inside an item, statement boundaries (newlines that follow a complete
 expression, or `}`) are the resync points.
 
-**Span fidelity.** Every AST node MUST carry a `Span`. Spans are byte ranges in
-the source; the `SourceMap` in `paco-span` resolves them to (file, line,
-column) only at diagnostic-rendering time. This keeps the hot path cheap.
+**Spans and node numbers.** Every AST node MUST carry a `Span`: a range of bytes
+counted from the first byte of the definition the node is in, or from the start
+of the file outside of one. Every node of a definition also has a number,
+counted from zero (`paco_syntax::place`). A definition has the same numbers and
+the same spans wherever it is in its file, which §18 needs. The `SourceMap` in
+`paco-span` knows where each definition starts and resolves a span to (file,
+line, column) only to print it. Tools that work on the text of one file
+(`paco fmt`, `paco fix`) parse with `parse_unplaced`, where every span is counted
+from the start of the file.
+
+**Results about nodes.** What a phase finds out about a node is in a `NodeMap`,
+an array for each definition indexed by the node's number. A result MUST NOT be
+keyed by the address of a node. A derive's output is numbered when it joins the
+module, as definitions of its own.
 
 ---
 
@@ -996,8 +1007,9 @@ struct Diagnostic {
 }
 ```
 
-`paco explain <code>` prints a code's registry entry (embedded at build time),
-and `paco shapes <file>` prints the type of every `let` with dimensions and where
+`paco explain <code>` prints a code's registry entry (embedded at build time).
+Codes are case-insensitive; the `PACO-` prefix is optional. `paco shapes <file>`
+prints the type of every `let` with dimensions and where
 each name in it was bound. Every command but `paco run` has a form for tools
 (§17.3).
 
@@ -1079,17 +1091,94 @@ Removing or renaming a field, or changing what one means, raises `schema`.
 
 ---
 
-## 18. Query model and incrementality
+## 18. Incremental compilation
 
-For the first phases of the roadmap, the driver is a **straight-line
-pipeline**: it reads source, runs every phase in order, writes the binary, and
-exits. This is simple to reason about and easy to test.
+The unit of work is one definition. Each phase has a result per definition,
+stored in the build cache under a hash of everything the result depends on.
+There is no daemon: a new process reads what the last one wrote. The language
+server keeps the same results in memory, through the same functions.
 
-Once Phase 7 (codegen) lands, recomputing the entire pipeline for every change
-becomes painful. The architecture earmarks `paco-driver` as the place where a
-**query system** (à la `salsa`) replaces straight-line orchestration. Each
-phase becomes a memoized function keyed by its inputs (file hash, dependency
-revisions); only invalidated keys are recomputed.
+There is no query engine in the style of `salsa` either. It would track
+dependencies at run time, and need a process that stays alive or its whole graph
+written and read back. Paco's dependencies can be stated in advance, because a
+body depends on the signatures it names, and hashes of content need no
+invalidation.
+
+This is built in the Paco compiler, from stage 2 of the self-hosting
+([#440](https://github.com/pacolang/paco/issues/440)). The compiler in Rust has
+the data structures that the rules need, and the cache of §18.1:
+
+| In the Rust compiler | Rules |
+|---|---|
+| Node numbers, spans relative to the definition (§6) | 2, 3 |
+| `NodeMap` for every result about a node (§6) | 2 |
+| A table of panic positions for each function (§16) | 9 |
+| The cache of whole programs, for `paco run` and `paco test` (§18.1) | 16 |
+
+**Units and keys**
+
+1. A *definition* is a function, a method, a type, a trait, the header of a
+   `methods` block, or a constant. An instance of a generic function is a
+   definition of its own, named by the function and its type arguments. What a
+   derive generates belongs to the type it was derived for.
+2. A stored result names a definition by its path (`module::Type::method`),
+   never by its position. Inside a definition, nodes are numbered from zero, and
+   results about nodes are arrays indexed by that number.
+3. A position inside a definition is stored relative to its first byte. Only
+   printing a diagnostic, or writing the table of rule 9, turns it into a line of
+   the file.
+4. Every definition has an *interface* and a *body*. The interface is everything
+   another definition can observe without reading the body: for a function, the
+   signature with its bounds; for a type, its fields, their types and
+   visibility, and its layout attributes; for a constant, its type and its value.
+5. Some facts are inferred from a body and seen from outside: whether a generic
+   function needs its type parameters to be safe to move to another task,
+   whether a function can run at compile time, whether it can be differentiated.
+   They are a result with a hash of its own. A change in a body that leaves its
+   facts equal stops there.
+6. The key of a result is the hash of the version of the compiler, the phase, the
+   tokens of the definition without comments or whitespace, and the interface and
+   facts of every definition it names. A function evaluated at compile time also
+   contributes its body, and the bodies it calls.
+7. Comments and formatting are never part of a key, except `///` text for the
+   results that show it.
+
+**Results**
+
+8. The results are the types and resolutions of a body, the borrow and drop plan,
+   the facts, the MIR, and the machine code. Diagnostics are part of the result
+   that produced them, so a cached warning is printed again.
+9. Machine code never contains a line number. A place that can panic refers to an
+   entry of a table, which has the file, the line and the column.
+10. A development build groups machine code into 64 object files by the hash of
+    the definition's path, and compiles only the groups with a change. A release
+    build reuses everything up to MIR, and LLVM runs on the whole program.
+11. An incremental build gives the same bytes as a clean one: the same binary, and
+    the same diagnostics in the same order.
+
+**Tests**
+
+12. The result of a `#[test]` is cached under the hash of the machine code it can
+    reach, the runtime and the target. A cached pass is reported as cached.
+13. Only a pass is cached. A failure always runs again.
+14. A test isn't cached when it can reach a function that depends on the outside:
+    the network, files, the environment, processes, the clock or random numbers.
+    `extern` functions count too. A call through `dyn` or a stored closure can
+    reach every function of that type.
+15. `paco test --no-cache` runs everything. Benchmarks are never cached.
+
+**The cache**
+
+16. Results live in the directory of §18.1, with its limits, its cleaning and its
+    atomic writes. A damaged or missing entry is a miss.
+17. `PACO_CACHE_VERIFY=1` computes every result even when it is cached, and fails
+    with the definition's name when they differ.
+
+In the Paco compiler, a phase is one function that takes a definition and the
+interfaces it names, and returns a result that can be written. The driver has the
+only loop and the only access to the cache. The function that computes a key
+receives the same interfaces as the phase, so a phase can't use anything that
+isn't in its key.
 
 ### 18.1 Build cache and `paco run`
 
@@ -1133,17 +1222,7 @@ medians; `compiler/paco-driver/tests/run_latency.rs` and
 | medium program, cache hit | 6.4 ms | `cargo run` 37.4 ms |
 | medium program, miss | 71.9 ms | `rustc` + run 326.2 ms, fresh `cargo run` 446.7 ms |
 
-The whole-program cache is the first level of incrementality. The query system
-below is the second.
-
-The query system is **not** in Phase 0–7. It is added in Phase 11 (tooling),
-alongside the LSP. Adding it early would couple the compiler to a complex
-abstraction before its shape is known. Adding it late, against an already
-modular set of phase crates, is straightforward.
-
-> Phase crates are written today as pure functions over their inputs even when
-> the driver does not yet memoize them. That discipline costs nothing now and
-> makes the query migration nearly mechanical later.
+This cache is all or nothing: one changed byte builds the whole program again.
 
 ---
 
@@ -1199,6 +1278,10 @@ The compiler ships four test bucket kinds, all run by `cargo test`:
    review of expected output is what catches it. A second differential
    compares the `comptime` evaluator (§14) with compiled code over the
    comptime subset (`tests/conformance/comptime/`).
+5. **The front end in Paco.** `selfhost/` must print the same tokens, syntax
+   tree and diagnostics as the Rust lexer and parser for every `.paco` file
+   here, so a change to `paco-syntax` is made in both. Run
+   `cargo test -p paco-driver --test main -- selfhost::`.
 
 The compiler is fuzzed with `cargo-fuzz`, under one invariant: for any input it
 succeeds or reports diagnostics, and never panics, hangs (more than 10 seconds),
@@ -1248,7 +1331,7 @@ The phases of `requirements.md` §4 map onto the crates above as follows.
 | 8     | Runtime: scheduler, channels, `select`, `iter`.           | `runtime/`, plus MIR support for `spawn`/channels.         |
 | 9     | `comptime` (full), `#[derive]`.                             | `paco-comptime` (MIR interpreter), `paco-hir` (attribute expansion). |
 | 10    | LLVM backend for `--release`, cross-compilation.          | `paco-codegen-llvm`, `paco-link` (target selection).       |
-| 11    | `paco fmt`, `paco test`, `paco doc`, LSP, query system.   | `paco-driver` (subcommands), `paco-syntax` (trivia).       |
+| 11    | `paco fmt`, `paco test`, `paco doc`, LSP.                 | `paco-driver` (subcommands), `paco-syntax` (trivia).       |
 | 12    | Standard library (`stdlib/`).                                   | (in Paco, not Rust.)                                       |
 | 13    | Shapes; native reverse-mode autodiff in every build mode (tensors live in `github.com/pacolang/tensor`). | `paco-types` (const generic unification, `Differentiable`, `#[derivative]`), `paco-mir` (autodiff transform, [RFC 0021, automatic differentiation](https://github.com/pacolang/rfcs/blob/main/text/0021-automatic-differentiation.md)), `runtime/` (tape). |
 | 14    | GPU: PTX/SPIR-V codegen. **Largest and riskiest.**        | a third `paco-codegen-*` crate; `paco-mir` (address spaces). |

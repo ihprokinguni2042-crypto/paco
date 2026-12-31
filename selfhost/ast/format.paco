@@ -1,0 +1,216 @@
+module ast;
+
+use pacoc/text;
+use stdlib::string;
+
+pub methods MethodsBlock {
+    /// Names each method after the block's trait. Run once the target and the
+    /// trait hold no splice; running it again changes nothing.
+    pub fn qualify_methods(&mut self) {
+        let mut qualifier = match &self.trait_ref {
+            Some(trait_ref) => format_ty(trait_ref),
+            None => { return; }
+        };
+        // Blocks for `Box<i64>` and `Box<string>` are told apart by the
+        // target; `Box<T>` is every `Box`, and needs no mention.
+        if !self.covers_every_instance() {
+            qualifier = qualifier + " for " + format_ty(&self.target);
+        }
+        // Dropping a value looks its destructor up by the type alone, so it
+        // keeps the plain name whichever block declares it.
+        if qualifier == "Drop" {
+            return;
+        }
+        for method in &mut self.fns {
+            method.name = "<" + qualifier + ">::" + base_method_name(&method.name);
+        }
+    }
+
+    fn covers_every_instance(&self) -> bool {
+        let args = match &self.target {
+            Ty::Generic { args, .. } => args,
+            _ => return true,
+        };
+        let mut seen: Vec<string> = Vec::new();
+        for arg in args {
+            match arg {
+                Ty::Path(path, _) if path.len() == 1 && self.declares(&path[0]) => {
+                    if seen.contains(&path[0]) {
+                        return false;
+                    }
+                    seen.push(path[0].clone());
+                }
+                Ty::Expand(_, _) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    fn declares(&self, name: &string) -> bool {
+        for param in &self.generics {
+            if param.name == *name {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The name a method is written with, without the trait of its block.
+fn base_method_name(name: &string) -> string {
+    if !name.starts_with(&"<") {
+        return name.clone();
+    }
+    text::after_last(name, &">::")
+}
+
+/// Renders one type as it is written in source.
+pub fn format_ty(ty: &Ty) -> string {
+    match ty {
+        Ty::Path(path, _) => path.join(&"::"),
+        Ty::Generic { path, args, .. } => path.join(&"::") + "<" + format_tys(args) + ">",
+        Ty::Tuple(tys, _) => "(" + format_tys(tys) + ")",
+        Ty::Slice(inner, _) => "[]" + format_ty(inner),
+        Ty::Array(args, _) => "[" + format_ty(&args[0]) + "; " + format_ty(&args[1]) + "]",
+        Ty::Borrow { mutable, lifetime, ty: inner, .. } => {
+            let mut text = "&";
+            if let Some(lifetime) = lifetime {
+                text = text + "'" + *lifetime + " ";
+            }
+            if *mutable {
+                text = text + "mut ";
+            }
+            text + format_ty(inner)
+        }
+        Ty::RawPointer { mutable, ty: inner, .. } => {
+            let pointer = if *mutable { "*mut " } else { "*const " };
+            pointer + format_ty(inner)
+        }
+        Ty::Dyn { trait_path, args, .. } => {
+            let text = "dyn " + trait_path.join(&"::");
+            if args.is_empty() { text } else { text + "<" + format_tys(args) + ">" }
+        }
+        Ty::Fn { params, return_ty, extern_abi, is_unsafe, is_move, .. } => {
+            let mut text = "";
+            if *is_move {
+                text = text + "move ";
+            }
+            if *is_unsafe {
+                text = text + "unsafe ";
+            }
+            if let Some(abi) = extern_abi {
+                text = text + "extern \"" + *abi + "\" ";
+            }
+            text = text + "fn(" + format_tys(params) + ")";
+            if let Some(return_ty) = return_ty {
+                text = text + " -> " + format_ty(return_ty);
+            }
+            text
+        }
+        Ty::Infer(_) => "_",
+        Ty::Never(_) => "!",
+        Ty::Const(expr, _) => format_expr(expr, 0),
+        Ty::DynDim(_) => "Dyn",
+        Ty::Existential(name, _) => "?" + *name,
+        Ty::Expand(name, _) => *name + "...",
+        Ty::AssocBinding(name, ty, _) => *name + " = " + format_ty(ty),
+        Ty::Splice(expr, _) => "#(" + format_expr(expr, 0) + ")",
+    }
+}
+
+fn format_tys(tys: &Vec<Ty>) -> string {
+    let mut parts: Vec<string> = Vec::new();
+    for ty in tys {
+        parts.push(format_ty(ty));
+    }
+    parts.join(&", ")
+}
+
+/// A const argument, in parentheses when it binds looser than `parent`.
+fn format_expr(expr: &Expr, parent: i64) -> string {
+    let precedence = expr_precedence(expr);
+    let text = match expr {
+        Expr::Literal(literal, _) => format_literal(literal),
+        Expr::Ident(name, _) => name.clone(),
+        Expr::Binary { op, left, right, .. } => {
+            let operator = " " + binary_op_text(*op) + " ";
+            format_expr(left, precedence) + operator + format_expr(right, precedence + 1)
+        }
+        Expr::Unary { op, expr: inner, .. } => unary_op_text(*op) + format_expr(inner, 11),
+        Expr::Cast { expr: inner, ty, .. } => format_expr(inner, 11) + " as " + format_ty(ty),
+        Expr::Field { base, field, .. } => format_expr(base, 12) + "." + *field,
+        // shortcut: #293, only the expressions a const argument is usually made
+        // of; the rest comes with the port of `fmt.rs`.
+        _ => "<expression>",
+    };
+    if precedence < parent { "(" + text + ")" } else { text }
+}
+
+fn format_literal(literal: &Literal) -> string {
+    match literal {
+        Literal::Int { negative, magnitude } => {
+            let sign = if *negative && *magnitude > 0 { "-" } else { "" };
+            sign + magnitude.to_string()
+        }
+        Literal::Float(value) => {
+            let text = float_to_string(*value);
+            if text.contains(&".") || text.contains(&"e") { text } else { text + ".0" }
+        }
+        Literal::Bool(value) => value.to_string(),
+        Literal::String(value) => "\"" + *value + "\"",
+        Literal::Char(value) => "'" + value.to_string() + "'",
+    }
+}
+
+fn expr_precedence(expr: &Expr) -> i64 {
+    match expr {
+        Expr::Binary { op, .. } => match *op {
+            BinaryOp::Or => 2,
+            BinaryOp::And => 3,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => 4,
+            BinaryOp::BitOr => 5,
+            BinaryOp::BitXor => 6,
+            BinaryOp::BitAnd => 7,
+            BinaryOp::Shl | BinaryOp::Shr => 8,
+            BinaryOp::Add | BinaryOp::Sub => 9,
+            BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => 10,
+        },
+        Expr::Unary { .. } => 11,
+        Expr::Borrow { .. } => 11,
+        Expr::Cast { .. } => 10,
+        _ => 12,
+    }
+}
+
+fn binary_op_text(op: BinaryOp) -> string {
+    match op {
+        BinaryOp::Add => "+",
+        BinaryOp::Sub => "-",
+        BinaryOp::Mul => "*",
+        BinaryOp::Div => "/",
+        BinaryOp::Rem => "%",
+        BinaryOp::Eq => "==",
+        BinaryOp::Ne => "!=",
+        BinaryOp::Lt => "<",
+        BinaryOp::Le => "<=",
+        BinaryOp::Gt => ">",
+        BinaryOp::Ge => ">=",
+        BinaryOp::And => "&&",
+        BinaryOp::Or => "||",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::BitOr => "|",
+        BinaryOp::BitXor => "^",
+        BinaryOp::Shl => "<<",
+        BinaryOp::Shr => ">>",
+    }
+}
+
+fn unary_op_text(op: UnaryOp) -> string {
+    match op {
+        UnaryOp::Not => "!",
+        UnaryOp::Neg => "-",
+        UnaryOp::Deref => "*",
+        UnaryOp::BitNot => "~",
+    }
+}

@@ -1,0 +1,126 @@
+module diag;
+
+use pacoc/span;
+
+pub struct Label {
+    pub span: span::Span,
+    pub message: string,
+}
+
+pub struct Suggestion {
+    pub span: span::Span,
+    pub replacement: string,
+    pub message: string,
+}
+
+/// An error, the only severity the lexer and the parser report.
+pub struct Diagnostic {
+    code: string,
+    primary: Label,
+    secondary: Vec<Label>,
+    notes: Vec<string>,
+    suggestion: Option<Suggestion>,
+
+    pub fn error(code: string, span: span::Span, message: string) -> Diagnostic {
+        Diagnostic {
+            code,
+            primary: Label { span, message },
+            secondary: Vec::new(),
+            notes: Vec::new(),
+            suggestion: None
+        }
+    }
+
+    pub fn with_secondary(self, span: span::Span, message: string) -> Diagnostic {
+        let mut diagnostic = self;
+        diagnostic.secondary.push(Label { span, message });
+        diagnostic
+    }
+
+    pub fn with_note(self, note: string) -> Diagnostic {
+        let mut diagnostic = self;
+        diagnostic.notes.push(note);
+        diagnostic
+    }
+
+    pub fn with_suggestion(self, suggestion: Suggestion) -> Diagnostic {
+        let mut diagnostic = self;
+        diagnostic.suggestion = Some(suggestion);
+        diagnostic
+    }
+}
+
+pub struct Reporter {
+    diagnostics: Vec<Diagnostic>,
+
+    pub fn new() -> Reporter {
+        Reporter { diagnostics: Vec::new() }
+    }
+
+    pub fn push(&mut self, diagnostic: Diagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// Takes over what `other` holds.
+    pub fn append(&mut self, other: Reporter) {
+        self.diagnostics.extend(other.diagnostics);
+    }
+
+    pub fn has_errors(&self) -> bool {
+        !self.diagnostics.is_empty()
+    }
+
+    /// The diagnostics as text, in source order.
+    pub fn emit_to_string(&mut self, sources: &span::SourceMap) -> string {
+        self.diagnostics.sort_by(|a, b| compare(a, b));
+        let mut output = StringBuf::new();
+        for diagnostic in &self.diagnostics {
+            render_diagnostic(&mut output, sources, diagnostic);
+        }
+        output.to_string()
+    }
+}
+
+fn compare(a: &Diagnostic, b: &Diagnostic) -> i64 {
+    let left = a.primary.span;
+    let right = b.primary.span;
+    if left.file_id().index() != right.file_id().index() {
+        return left.file_id().index() - right.file_id().index();
+    }
+    if left.start() != right.start() {
+        return left.start() - right.start();
+    }
+    if left.end() != right.end() {
+        return left.end() - right.end();
+    }
+    a.code.cmp(&b.code)
+}
+
+fn place(sources: &span::SourceMap, span: span::Span) -> Option<string> {
+    match sources.location(span) {
+        Ok(location) => {
+            let start = location.start;
+            Some(location.file_name + ":" + start.line.to_string() + ":" + start.column.to_string())
+        }
+        Err(_) => None,
+    }
+}
+
+fn render_diagnostic(output: &mut StringBuf, sources: &span::SourceMap, diagnostic: &Diagnostic) {
+    output.push_str("error[" + diagnostic.code + "]");
+    if let Some(place) = place(sources, diagnostic.primary.span) {
+        output.push_str(" " + place);
+    }
+    output.push_str(": " + diagnostic.primary.message + "\n");
+    for label in &diagnostic.secondary {
+        if let Some(place) = place(sources, label.span) {
+            output.push_str("  note at " + place + ": " + label.message + "\n");
+        }
+    }
+    for note in &diagnostic.notes {
+        output.push_str("  note: " + *note + "\n");
+    }
+    if let Some(suggestion) = &diagnostic.suggestion {
+        output.push_str("  help: " + suggestion.message + " -> `" + suggestion.replacement + "`\n");
+    }
+}
