@@ -4620,12 +4620,13 @@ fn check_test_signatures(module: &Module, bench: bool, reporter: &mut Reporter) 
 
 fn is_mut_bencher(ty: &Ty) -> bool {
     let Ty::Borrow { mutable: true, ty, .. } = ty else { return false };
-    match &**ty {
-        Ty::Path(path, _) => path == &["Bencher"],
-        // `Bencher<>` names the same type.
-        Ty::Generic { path, args, .. } => path == &["Bencher"] && args.is_empty(),
-        _ => false,
-    }
+    // `Bencher<>` and `core::Bencher` name the same type.
+    let path = match &**ty {
+        Ty::Path(path, _) => path,
+        Ty::Generic { path, args, .. } if args.is_empty() => path,
+        _ => return false,
+    };
+    matches!(path.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), ["Bencher"] | ["core", "Bencher"])
 }
 
 /// The binary of one test file and the functions it can run, by index:
