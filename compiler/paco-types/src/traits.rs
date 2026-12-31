@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use paco_diag::{Diagnostic, Reporter};
-use paco_span::Span;
+use paco_span::{Node, NodeId, Span};
 use paco_syntax::ast::{self, Expr, FnDecl, Item, MethodsBlock, Module, Ty};
 
 use super::{
@@ -123,7 +123,7 @@ pub(crate) struct ImplInfo {
     methods: HashMap<String, String>,
     bounds: Bounds,
     span: Span,
-    block: *const MethodsBlock,
+    block: Option<NodeId>,
 }
 
 impl ImplInfo {
@@ -629,7 +629,7 @@ impl Program {
     pub(crate) fn own_impls<'a>(&self, module: &'a Module) -> Vec<ImplBlock<'a>> {
         let blocks = module.items.iter().filter_map(|item| {
             let Item::Methods(block) = item else { return None };
-            let info = self.impls.iter().chain(&self.defaults).find(|info| std::ptr::eq(info.block, block))?;
+            let info = self.impls.iter().chain(&self.defaults).find(|info| info.block == block.node())?;
             Some(ImplBlock {
                 trait_id: info.trait_id.clone(),
                 known: info.known,
@@ -867,7 +867,8 @@ impl Program {
             .iter()
             .map(|method| (ast::base_method_name(&method.name).to_string(), method.name.clone()))
             .collect();
-        let info = ImplInfo { trait_id, known, target, args, assoc, methods, bounds, span: block.span, block };
+        let info =
+            ImplInfo { trait_id, known, target, args, assoc, methods, bounds, span: block.span, block: block.node() };
         let clash = self
             .impls
             .iter()
@@ -910,7 +911,7 @@ impl Program {
     /// Whether `block` was recorded; one that overlaps another is not, and its
     /// methods are not checked.
     pub(crate) fn is_collected(&self, block: &MethodsBlock) -> bool {
-        self.impls.iter().chain(&self.defaults).any(|info| std::ptr::eq(info.block, block))
+        self.impls.iter().chain(&self.defaults).any(|info| info.block == block.node())
     }
 
     /// Checks the qualified blocks `module` writes: where they are, that the
@@ -918,7 +919,7 @@ impl Program {
     pub(crate) fn check_impls(&self, module: &Module, reporter: &mut Reporter) {
         for item in &module.items {
             let Item::Methods(block) = item else { continue };
-            let Some(info) = self.impls.iter().find(|info| std::ptr::eq(info.block, block)) else { continue };
+            let Some(info) = self.impls.iter().find(|info| info.block == block.node()) else { continue };
             let name = trait_name(&info.trait_id);
             let ty = info.target.name();
             let is_own_type = match &info.target {
@@ -1478,7 +1479,7 @@ impl Program {
 
     /// `default_owner` of the trait whose default methods `block` holds.
     pub(crate) fn default_owner_of(&self, block: &MethodsBlock) -> Option<String> {
-        self.defaults.iter().find(|info| std::ptr::eq(info.block, block)).map(|info| default_owner(&info.trait_id))
+        self.defaults.iter().find(|info| info.block == block.node()).map(|info| default_owner(&info.trait_id))
     }
 
     /// The default method `method` of the trait `bound` names on `ty`: the
@@ -1690,12 +1691,12 @@ impl Program {
     }
 
     pub(crate) fn record_trait_call(&self, expr: &Expr, call: TraitCall) {
-        self.trait_calls.borrow_mut().insert(expr as *const Expr, call);
+        self.trait_calls.borrow_mut().insert(expr, call);
     }
 
     /// Gives a recorded call the block's parameters only its arguments fixed.
     pub(crate) fn refine_trait_call(&self, expr: &Expr, bound: &HashMap<String, Type>) {
-        if let Some(call) = self.trait_calls.borrow_mut().get_mut(&(expr as *const Expr))
+        if let Some(call) = self.trait_calls.borrow_mut().get_mut(expr)
             && call.target.is_some()
         {
             call.args = call.args.iter().map(|arg| substitute_generics(arg, bound)).collect();

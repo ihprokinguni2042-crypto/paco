@@ -1,7 +1,7 @@
 //! Values computed at compile time, and where `quote { .. }` templates take
 //! their splices.
 
-use paco_span::Span;
+use paco_span::{NodeId, Span};
 use paco_syntax::ast::{Block, Expr, FnDecl, Item, MatchArm, QuoteBody, Stmt, Ty, pat_splices};
 use paco_syntax::parse::expr_span;
 use paco_types::Type;
@@ -24,7 +24,7 @@ pub enum ComptimeValue {
 
 /// Identifies one `comptime { .. }` expression in one instantiation of the
 /// function containing it.
-pub type ComptimeKey = (usize, String);
+pub type ComptimeKey = (Option<NodeId>, String);
 
 /// Every splice point of a template that belongs to it rather than to a
 /// nested `quote`, as `(key span, expression computing the spliced value)`.

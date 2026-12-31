@@ -28,7 +28,7 @@ impl Visit for Unsettled<'_> {
         if self.reporter.diagnostics().len() > reported {
             return;
         }
-        let Some(ty) = self.program.types.borrow().get(&std::ptr::from_ref(expr)).cloned() else { return };
+        let Some(ty) = self.program.types.borrow().get(expr).cloned() else { return };
         let mut unknown = Vec::new();
         unbound_generics(&ty, self.generics, self.program, &mut unknown);
         if unknown.is_empty() {

@@ -2,7 +2,7 @@ use paco_diag::Reporter;
 use paco_span::{SourceMap, Span};
 use paco_syntax::ast::{AssocTypeDecl, Block, FnSignature, Item, Module, Param, Pat, TraitDecl, Ty};
 use paco_syntax::fmt::format_module;
-use paco_syntax::{lex::lex, parse::parse_module};
+use paco_syntax::{lex::lex, parse::parse_unplaced};
 
 #[test]
 fn formats_a_trait_with_abstract_method_default_method_and_assoc_type() {
@@ -58,7 +58,7 @@ fn parse_source(source: &str) -> Module {
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).expect("source should parse");
+    let module = parse_unplaced(&tokens, &mut reporter).expect("source should parse");
     assert!(!reporter.has_errors(), "{}", reporter.emit_to_string(&sources));
     module
 }
@@ -399,6 +399,6 @@ fn a_constant_keeps_its_attributes() {
     let mut sources = SourceMap::new();
     let file = sources.add_file("a.paco", source);
     let mut reporter = Reporter::new();
-    let module = parse_module(&lex(source, file, &mut reporter), &mut reporter).unwrap();
+    let module = parse_unplaced(&lex(source, file, &mut reporter), &mut reporter).unwrap();
     assert_eq!(format_module(&module, Some(source)), source);
 }

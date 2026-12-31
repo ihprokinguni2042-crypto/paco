@@ -140,7 +140,7 @@ pub fn differentiate(
     }
     let mut errors = program.errors();
     let mut seen = HashSet::new();
-    errors.retain(|error| seen.insert((error.code, error.span.file_id(), error.span.start(), error.message.clone())));
+    errors.retain(|error| seen.insert((error.code, error.span.anchor(), error.span.start(), error.message.clone())));
     *bodies = program.into_bodies();
     errors.into_iter().map(AdError::into_diagnostic).collect()
 }

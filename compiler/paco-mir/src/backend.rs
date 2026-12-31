@@ -41,6 +41,7 @@ impl<'a> SourceLocator<'a> {
     }
 
     pub fn locate(&self, span: paco_span::Span) -> Option<(&'a str, u32, u32)> {
+        let span = self.sources.in_file(span)?;
         let file = span.file_id();
         let text = self.sources.source(file)?;
         let name = self.sources.file_name(file)?;

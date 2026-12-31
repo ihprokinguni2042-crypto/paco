@@ -28,7 +28,8 @@ pub fn parse_module(tokens: Vec<lex::Token>, reporter: &mut diag::Reporter) -> R
         allow_assoc_bindings: false,
         nesting: Rc::new(Cell::new(0)),
         chain: Rc::new(Cell::new(0)),
-        quotes: 0
+        quotes: 0,
+        for_depth: 0
     };
     let parsed = parser.parse_module();
     reporter.append(parser.reporter);
@@ -75,6 +76,8 @@ struct Parser {
     allow_existentials: bool,
     /// Inside a bound, whose arguments may be `Item = Type`.
     allow_assoc_bindings: bool,
+    /// How many `for` bodies this is in, which tells their cursors apart.
+    for_depth: i64,
     /// How many levels are open here; see `MAX_NESTING`.
     nesting: Rc<Cell<i64>>,
     /// A bound on the height of the expressions parsed so far at this level;
@@ -2112,14 +2115,17 @@ struct Parser {
         let pattern = self.pattern()?;
         self.consume(lex::TokenKind::In, "expected `in` after loop binding")?;
         let iterable = self.expr_without_struct_literals()?;
-        let body = self.block()?;
+        self.for_depth += 1;
+        let body = self.block();
+        self.for_depth -= 1;
+        let body = body?;
         // `a..b` in the loop head counts without calling `Range::next`;
         // `a..=b`, which must stop at its type's largest value, goes through
         // `RangeInclusive::next` like any other iterator.
         if is_range(&iterable) {
-            Ok(for_range_expr(start, pattern, iterable, body))
+            Ok(for_range_expr(start, self.for_depth, pattern, iterable, body))
         } else {
-            Ok(for_iter_expr(start, pattern, iterable, body))
+            Ok(for_iter_expr(start, self.for_depth, pattern, iterable, body))
         }
     }
 
@@ -2668,9 +2674,15 @@ fn method_call(receiver: ast::Expr, method: string, span: span::Span) -> ast::Ex
 
 /// `for pat in a..b`: a counting loop over the fields of a `Range::new(a, b)`
 /// cursor, so `b` is evaluated once and a literal `a` takes `b`'s type.
-fn for_range_expr(start: span::Span, pattern: ast::Pat, range: ast::Expr, body: ast::Block) -> ast::Expr {
+fn for_range_expr(
+    start: span::Span,
+    depth: i64,
+    pattern: ast::Pat,
+    range: ast::Expr,
+    body: ast::Block,
+) -> ast::Expr {
     let name_span = pattern.span();
-    let cursor_name = "$paco_for_cursor_" + start.start().to_string();
+    let cursor_name = "$paco_for_cursor_" + depth.to_string();
     let end = body.span.end();
     let full_span = span::Span::new(start.file_id(), start.start(), end);
     let condition = binary(
@@ -2704,9 +2716,15 @@ fn cursor_field(cursor: &string, field: string, span: span::Span) -> ast::Expr {
     ast::Expr::Field { base: Box::new(ast::Expr::Ident(cursor.clone(), span)), field, span }
 }
 
-fn for_iter_expr(start: span::Span, pattern: ast::Pat, iterable: ast::Expr, body: ast::Block) -> ast::Expr {
+fn for_iter_expr(
+    start: span::Span,
+    depth: i64,
+    pattern: ast::Pat,
+    iterable: ast::Expr,
+    body: ast::Block,
+) -> ast::Expr {
     let name_span = pattern.span();
-    let cursor_name = ast::FOR_CURSOR_PREFIX + start.start().to_string();
+    let cursor_name = ast::FOR_CURSOR_PREFIX + depth.to_string();
     let span = span::Span::new(start.file_id(), start.start(), body.span.end());
 
     let some = ast::Pat::Enum { path: two("Option", "Some"), fields: one(pattern), span: name_span };
