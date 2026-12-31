@@ -1324,6 +1324,9 @@ fn check_function(
     program: &Program,
     reporter: &mut Reporter,
 ) {
+    if function.is_unread {
+        return;
+    }
     let mut copy_names = program.copy_types.clone();
     copy_names.extend(ast::copy_bounded(&function.generics));
     copy_names.extend(ast::copy_bounded(owner));

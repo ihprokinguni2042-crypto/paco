@@ -161,6 +161,7 @@ impl Placer {
             is_unsafe: _,
             is_iter: _,
             is_comptime: _,
+            is_unread: _,
             extern_abi: _,
             attrs,
             span,

@@ -1292,15 +1292,20 @@ built with debug assertions, like the one the tests use, runs it.
 ### 18.3 The bodies a check skips
 
 `paco check` prints nothing about a body it has nothing against, so the cache
-only keeps which bodies those are (`paco-driver/src/bodies.rs`): the hash of the
-tokens of each, by its order in its file, and one hash of everything around
-them. That hash has the tokens outside of those bodies, the standard library,
-the project files, the settings and the compiler.
+only keeps which bodies those are (`paco-driver/src/bodies.rs`): the length and
+the hash of the text of each, by its order in its file, and one hash of
+everything around them. That hash has the tokens outside of those bodies, in the
+program and in the standard library, the project files, the settings and the
+compiler.
 
-While the hash around them is the same, a body with a kept hash becomes
-`{ loop {} }` right after parsing. Every signature accepts that, so names, types
-and borrows need no case of their own for a body that isn't there. A changed
-signature, type, constant or `use` line checks every body again.
+At the `{` after a `fn` and its name, the lexer compares the text there with the
+hash kept for that body, and makes one `Body` token of it when they are the same.
+The parser takes that token only as the body of a function, and marks the function
+`is_unread`: names, types and borrows collect its signature and go past it. Once
+every file is read, the check compares the hash of what is around the bodies. If it
+isn't the same, or there was an error before that, the check starts again and
+reads every body. So a changed signature, type, constant or `use` line checks
+everything.
 
 A body has no hash, and is checked each time, when something else depends on it:
 
@@ -1310,7 +1315,9 @@ A body has no hash, and is checked each time, when something else depends on it:
 - it needs something of its type parameters to give a value to a task, or calls
   a function that does (`TaskLinks`). When that set of functions changes, the
   check starts again with every body;
-- it counts towards an `#[instantiation_limit]`.
+- it counts towards an `#[instantiation_limit]`;
+- it is in the standard library and the program derives something other than
+  `Copy`, because the check runs those functions.
 
 A program is checked whole when the check also lowers it, as with `comptime`,
 `grad`, a packed struct or an assignment through a dereference, and when it
@@ -1319,7 +1326,7 @@ from before it are still there once it is fixed.
 
 `PACO_CACHE_VERIFY=1` also checks every body and fails when that says something
 else. With one file of 4,000 functions on 4 cores, `paco check` after an edit in
-one body takes about 210 ms, from 660.
+one body takes about 50 ms, from 660.
 
 ## 19. Testing infrastructure (`paco-test-harness`)
 

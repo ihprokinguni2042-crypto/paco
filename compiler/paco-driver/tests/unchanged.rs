@@ -180,8 +180,12 @@ fn a_build_with_libraries_always_links() {
     assert!(project.reports().is_empty());
 }
 
-/// Where a file with the hashes of bodies has the first of them.
-const FIRST_BODY: usize = 48;
+/// Where a file with the hashes of bodies has the first of them: after its
+/// header, two hashes, and the name and the number of bodies of the first file.
+const FIRST_BODY: usize = 80;
+
+/// The bytes for each body, its hash and then its length.
+const BODY: usize = 32;
 
 impl Project {
     /// The file with the hashes of the bodies that a check can skip.
@@ -190,10 +194,11 @@ impl Project {
         self.reports().into_iter().find(has_bodies).expect("a check without errors keeps the bodies")
     }
 
-    /// Whether a check can skip each function, in source order.
+    /// Whether a check can skip each function of the entry file, in source order.
     fn skippable(&self) -> Vec<bool> {
         let bytes = fs::read(self.bodies()).expect("the file is there");
-        bytes[FIRST_BODY..].chunks(16).map(|hash| hash != [0; 16]).collect()
+        let count = usize::from(bytes[FIRST_BODY - 16]);
+        bytes[FIRST_BODY..].chunks(BODY).take(count).map(|body| body[..16] != [0; 16]).collect()
     }
 }
 
@@ -208,7 +213,7 @@ fn a_check_skips_the_bodies_that_did_not_change() {
     let check = ["check", "main.paco"];
     assert_eq!(project.same_as_clean(&check).2, Some(0));
     assert_eq!(project.skippable(), [true, true, true]);
-    let main = fs::read(project.bodies()).expect("the file is there")[FIRST_BODY + 16..][..16].to_vec();
+    let main = fs::read(project.bodies()).expect("the file is there")[FIRST_BODY + BODY..][..BODY].to_vec();
 
     // The same `main` ignores a result here, so it is checked each time.
     let warns = source("Result<i64, string>", "Ok(1)");
@@ -220,7 +225,7 @@ fn a_check_skips_the_bodies_that_did_not_change() {
 
     // With a hash for it the warning is gone, which shows that it was skipped.
     let mut bytes = fs::read(project.bodies()).expect("the file is there");
-    bytes[FIRST_BODY + 16..][..16].copy_from_slice(&main);
+    bytes[FIRST_BODY + BODY..][..BODY].copy_from_slice(&main);
     fs::write(project.bodies(), bytes).expect("the file is written");
     project.write("main.paco", &warns.replace("print(1)", "print(3)"));
     let verified = project.run(&check, &project.cache, &[("PACO_CACHE_VERIFY", "1")]);
@@ -261,6 +266,62 @@ fn an_edit_that_reaches_another_body_is_seen_there() {
             project.write("main.paco", &format!("{}\n", program.replace("BODY", body)));
             project.same_as_clean(&check);
         }
+    }
+}
+
+/// The lexer goes past a body it knows, so an edit that makes the text after it
+/// mean something else can't have it do that.
+#[test]
+fn a_broken_edit_says_what_a_clean_check_does() {
+    let source = |first: &str| {
+        format!(
+            "fn first() {{\n    {first}\n}}\n\nfn second() {{\n    print(\"two\");\n}}\n\nfn main() {{\n    second();\n}}\n"
+        )
+    };
+    let project = Project::new(&[("main.paco", &source("print(1);"))]);
+    let check = ["check", "main.paco"];
+    assert_eq!(project.same_as_clean(&check).2, Some(0));
+    for (edit, code) in [
+        ("print(\"one);", 1),
+        ("/* print(1);", 1),
+        ("print(1); }", 1),
+        ("if true { print(1);", 1),
+        ("print(1;", 1),
+        ("let f = fn", 1),
+        ("}\nfn third() { print(3);", 0),
+        ("}\n#[allow(unhandled_result)]\nfn third() { print(3);", 0),
+        ("print(1);\n    /// Nothing to document.", 1),
+        ("print(2);", 0),
+    ] {
+        project.write("main.paco", &source(edit));
+        let said = project.same_as_clean(&check);
+        assert_eq!(said.2, Some(code), "{edit}: {said:?}");
+    }
+    // The errors took nothing out of the cache.
+    assert_eq!(project.skippable(), [true, true, true]);
+}
+
+/// The functions of the standard library that derive run in the check.
+#[test]
+fn a_program_that_derives_has_the_bodies_it_needs() {
+    let program = "#[derive(Eq, Clone, Display)]\nstruct Point {\n    x: i64,\n}\n\nfn main() {\n    let p = Point { x: BODY };\n    print(p == p.clone());\n}\n";
+    let project = Project::new(&[("main.paco", &program.replace("BODY", "1"))]);
+    for body in ["1", "2", "3"] {
+        project.write("main.paco", &program.replace("BODY", body));
+        assert_eq!(project.same_as_clean(&["check", "main.paco"]).2, Some(0));
+    }
+}
+
+/// The parser reads a trait's default in the trait, where it takes no body that
+/// is one token.
+#[test]
+fn the_default_of_a_trait_is_read_each_time() {
+    let program = "trait Named {\n    fn name(&self) -> i64 {\n        1\n    }\n}\n\nmethods i64: Named {}\n\nfn main() {\n    print(BODY.name());\n}\n";
+    let project = Project::new(&[("main.paco", &program.replace("BODY", "1"))]);
+    for body in ["1", "2"] {
+        project.write("main.paco", &program.replace("BODY", body));
+        assert_eq!(project.same_as_clean(&["check", "main.paco"]).2, Some(0));
+        assert_eq!(project.skippable(), [false, true]);
     }
 }
 

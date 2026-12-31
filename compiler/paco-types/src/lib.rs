@@ -671,7 +671,7 @@ fn run_checks_with_imports(module: &Module, imports: &[(String, &Module)], repor
     for item in &module.items {
         match item {
             Item::Fn(function) => {
-                let Some(signature) = program.functions.get(&function.name) else {
+                let Some(signature) = program.functions.get(&function.name).filter(|_| !function.is_unread) else {
                     continue;
                 };
                 check_function(function, &function.name, signature, &[], &program, reporter);
@@ -4392,7 +4392,7 @@ fn check_attached_function(
     program.self_types.borrow_mut().insert(function, self_ty.clone());
     let key = (type_name.to_string(), function.name.clone());
     let signature = program.methods.get(&key).or_else(|| program.associated.get(&key));
-    if let Some(signature) = signature {
+    if let Some(signature) = signature.filter(|_| !function.is_unread) {
         check_method_generics_inferable(function, type_name, signature, reporter);
         check_function(
             function,

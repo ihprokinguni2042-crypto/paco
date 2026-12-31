@@ -10,6 +10,9 @@ use crate::ast::{Block, FnDecl, Item, Module, Stmt};
 use crate::lex::{Comment, CommentKind};
 
 pub fn misplaced_doc_comments(module: &Module, source: &str, comments: &[Comment]) -> Vec<Span> {
+    if comments.iter().all(|comment| comment.kind != CommentKind::Doc) {
+        return Vec::new();
+    }
     let lines: Vec<&str> = source.lines().collect();
     let starts = line_starts(source);
     let mut documentable = HashSet::new();

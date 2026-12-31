@@ -1283,7 +1283,7 @@ fn parse_source(
 ) -> Result<ParsedFile, String> {
     let file_id = sources.add_file(path.display().to_string(), source);
     let source_ref = sources.source(file_id).unwrap_or("");
-    let (tokens, comments) = lex_with_comments(source_ref, file_id, reporter);
+    let (tokens, comments, bodies) = bodies::lex(path, source_ref, file_id, reporter);
     if reporter.has_errors() {
         return Err(reporter.emit_to_string(sources));
     }
@@ -1299,7 +1299,7 @@ fn parse_source(
         return Err(reporter.emit_to_string(sources));
     }
     let heads = qualified_heads(&tokens, &module);
-    bodies::note(path, source_ref, &tokens, &module);
+    bodies::note(path, source_ref, &tokens, &bodies, &module);
     sources.place(place_module(&mut module));
     add_bencher(&mut module, sources, reporter)?;
     let native_code =
@@ -2709,27 +2709,26 @@ fn lowers_in_check(modules: &[&Module]) -> bool {
         || modules.iter().any(|module| find_grad_call(module).is_some())
 }
 
-/// Takes out of a program what the last `paco check` had nothing against,
-/// unless something runs its functions or lowers them.
-fn skip_bodies(
-    module: &mut Module,
-    discovered: &mut [DiscoveredFile],
+/// Whether a check that skipped bodies can go on: not when something around them
+/// changed, or runs the functions of the program or lowers them.
+fn can_check_without_bodies(
+    module: &Module,
+    discovered: &[DiscoveredFile],
     prelude: Option<&Module>,
     project_files: &[cache::Input],
-) {
+) -> bool {
     if !bodies::is_active() {
-        return;
+        return true;
     }
-    let mut modules = vec![&*module];
+    let mut modules = vec![module];
     modules.extend(discovered.iter().map(|file| &file.module));
     modules.extend(prelude);
-    let own = std::iter::once(&*module).chain(discovered.iter().filter(|file| !file.is_std).map(|file| &file.module));
+    let own = std::iter::once(module).chain(discovered.iter().filter(|file| !file.is_std).map(|file| &file.module));
     let derives = |item: &Item| matches!(item, Item::Fn(function) if has_attribute(function, "derivable"));
     if lowers_in_check(&modules) || own.flat_map(|module| &module.items).any(derives) {
-        bodies::needs_every_body();
-        return;
+        return !bodies::needs_every_body();
     }
-    bodies::skip(std::iter::once(module).chain(discovered.iter_mut().map(|file| &mut file.module)), project_files);
+    bodies::is_same(modules.into_iter(), project_files)
 }
 
 /// The part of `paco check` after the type and borrow checks: evaluates the
@@ -2906,7 +2905,7 @@ fn check_text(source: String, file: PathBuf, use_resolution_dir: Option<PathBuf>
     let source = sources.source(file_id).unwrap_or("");
     let mut reporter = Reporter::new();
 
-    let (tokens, comments) = lex_with_comments(source, file_id, &mut reporter);
+    let (tokens, comments, bodies) = bodies::lex(&file, source, file_id, &mut reporter);
     if reporter.has_errors() {
         return Err(emit(&reporter, &sources));
     }
@@ -2923,7 +2922,7 @@ fn check_text(source: String, file: PathBuf, use_resolution_dir: Option<PathBuf>
         return Err(emit(&reporter, &sources));
     }
     let heads = qualified_heads(&tokens, &module);
-    bodies::note(&file, source, &tokens, &module);
+    bodies::note(&file, source, &tokens, &bodies, &module);
     sources.place(place_module(&mut module));
     add_bencher(&mut module, &mut sources, &mut reporter)?;
     let (module, heads) = merge_project_siblings(&file, module, heads, &mut sources, &mut reporter)?;
@@ -2965,7 +2964,9 @@ fn check_parsed_module(
     CHECKED_INPUTS.set(inputs);
     let (mut module, prelude) =
         if is_prelude_file(file) { (prelude.unwrap_or(module), None) } else { (module, prelude) };
-    skip_bodies(&mut module, &mut discovered, prelude.as_ref(), &project_files);
+    if !can_check_without_bodies(&module, &discovered, prelude.as_ref(), &project_files) {
+        return Err(String::new());
+    }
     resolve_array_lengths(&mut module, &mut discovered);
     reporter.write_names(unique_names(&mut module, &uses, &mut discovered, prelude.as_ref()));
     let mut prelude_tasks = paco_borrow::TaskSummary::default();

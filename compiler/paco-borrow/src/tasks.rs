@@ -635,6 +635,7 @@ impl Solver<'_> {
             on => on,
         };
         if let Type::Generic(param) = on {
+            self.linked.insert(call.span.anchor());
             self.add(module, &call.caller, Need::Method(param.clone(), name.to_string()), (call.span, param.clone()));
             return;
         }
