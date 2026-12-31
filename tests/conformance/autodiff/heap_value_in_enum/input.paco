@@ -1,0 +1,130 @@
+use stdlib::autodiff;
+
+struct T2<T: Numeric + Add + Copy, const D: int> {
+    v: []T,
+    type Tangent = T2<T, D>;
+
+    pub fn zeros(len: i64) -> T2<T, D> {
+        T2 { v: slice_of_zeros<T>(len) }
+    }
+
+    pub fn zero_tangent(&self) -> T2<T, D> {
+        T2 { v: slice_of_zeros<T>(self.v.len()) }
+    }
+
+    pub fn move_by(&mut self, offset: &T2<T, D>) {
+        for i in 0..self.v.len() {
+            self.v[i] = self.v[i] + offset.v[i]
+        }
+    }
+
+    pub fn at(&self, i: i64) -> T {
+        self.v[i]
+    }
+}
+
+methods<T: Numeric + Add + Copy, const D: int> T2<T, D> {
+    pub fn sum(&self) -> T {
+        let mut total = self.v[0];
+        for i in 1..self.v.len() {
+            total = total + self.v[i]
+        }
+        total
+    }
+
+    fn plus(&self, other: &T2<T, D>) -> T2<T, D> {
+        let mut out = T2<T, D>::zeros(self.v.len());
+        for i in 0..self.v.len() {
+            out.v[i] = self.v[i] + other.v[i]
+        }
+        out
+    }
+
+    fn in_result(&self, other: &T2<T, D>) -> T2<T, D> {
+        let sum: Result<T2<T, D>, i64> = Result::Ok(self.plus(other));
+        match sum {
+            Result::Ok(t) => t,
+            Result::Err(_) => panic("add failed"),
+        }
+    }
+
+    fn in_option(&self, other: &T2<T, D>) -> T2<T, D> {
+        match self.checked(other) {
+            Option::Some(t) => t,
+            Option::None => panic("add failed"),
+        }
+    }
+
+    fn checked(&self, other: &T2<T, D>) -> Option<T2<T, D>> {
+        Option::Some(self.plus(other))
+    }
+
+    fn in_own_enum(&self, other: &T2<T, D>) -> T2<T, D> {
+        match self.outcome(other) {
+            Outcome::Sum(t) => t,
+            Outcome::Failed => panic("add failed"),
+        }
+    }
+
+    fn outcome(&self, other: &T2<T, D>) -> Outcome<T, D> {
+        Outcome::Sum(self.plus(other))
+    }
+
+    fn in_field(&self, other: &T2<T, D>) -> T2<T, D> {
+        let holder = Holder { sum: Result::Ok(self.plus(other)) };
+        match holder.sum {
+            Result::Ok(t) => t,
+            Result::Err(_) => panic("add failed"),
+        }
+    }
+}
+
+enum Outcome<T: Numeric + Add + Copy, const D: int> {
+    Sum(T2<T, D>),
+    Failed,
+}
+
+struct Holder<T: Numeric + Add + Copy, const D: int> {
+    sum: Result<T2<T, D>, i64>,
+}
+
+#[differentiable]
+fn in_result(t: T2<f32, 2>) -> f32 {
+    t.in_result(&t).sum()
+}
+
+#[differentiable]
+fn in_option(t: T2<f32, 2>) -> f32 {
+    t.in_option(&t).sum()
+}
+
+#[differentiable]
+fn in_own_enum(t: T2<f32, 2>) -> f32 {
+    t.in_own_enum(&t).sum()
+}
+
+#[differentiable]
+fn in_field(t: T2<f32, 2>) -> f32 {
+    t.in_field(&t).sum()
+}
+
+fn ones() -> T2<f32, 2> {
+    let mut t = T2<f32, 2>::zeros(2);
+    t.v[0] = 1.0;
+    t.v[1] = 1.0;
+    t
+}
+
+fn report(result: (f32, T2<f32, 2>)) {
+    let (value, gradient) = result;
+    print(value);
+    print(gradient.at(0));
+    print(gradient.at(1));
+}
+
+fn main() {
+    report(autodiff::grad(in_result, ones()));
+    report(autodiff::grad(in_option, ones()));
+    report(autodiff::grad(in_own_enum, ones()));
+    report(autodiff::grad(in_field, ones()));
+}

@@ -2,9 +2,8 @@ module b;
 
 use a;
 
-// Registers the derivative for `a::T2::add` from a second, non-root module
-// that only imports `a` (does not define `T2` or `add` itself). Only public
-// API of `a::T2` is used here so the pullback never touches a private field.
+// The derivative of a method of `a`, registered in a module that only imports
+// it and sees nothing private of `T2`.
 pub struct AddPullback<T: Numeric + Add + Copy, const D: int> {
     type Seed = a::T2<T, D>;
     type Gradients = (a::T2<T, D>, a::T2<T, D>);
@@ -20,5 +19,5 @@ pub struct AddPullback<T: Numeric + Add + Copy, const D: int> {
 
 #[derivative(of = a::T2::add)]
 pub fn add_derivative<T: Numeric + Add + Copy, const D: int>(x: a::T2<T, D>, y: &a::T2<T, D>) -> (a::T2<T, D>, AddPullback<T, D>) {
-    (x.add(y), AddPullback { })
+    (x.add(y), AddPullback {})
 }
