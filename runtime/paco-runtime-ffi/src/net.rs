@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use paco_runtime::{Signal, Wake};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::helpers::{PacoStr, write_str};
+use crate::helpers::{PacoStr, into_paco_bytes, write_str};
 use crate::os_error::{
     CANCELLED, CLOSED, EMPTY_HOST, INVALID_ADDRESS, INVALID_CONNECT_PORT, INVALID_PORT, INVALID_UTF8,
     NAME_NOT_RESOLVED, NEGATIVE_LENGTH, TLS_STARTED, WRITE_ZERO, code_of,
@@ -328,9 +328,12 @@ pub unsafe extern "C" fn paco_rt_tcp_accept(listener: *const *const ListenerOpaq
     unsafe { finish(accept(), out) }
 }
 
+/// The most that one read of a socket takes, however much its caller accepts.
+const READ_SIZE: usize = 64 * 1024;
+
 /// At most `max` bytes, fewer if fewer have arrived, none at end of stream.
 fn read_bytes(stream: &StreamOpaque, max: usize) -> Result<Vec<u8>, i64> {
-    let mut buf = vec![0u8; max];
+    let mut buf = vec![0u8; max.min(READ_SIZE)];
     let n = match stream.tls.get() {
         Some(tls) => tls.read(stream, &mut buf),
         None => stream.retry(Interest::Read, |mut socket| socket.read(&mut buf)),
@@ -368,7 +371,7 @@ pub unsafe extern "C" fn paco_rt_tcp_read(stream: *const *const StreamOpaque, ma
         Ok(pending)
     };
     // SAFETY: the caller guarantees `out` is the payload of a writable result.
-    unsafe { finish(read().map(|bytes| paco_bytes(&bytes)), out) }
+    unsafe { finish(read().map(into_paco_bytes), out) }
 }
 
 /// Reads at most `max` bytes as UTF-8 text; an empty result means end of
@@ -415,7 +418,7 @@ pub unsafe extern "C" fn paco_rt_tcp_read_string(
         }
     };
     // SAFETY: the caller guarantees `out` is the payload of a writable result.
-    unsafe { finish(read().map(|bytes| paco_bytes(&bytes)), out) }
+    unsafe { finish(read().map(into_paco_bytes), out) }
 }
 
 /// Writes all of `data`, suspending only the calling task.
