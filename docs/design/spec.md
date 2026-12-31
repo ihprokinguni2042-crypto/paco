@@ -445,10 +445,13 @@ struct Lexer {
 A function used as a value has one of two types, `fn(A) -> R` and
 `move fn(A) -> R`: see "Closures" below.
 
-A call can store one argument in another. When it passes a `&mut H` and `H` can
-hold a borrow, every borrow in the other arguments counts as held by the `H`
-afterwards, so `register(&mut handlers, || *r + 1)` keeps what `r` points at
-borrowed for as long as `handlers` is used (`PACO-E0602`).
+A call can store one argument in another. When it passes a `&mut H` and `H` has
+room for a borrow of what another argument is, holds or points to, the borrows in
+that argument count as held by the `H` afterwards, so
+`register(&mut handlers, || *r + 1)` keeps what `r` points at borrowed for as long
+as `handlers` is used (`PACO-E0602`). The types tell what there is room for: a
+struct whose only borrow is a `&string` never keeps a `&mut i64`. One that holds a
+function value, a `&dyn Trait` or a raw pointer has room for any borrow.
 
 ### Lifetime inference
 
@@ -621,8 +624,11 @@ Calls:
       in a captured variable or through another parameter;
     - where a function's parameter has the type `fn(&A) -> R` or
       `fn(&mut A) -> R`, with `R` a type parameter of that function, a call cannot
-      instantiate `R` with a type that holds a borrow. `fn(A) -> R` is not
-      affected: there the callee passes on a value it was given.
+      instantiate `R` with a type that holds a borrow, also when the callback
+      reaches it through other generic code, which is checked once the types are
+      known. `fn(A) -> R` is not affected: there the callee passes on a value it
+      was given. So the function may change what it lent while it still holds the
+      result: `let r = f(&mut self); self.depth -= 1; r`.
 
 Tasks:
 

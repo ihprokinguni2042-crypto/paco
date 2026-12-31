@@ -77,7 +77,7 @@ impl IntWidth {
         }
     }
 
-    fn from_name(name: &str) -> Option<IntWidth> {
+    pub fn from_name(name: &str) -> Option<IntWidth> {
         Some(match name {
             "i8" => IntWidth::I8,
             "i16" => IntWidth::I16,
@@ -433,6 +433,25 @@ impl<'a> TypedModule<'a> {
     /// How each closure captures the outer locals its body names.
     pub fn captures(&self) -> &HashMap<*const Expr, Captures> {
         &self.captures
+    }
+
+    /// The parameters of `function` that take a callback declared `fn(&A) -> R`,
+    /// with `R`, when `R` holds a borrow only if a type parameter of `function`
+    /// is one. What the callback was lent isn't in `R`: a call that gives such
+    /// a callback is refused, and so is an instance that would.
+    pub fn lending_callbacks<'f>(&self, function: &'f FnDecl) -> Vec<(&'f Param, &Type)> {
+        let own = paco_syntax::ast::generic_names(&function.generics);
+        let callback = |param| {
+            let Some(Type::Fn(lent, ret, None, ..)) = self.type_of_param(param) else { return None };
+            let mut params = HashSet::new();
+            let lends = lent.iter().any(|ty| matches!(ty, Type::Borrow { .. }))
+                && !lent.iter().any(scopes::is_lent_scope)
+                && !self.task_types.holds_borrow(ret, &mut params)
+                && !self.task_types.holds_borrow_or_fn(ret)
+                && params.iter().all(|name| own.contains(name));
+            lends.then_some((param, ret.as_ref()))
+        };
+        function.params.iter().filter_map(callback).collect()
     }
 
     /// Each closure written in a call of `scope` or `Scope::spawn`.
