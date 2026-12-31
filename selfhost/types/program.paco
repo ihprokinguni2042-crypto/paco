@@ -81,6 +81,7 @@ pub struct Program {
     traits: Map<string, TraitInfo>,
     /// By identity. A prelude trait that is not `pub` has none.
     trait_heads: Map<string, TraitHead>,
+    impls: Vec<ImplInfo>,
     /// The structs and enums the module being checked declares.
     own_types: Set<string>,
 
@@ -91,6 +92,7 @@ pub struct Program {
             enums: Map::new(),
             traits: Map::new(),
             trait_heads: Map::new(),
+            impls: Vec::new(),
             own_types: Set::new()
         };
         program.register_prelude_structs();
@@ -107,6 +109,7 @@ pub struct Program {
         program.collect_trait_heads(module_, prelude);
         let imported = program.import_type_shapes(prelude);
         program.import_traits(prelude);
+        program.import_impls(prelude);
         program.collect_types(module_, &imported);
         program.collect_traits(module_);
         program

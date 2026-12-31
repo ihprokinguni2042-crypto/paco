@@ -92,3 +92,70 @@ fn bounds<A: Eq, B: Eq<Rhs = A::Rhs>, C: Eq<i64>, D: Source, E: Source<int, Othe
 fn iterates<I: Iter<Item = (i64, string)>, J: Iter, K: x::Copy>(i: I::Item, j: J::Item) -> Option<I::Item> where J::Item: Ord {
     None
 }
+
+methods Uses<3, 4>: Shape {
+    fn area(&self) -> f64 {
+        1.0
+    }
+}
+
+methods<const N: i64> Uses<N, 5>: Shape {}
+
+methods<const N: i64> Uses<3, N>: Shape {}
+
+methods<const N: i64> Uses<N + 1, N>: Shape {}
+
+methods<T: Source<i64, Item = bool>> Holder<T, bool>: Source<(T, T::Item)> {
+    type Item = Option<T::Key>;
+    type Key = [Self; 2];
+}
+
+methods<A> Holder<A, bool>: Source<A> {}
+
+methods<A> Holder<A, char>: Source<Vec<A>> {}
+
+methods<A> Holder<Vec<A>, char>: Source<A> {}
+
+methods<T, const R: i64...> Pack<T, 1, R...>: Shape {}
+
+methods<T> Pack<T, 2>: Shape {}
+
+methods Pack<i64, 1, 2, 3>: Shape {}
+
+methods Pack<i64>: Shape {}
+
+methods Vec<fn(i64) -> bool>: Shape {}
+
+methods<A> Vec<fn(A) -> bool>: Shape {}
+
+methods Vec<move fn(i64) -> bool>: Shape {}
+
+methods i64: Shape {}
+
+methods i32: Shape {}
+
+methods []u8: Shape {}
+
+methods<const N: i64> [&mut u8; N]: Shape {}
+
+methods [&u8; 2]: Shape {}
+
+methods [&mut u8; 2]: Shape {}
+
+methods &i64: Shape {}
+
+methods (i64, i64): Shape {}
+
+methods Missing: Shape {}
+
+methods<T> T: Shape {}
+
+methods View<3>: Missing<i64> {}
+
+methods View<4>: Shape<i64> {}
+
+methods View<5>: Source<Missing> {}
+
+methods string: Display {}
+
+methods Vec<bool>: Default {}

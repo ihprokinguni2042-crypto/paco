@@ -68,19 +68,28 @@ pub fn dump_types(written: &Vec<(span::Span, types::Written)>) -> string {
         match found {
             types::Written::Type(ty) => dump_type(&mut out, ty),
             types::Written::Bound { param, bound } => {
-                out.push_str(*param + ": " + bound.id + "\n");
-                for arg in &bound.args {
-                    out.push(' ');
-                    dump_type(&mut out, arg);
-                }
-                for (name, ty) in &bound.assoc {
-                    out.push_str(" " + *name + " = ");
-                    dump_type(&mut out, ty);
-                }
+                out.push_str(param.clone());
+                dump_bound(&mut out, bound);
+            }
+            types::Written::Impl { target, bound } => {
+                out.push_str("methods " + target.name());
+                dump_bound(&mut out, bound);
             }
         }
     }
     out.to_string()
+}
+
+fn dump_bound(out: &mut StringBuf, bound: &types::Bound) {
+    out.push_str(": " + bound.id + "\n");
+    for arg in &bound.args {
+        out.push(' ');
+        dump_type(out, arg);
+    }
+    for (name, ty) in &bound.assoc {
+        out.push_str(" " + *name + " = ");
+        dump_type(out, ty);
+    }
 }
 
 fn dump_type(out: &mut StringBuf, ty: &types::Type) {

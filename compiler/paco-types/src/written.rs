@@ -5,11 +5,14 @@ use std::collections::{HashMap, HashSet};
 
 use paco_diag::Reporter;
 use paco_span::Span;
-use paco_syntax::ast::{self, AssocTypeDecl, ConstDecl, FieldDecl, FnDecl, GenericParam, Item, Module, Param, Ty};
+use paco_syntax::ast::{
+    self, AssocTypeDecl, ConstDecl, FieldDecl, FnDecl, GenericParam, Item, MethodsBlock, Module, Param, Ty,
+};
+use paco_syntax::defaults::is_default_block;
 
 use super::{
-    BOX, Bound, Program, TraitId, Type, VariantFields, declared_types, generic_substitutions, named, nominal_self_type,
-    ty_span,
+    BOX, Bound, ImplInfo, Program, TraitId, Type, VariantFields, declared_types, generic_substitutions, named,
+    nominal_self_type, ty_span,
 };
 
 /// Something a declaration writes, with its names resolved.
@@ -22,23 +25,49 @@ pub enum Written {
         args: Vec<Type>,
         assoc: Vec<(String, Type)>,
     },
+    /// `methods target: Trait<args> { type Name = Type; .. }`, which overlaps
+    /// no block before it.
+    Impl {
+        target: Type,
+        trait_id: TraitId,
+        args: Vec<Type>,
+        assoc: Vec<(String, Type)>,
+    },
 }
 
 /// Every type and every bound that the declarations of `module` write, outside
 /// function bodies, with what it stands for. A bound comes after the types of
-/// its declaration's fields or signature, at the place of its parameter.
+/// its declaration's fields or signature, at the place of its parameter. The
+/// blocks that make a type satisfy a trait come last.
 pub fn written_types(module: &Module, imports: &[(String, &Module)], reporter: &mut Reporter) -> Vec<(Span, Written)> {
-    let program = Program::of_shapes(module, imports);
+    let mut program = Program::of_shapes(module, imports);
     let mut walk = Walk { program: &program, reporter, written: Vec::new() };
     for item in &module.items {
         walk.item(item);
     }
-    walk.written
+    let mut written = walk.written;
+    for block in trait_blocks(module) {
+        let Some(info) = program.impl_header(block, true, reporter) else { continue };
+        if program.check_impl_home(&info, reporter) {
+            let ImplInfo { target, trait_id, args, assoc, span, .. } = info.clone();
+            written.push((span, Written::Impl { target, trait_id, args, assoc }));
+        }
+        program.impls.push(info);
+    }
+    written
+}
+
+/// The `methods T: Trait` blocks that `module` writes.
+fn trait_blocks(module: &Module) -> impl Iterator<Item = &MethodsBlock> {
+    module.items.iter().filter_map(|item| match item {
+        Item::Methods(block) if block.trait_ref.is_some() && !is_default_block(block) => Some(block),
+        _ => None,
+    })
 }
 
 impl Program {
     /// The first steps of `from_module_with_imports`: which types and traits
-    /// have which names, and nothing about what they can do.
+    /// have which names, and which imported types satisfy which traits.
     fn of_shapes(module: &Module, imports: &[(String, &Module)]) -> Self {
         let mut program = Self::default();
         program.register_prelude();
@@ -52,6 +81,10 @@ impl Program {
             program.import_type_shapes(imported, qualifier, &mut imported_shapes);
         }
         program.import_traits(imports);
+        for block in imports.iter().flat_map(|(_, imported)| trait_blocks(imported)) {
+            let info = program.impl_header(block, false, &mut Reporter::new());
+            program.impls.extend(info);
+        }
         program.collect_types(module, &imported_shapes, &mut Reporter::new());
         program.collect_traits(module, &mut Reporter::new());
         program
