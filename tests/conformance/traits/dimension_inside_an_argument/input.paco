@@ -1,0 +1,106 @@
+module main;
+
+use stdlib::dims;
+use holders;
+
+struct Cells<dim N> {
+    data: []f32,
+
+    fn extent(&self, axis: i64) -> i64 {
+        self.data.len()
+    }
+}
+
+struct Holder<T> {
+    other: Vec<T>,
+}
+
+// `N` isn't an argument of `Holder`, only part of one.
+methods<dim N> Holder<(Cells<N>, f32)> {
+    fn empty(witness: &Cells<N>) -> Holder<(Cells<N>, f32)> {
+        print("empty");
+        print(N);
+        Holder { other: Vec::new() }
+    }
+
+    fn show(&self) {
+        print("show");
+        print(N);
+    }
+
+    fn twice(&self) {
+        self.show();
+        self.show();
+    }
+
+    fn with<U: Display>(&self, value: U) {
+        print(value.display());
+        print(N);
+    }
+
+    fn sum(&self) -> i64 {
+        let mut total = 0;
+        for i in 0..N {
+            total = total + i;
+        }
+        total
+    }
+}
+
+// Two dimensions, one of them an argument of the type too.
+struct Pair<dim A, T> {
+    other: Vec<T>,
+}
+
+methods<dim A, dim B> Pair<A, []Cells<B>> {
+    fn both(&self) {
+        print("both");
+        print(A);
+        print(B);
+    }
+}
+
+fn pair_of<dim A, dim B>(a: &Cells<A>, b: &Cells<B>) -> Pair<A, []Cells<B>> {
+    Pair { other: Vec::new() }
+}
+
+fn through<dim N>(holder: &Holder<(Cells<N>, f32)>) {
+    holder.show();
+}
+
+fn cells(size: i64) -> Cells<Dyn> {
+    Cells { data: slice_of_zeros<f32>(size) }
+}
+
+fn run() -> Result<(), dims::DimError> {
+    let c = cells(3);
+    let n = c.dim(0);
+    let named: Cells<n> = cells(3).with_dims()?;
+    let holder = Holder::empty(&named);
+    holder.twice();
+    holder.with("with");
+    print(holder.sum());
+    through(&holder);
+
+    let fixed: Cells<4> = Cells { data: slice_of_zeros<f32>(4) };
+    let holder = Holder::empty(&fixed);
+    holder.twice();
+    print(holder.sum());
+
+    pair_of(&named, &fixed).both();
+    pair_of(&fixed, &named).both();
+
+    print("another module");
+    let c = holders::cells(5);
+    let m = c.dim(0);
+    let named: holders::Cells<m> = holders::cells(5).with_dims()?;
+    holders::of(&named).show();
+    Ok(())
+}
+
+fn main() {
+    match run() {
+        Ok(value) => print("ok"),
+        Err(error) => print(error.display()),
+    }
+}

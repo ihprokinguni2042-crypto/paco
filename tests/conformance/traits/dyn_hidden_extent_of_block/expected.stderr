@@ -1,0 +1,5 @@
+error[PACO-E0364] input.paco:40:28: `&Holder<(Cells<4>, f32)>` cannot coerce to `&dyn Show`: `Holder<(Cells<4>, f32)>` takes its extent `N` as a hidden argument
+  note: a call through `dyn` passes only the value's address and the trait's arguments
+error[PACO-E0364] input.paco:41:28: `&Holder<(Cells<4>, f32)>` cannot coerce to `&dyn Name`: `Holder<(Cells<4>, f32)>` takes its extent `N` as a hidden argument
+  note: a call through `dyn` passes only the value's address and the trait's arguments
+

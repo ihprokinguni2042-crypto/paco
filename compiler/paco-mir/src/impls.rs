@@ -41,6 +41,8 @@ pub struct ImplTable<'a> {
     impls: Vec<Impl<'a>>,
     /// Each trait's default methods, whose block is on the parameter `Self`.
     defaults: Vec<Impl<'a>>,
+    /// The blocks without a trait whose methods [`is_keyed_by_block`].
+    inner_dimension: Vec<Impl<'a>>,
     /// The methods types have outside blocks, by name.
     inherent: HashMap<String, Vec<Type>>,
     assoc_types: Vec<AssocEntry>,
@@ -134,6 +136,13 @@ pub fn method_symbol(prefix: &str, block: &MethodsBlock, method: &FnDecl) -> Opt
     Some(if bare { name } else { format!("{prefix}::{name}") })
 }
 
+/// Whether an instance of `method`, one of `block`'s, is keyed by the
+/// parameters of the block, and not by the arguments of its type. A `drop` is
+/// asked for by type and takes no dimension.
+pub fn is_keyed_by_block(block: &MethodsBlock, method: &FnDecl) -> bool {
+    is_qualified(method) || method.name != "drop" && block.has_inner_dimension()
+}
+
 /// Whether `method` is one of a qualified block, reached through its trait.
 pub fn is_qualified(method: &FnDecl) -> bool {
     method.name.starts_with('<')
@@ -161,6 +170,14 @@ impl<'a> ImplTable<'a> {
                     prefix: (*prefix).to_string(),
                 });
             }
+            table.inner_dimension.extend(typed.inner_dimension_blocks().iter().map(|(target, block)| Impl {
+                trait_id: String::new(),
+                known: false,
+                target: names.ty(target),
+                args: Vec::new(),
+                block,
+                prefix: (*prefix).to_string(),
+            }));
             for (target, method) in typed.own_methods() {
                 table.inherent.entry(method.clone()).or_default().push(names.ty(target));
             }
@@ -209,6 +226,24 @@ impl<'a> ImplTable<'a> {
     ) -> Option<Callee<'a>> {
         let (info, bound) = self.block(names, ty, trait_id, args)?;
         info.callee(method, &bound)
+    }
+
+    /// The `method` of `ty` that `symbol` names, when it has no trait and
+    /// [`is_keyed_by_block`]. Two modules can add a method of one name to `ty`.
+    pub(crate) fn inner_dimension(
+        &self,
+        names: Names<'_>,
+        ty: &Type,
+        method: &str,
+        symbol: &str,
+    ) -> Option<Callee<'a>> {
+        self.inner_dimension.iter().filter(|_| method != "drop").find_map(|info| {
+            info.function(method)?;
+            let mut bound = HashMap::new();
+            paco_types::match_types(&info.target, ty, &mut bound, &|a, b| self.same(names, a, b))
+                .then(|| info.callee(method, &bound))?
+                .filter(|callee| callee.symbol == symbol)
+        })
     }
 
     /// The block that makes `ty` satisfy `trait_id<args>`, and its parameters.
@@ -274,6 +309,12 @@ impl<'a> ImplTable<'a> {
             info.block.methods.iter().any(|own| ast::base_method_name(&own.name) == method)
                 && paco_types::match_types(&info.target, ty, &mut HashMap::new(), &|a, b| self.same(names, a, b))
         })
+    }
+
+    /// The block's type arguments in [`Self::inner_dimension`].
+    pub fn inner_dimension_args(&self, ty: &Type, method: &str, symbol: &str) -> Option<Vec<Type>> {
+        let names = Names { prefix: "", own_types: &HashSet::new() };
+        Some(self.inner_dimension(names, ty, method, symbol)?.args)
     }
 
     /// `method` of `ty`'s block for the prelude's or `stdlib::autodiff`'s trait

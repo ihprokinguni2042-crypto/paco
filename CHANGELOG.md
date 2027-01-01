@@ -134,6 +134,13 @@ prints it.
 
 ### Fixed
 
+- A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of
+  `N`. It got `-1` when `N` was only known at run time
+  ([#796](https://github.com/pacolang/paco/issues/796)).
+- An associated call finds the arguments of its type from those of the call.
+  `Pair::flip(&a, &b)`, which returns a `Pair<B, A>`, had `A` and `B` the other way round,
+  and one that returns another type crashed the compiler
+  ([#797](https://github.com/pacolang/paco/issues/797)).
 - A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
   of the value it was called on, and no longer that of a copy that is gone
   ([#734](https://github.com/pacolang/paco/issues/734)).

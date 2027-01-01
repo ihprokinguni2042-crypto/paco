@@ -1,0 +1,11 @@
+use shared;
+
+use a;
+
+use b;
+
+fn main() {
+    let h: shared::Holder<shared::Cells<4>> = shared::Holder { value: shared::Cells { data: slice_of_zeros<f32>(4) } };
+    print(a::run(&h));
+    print(b::run(&h));
+}
