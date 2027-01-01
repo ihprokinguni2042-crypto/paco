@@ -62,6 +62,9 @@ prints it.
   place of 3.7 s ([#715](https://github.com/pacolang/paco/issues/715)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
+- A value that goes into a channel wakes one of the tasks that wait for it, the first, and
+  not all of them. Receiving from 4,000 tasks that wait to send takes 113 ms in place of
+  670 ([#741](https://github.com/pacolang/paco/issues/741)).
 - Reading a file needs its size in memory once, not twice. One read of a socket returns at
   most 64 KiB, even when `max` is more
   ([#742](https://github.com/pacolang/paco/issues/742)).
