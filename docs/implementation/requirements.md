@@ -26,7 +26,7 @@ and **MAY** (optional/future), RFC-style.
 - Full static checking: types, ownership, borrowing, match exhaustiveness.
 - Dual backend: a fast dev backend (Cranelift) and an optimizing one (LLVM).
 - Embedded runtime: M:N task scheduler, channels.
-- Tools: `fmt`, `test`, `build`, `doc`.
+- Tools: `fmt`, `test`, `build`.
 - Dependency fetching: resolve `paco.mod` dependencies from their git URLs
   pinned to tags, with a lock file (§3.11).
 - FFI through the C ABI: `extern`, `unsafe` and raw pointers
@@ -246,7 +246,6 @@ compiler that covers more of the language.
 ### Phase 11 — Tooling (parallel to the phases above when possible)
 - `paco fmt` (canonical formatter — can start early, in Phase 2).
 - `paco test` (runner with `#[test]`, `#[bench]`, `#[should_panic]`).
-- `paco doc`.
 - **Deliverable:** a complete developer experience.
 
 ### Phase 12 — Standard library (ongoing)

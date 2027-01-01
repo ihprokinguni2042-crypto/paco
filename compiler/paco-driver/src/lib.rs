@@ -60,9 +60,7 @@ pub struct Cli {
 pub enum Commands {
     /// Creates `<name>/` holding a `paco.mod` for module `<name>` and a
     /// `main.paco` that `paco run` builds and runs.
-    New {
-        name: String,
-    },
+    New { name: String },
     Build {
         path: Option<PathBuf>,
         #[arg(long)]
@@ -136,7 +134,6 @@ pub enum Commands {
         #[arg(long)]
         write: bool,
     },
-    Doc,
     /// Removes what `paco build` wrote for `path`; `--cache` empties the
     /// build cache instead.
     Clean {
@@ -145,9 +142,7 @@ pub enum Commands {
         cache: bool,
     },
     /// Prints what a diagnostic code means, its cause and its fix.
-    Explain {
-        code: String,
-    },
+    Explain { code: String },
     /// Prints the guide to writing Paco: an overview, or one of its topics.
     Guide {
         /// A topic the overview lists, such as `ownership`.
@@ -177,9 +172,7 @@ pub enum Commands {
     },
     /// Prints the type of every `let` that has dimensions, and where each
     /// dimension name was bound.
-    Shapes {
-        file: PathBuf,
-    },
+    Shapes { file: PathBuf },
     /// Reads `paco.mod` and fetches (or reuses an already-cached copy of)
     /// every dependency it declares, writing `paco.lock`.
     Get {
@@ -625,7 +618,6 @@ fn run_command(cli: Cli) -> Result<DriverOutput, String> {
             test_command(path, filter, backend.unwrap_or(BackendChoice::Cranelift), bench)
         }
         Commands::Fmt { file, write } => format_file(file, write),
-        Commands::Doc => not_implemented("doc"),
         Commands::Clean { path, cache } => clean(path, cache),
         Commands::Get { path } => run_get(path),
         Commands::New { name } => run_new(&name),
@@ -5012,10 +5004,6 @@ fn test_case_object(case: &TestCaseReport) -> serde_json::Value {
     }
     object["duration_ns"] = json!(case.duration_ns);
     object
-}
-
-fn not_implemented(name: &str) -> Result<DriverOutput, String> {
-    Err(format!("subcommand `{name}` is not implemented"))
 }
 
 #[cfg(test)]

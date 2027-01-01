@@ -67,9 +67,6 @@ paco clean --cache          empty the build cache
 paco --version              print the version (compiler, runtime and stdlib share it)
 ```
 
-`paco doc` (documentation from `///` comments) is planned, not in the first
-beta: the subcommand reports that it is not implemented.
-
 `paco run` keeps binaries in a build cache keyed by every input's content:
 `PACO_CACHE`, else `$XDG_CACHE_HOME/paco`, else `~/.cache/paco`. A panic
 prints `panic at <file>:<line>:<column>: <message>` on stderr and exits with

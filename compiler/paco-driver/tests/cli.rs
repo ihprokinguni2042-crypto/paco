@@ -10,8 +10,8 @@ fn cli_exposes_core_subcommands() {
     assert_eq!(
         names,
         vec![
-            "new", "build", "check", "run", "test", "fmt", "doc", "clean", "explain", "guide", "lsp", "query",
-            "rename", "shapes", "get", "mod", "fix"
+            "new", "build", "check", "run", "test", "fmt", "clean", "explain", "guide", "lsp", "query", "rename",
+            "shapes", "get", "mod", "fix"
         ]
     );
 }
@@ -367,7 +367,8 @@ fn every_command_but_run_follows_the_json_contract() {
     let bare = root.join("bare");
     std::fs::create_dir(&bare).expect("create a directory");
     assert!(paco_json(&bare, &["mod", "init", "bare"], 0).0.is_empty());
-    assert_eq!(paco_json(dir, &["doc"], 1).0[0]["type"], "error");
+    // A command that doesn't exist, such as the `doc` that was never written.
+    assert_eq!(paco(dir, &["doc"]).0, Some(2));
 }
 
 #[test]

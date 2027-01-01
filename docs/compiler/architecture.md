@@ -220,7 +220,7 @@ subtleties matter to the architecture:
   `'` is a char literal, otherwise it is a lifetime token.
 - **Newlines are not significant.** Statements end in `;` (spec §2). Newlines
   are skipped trivia; comments are skipped trivia attached to the following
-  token (for `paco doc` and `paco fmt`).
+  token (for `paco fmt`).
 
 **Error policy.** Lexical errors (invalid character, unterminated string) emit a
 diagnostic and produce an `Error` token. Lexing never aborts. This is what
@@ -1582,7 +1582,7 @@ The phases of `requirements.md` §4 map onto the crates above as follows.
 | 8     | Runtime: scheduler, channels, `select`, `iter`.           | `runtime/`, plus MIR support for `spawn`/channels.         |
 | 9     | `comptime` (full), `#[derive]`.                             | `paco-comptime` (MIR interpreter), `paco-driver` (derive expansion). |
 | 10    | LLVM backend for `--release`, cross-compilation.          | `paco-codegen-llvm`, `paco-link` (target selection).       |
-| 11    | `paco fmt`, `paco test`, `paco doc`, LSP.                 | `paco-driver` (subcommands), `paco-syntax` (trivia).       |
+| 11    | `paco fmt`, `paco test`, LSP.                             | `paco-driver` (subcommands), `paco-syntax` (trivia).       |
 | 12    | Standard library (`stdlib/`).                                   | (in Paco, not Rust.)                                       |
 | 13    | Shapes; native reverse-mode autodiff in every build mode (tensors live in `github.com/pacolang/tensor`). | `paco-types` (const generic unification, `Differentiable`, `#[derivative]`), `paco-mir` (autodiff transform, [RFC 0021, automatic differentiation](https://github.com/pacolang/rfcs/blob/main/text/0021-automatic-differentiation.md)), `runtime/` (tape). |
 | 14    | GPU: PTX/SPIR-V codegen. **Largest and riskiest.**        | a third `paco-codegen-*` crate; `paco-mir` (address spaces). |
