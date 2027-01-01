@@ -1,0 +1,18 @@
+module main;
+
+enum E {
+    A(i64),
+    B,
+}
+
+methods E {
+    fn peek(&self) {
+        let mut go = || { match self { E::A(n) => { *n += 5; } E::B => {} } };
+        go();
+    }
+}
+
+fn main() {
+    let e = E::A(1);
+    e.peek();
+}

@@ -1,0 +1,23 @@
+module main;
+
+enum E {
+    A(i64),
+    B,
+}
+
+methods E {
+    fn show(&self) {
+        match self { E::A(n) => print(n), E::B => {} }
+    }
+
+    fn bump(&mut self) {
+        let mut go = || { match self { E::A(n) => { *n += 5; } E::B => {} } };
+        self.show();
+        go();
+    }
+}
+
+fn main() {
+    let mut e = E::A(1);
+    e.bump();
+}

@@ -196,6 +196,11 @@ prints it.
 - A borrow of a temporary in a tuple pattern, as in `let (q, _) = (&("i" + "j"), 1);`, is
   `PACO-E0601`. It compiled and read freed memory
   ([#812](https://github.com/pacolang/paco/issues/812)).
+- A `match` in a closure can change a place that a `&mut` leads to, as outside of a
+  closure: `match self` in a `&mut self` method, and `match self.field`, `match v[i]` or
+  `match param.field` behind one. It was `PACO-E0307`. Such a closure now borrows the
+  value exclusively, even when it only reads it
+  ([#837](https://github.com/pacolang/paco/issues/837)).
 - When a program and a module it imports have a type of the same name, a method of the
   imported one can't return a borrow unseen: the program compiled and read freed memory
   ([#812](https://github.com/pacolang/paco/issues/812)).
