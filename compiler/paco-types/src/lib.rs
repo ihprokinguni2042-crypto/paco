@@ -5556,6 +5556,7 @@ fn leaves_open(expr: &Expr, program: &Program, context: &FunctionContext<'_>) ->
     let open = |part: &Expr| leaves_open(part, program, context);
     match expr {
         Expr::Block(block) | Expr::Unsafe(block, _) => block.tail.as_deref().is_some_and(open),
+        Expr::Comptime { expr, .. } => open(expr),
         Expr::If { then_branch, else_branch, .. } => {
             then_branch.tail.as_deref().is_some_and(open) || else_branch.as_deref().is_some_and(open)
         }
@@ -5849,11 +5850,12 @@ fn infer_expr_uncached(
         }
         Expr::Spawn { expr, .. } => infer_spawn(expr, program, context, reporter),
         Expr::Select { arms, default, span } => infer_select(arms, default.as_ref(), *span, program, context, reporter),
-        Expr::Comptime { expr, .. } => {
+        Expr::Comptime { expr: block, .. } => {
+            named::forward_hint(expr, block, context);
             let was_comptime = context.in_comptime;
             context.in_comptime = true;
             let loops = std::mem::take(&mut context.loops);
-            let ty = infer_expr(expr, program, context, reporter);
+            let ty = infer_expr(block, program, context, reporter);
             context.in_comptime = was_comptime;
             context.loops = loops;
             ty
@@ -12385,6 +12387,7 @@ fn refine_branch(program: &Program, expr: &Expr, target: &Type) {
 
 fn refine_children(program: &Program, expr: &Expr, target: &Type) {
     match expr {
+        Expr::Comptime { expr, .. } => refine_branch(program, expr, target),
         Expr::Block(block) | Expr::Unsafe(block, _) => {
             if let Some(tail) = &block.tail {
                 refine_branch(program, tail, target);

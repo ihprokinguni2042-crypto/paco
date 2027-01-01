@@ -607,6 +607,7 @@ pub(crate) fn set_hint(expr: &Expr, ty: Type, context: &mut FunctionContext<'_>)
             | Expr::Try { .. }
             | Expr::Block(_)
             | Expr::Unsafe(..)
+            | Expr::Comptime { .. }
             | Expr::Literal(Literal::Int(_) | Literal::Float(_), _)
             | Expr::Unary { op: UnaryOp::Neg, .. }
             | Expr::Binary { .. }
