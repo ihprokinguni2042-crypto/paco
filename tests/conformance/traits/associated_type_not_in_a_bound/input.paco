@@ -1,0 +1,59 @@
+trait Source {
+    type Item;
+    fn get(&self) -> Self::Item;
+}
+trait Wrong { fn wrong(&self, x: Self::Nope); }
+
+struct Line {
+    at: i64,
+    type Item = i64;
+    fn get(&self) -> Self::Item { self.at }
+    fn own(&self, x: Self::Nope) {}
+}
+
+struct Held<T> { item: T::Nope }
+enum Either<T> { One(T::Nope) }
+trait Shown<T: Source> { type Out; fn show<U: Source<Item = T::Item>>(&self, x: T::Item, y: U::Item) -> Self::Out; }
+struct Kept<T: Source, U: Source<Item = T::Item>> { from: T, item: T::Item, other: U }
+enum Maybe<T: Source> { Got(T::Item), Nothing }
+
+struct Again<T: Source> { type Item = T::Item; from: T, fn get(&self) -> T::Item { self.from.get() } }
+struct Never<T: Source> { type Item = T::Nope; from: T, fn get(&self) -> i64 { 1 } }
+
+trait Into<T> { fn into(&self) -> T; }
+struct Wrap<T> { from: T }
+struct Pair<A, B> { a: A, b: B }
+methods<T: Source> Wrap<T>: Into<T::Item> { fn into(&self) -> T::Item { self.from.get() } }
+methods<T: Source> Pair<T::Nope, T> { fn none(&self) {} }
+methods<T: Source> Pair<T, T::Item> { fn both(&self) -> T::Item { self.a.get() } }
+methods<T: Source> Pair<T, T>: Into<T::Nope> { fn into(&self) -> i64 { 1 } }
+
+fn no_bound<T>(x: T::Nope) {}
+fn other_bound<T: Clone>(x: T::Nope) {}
+fn in_the_body<T: Source>(x: T) { let y: T::Nope = x.get(); }
+
+fn bound<T: Source>(x: T) -> T::Item { let y: T::Item = x.get(); y }
+fn fixed<T: Source<Item = i64>>(x: &T) -> T::Item { x.get() }
+fn nested<T: Iter>(x: T) -> Option<T::Item> where T::Item: Clone { x.last() }
+fn two<T: Source, U: Source<Item = T::Item>>(x: &T, y: &U) -> T::Item { y.get() }
+
+// A bound may name `Self`, and a definition another one, in either order.
+
+trait Sink<T: Source<Item = Self>> { fn put(&self, x: T::Item); }
+struct Num { n: i64 }
+struct Echo { type Item = Num; fn get(&self) -> Num { Num { n: 1 } } }
+methods Num: Sink<Echo> { fn put(&self, x: string) {} }
+
+trait Give { type Output; fn give(&self) -> Self::Output; }
+struct Held2<T> { from: T }
+methods<T: Source<Item = Self>> Held2<T>: Give { type Output = T::Item; fn give(&self) -> string { "" } }
+
+struct Chain<T, U, V> { t: T, u: U, v: V }
+methods<T: Source<Item = U::Item>, U: Source<Item = V::Item>, V: Source<Item = Self>> Chain<T, U, V>: Give { type Output = T::Item; fn give(&self) -> string { "" } }
+
+trait Two { type A; type B; fn second(&self) -> Self::B; }
+struct Later { n: i64 }
+methods Later: Two { type B = Self::A; type A = i64; fn second(&self) -> i64 { self.n } }
+struct Own { n: i64, type B = Self::A; type A = i64; fn second(&self) -> Self::B { self.n } }
+
+fn main() { print(bound(Again { from: Line { at: 1 } })); }

@@ -193,6 +193,8 @@ prints it.
   ([#815](https://github.com/pacolang/paco/issues/815)).
 - `self = value` in a method that takes `&mut self` writes the value. It did nothing
   ([#735](https://github.com/pacolang/paco/issues/735)).
+- `T::Nope` is an error (`PACO-E0349`) when no bound of `T` has an associated type `Nope`. The
+  parameter took a value of any type ([#729](https://github.com/pacolang/paco/issues/729)).
 - A limit on address space, such as `ulimit -v`, no longer gives an internal compiler
   error: `paco` says how much it needs, and a release build of it needs 128 MiB of stack
   in place of 1 GiB ([#748](https://github.com/pacolang/paco/issues/748)).

@@ -122,13 +122,13 @@ pub methods Program {
             Some(trait_ref) => trait_ref,
             None => return None,
         };
-        let mut scope = scope_of(&block.generics);
+        let mut scope = self.params_scope(&block.generics);
         let target = self.ty_from_ast(&block.target, &scope, reporter);
         if !can_have_methods(&target) {
             report_impl_target(&target, block.target.span(), own, reporter);
             return None;
         }
-        scope.bind("Self", target.clone());
+        self.bind_self(&block.generics, target.clone(), &block.assoc_types, &mut scope);
         let written = match written_bound(trait_ref) {
             Some(written) => written,
             None => {
@@ -163,11 +163,6 @@ pub methods Program {
         if args.len() != expected || has_error(&args) {
             return None;
         }
-        let mut params: Vec<&ast::GenericParam> = Vec::new();
-        for param in &block.generics {
-            params.push(param);
-        }
-        self.bind_projections(&params, &mut scope);
         let mut assoc: Vec<(string, Type)> = Vec::new();
         for decl in &block.assoc_types {
             if let Some(ty) = &decl.default {

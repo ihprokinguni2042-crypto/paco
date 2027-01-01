@@ -1774,7 +1774,7 @@ impl Program {
                 }
                 Item::Methods(block) if block.trait_ref.is_some() => self.collect_impl(block, false, reporter),
                 Item::Methods(block) => {
-                    let env = generic_substitutions(&ast::generic_names(&block.generics));
+                    let env = self.params_env(&block.generics);
                     let target_ty = self.ty_from_ast(&block.target, &env, reporter);
                     if let Some(type_name) = target_type_name(&target_ty)
                         && !(type_name == BOX && self.own_types.contains(BOX))
@@ -1810,7 +1810,7 @@ impl Program {
                 Item::Struct(decl) => (Some(decl.name.clone()), decl.consts.as_slice()),
                 Item::Enum(decl) => (Some(decl.name.clone()), decl.consts.as_slice()),
                 Item::Methods(block) if !block.consts.is_empty() => {
-                    let env = generic_substitutions(&ast::generic_names(&block.generics));
+                    let env = self.params_env(&block.generics);
                     let target = self.ty_from_ast(&block.target, &env, &mut Reporter::new());
                     let Some(owner) = target_type_name(&target) else { continue };
                     (Some(owner), block.consts.as_slice())
@@ -1869,7 +1869,7 @@ impl Program {
         method: &FnDecl,
         reporter: &mut Reporter,
     ) -> FunctionSig {
-        let env = generic_substitutions(&ast::generic_names(owner.params));
+        let env = self.self_env(owner.params, owner.self_ty.clone(), owner.assoc_types);
         let assoc: Vec<(String, Type)> = declared_assoc(owner.assoc_types)
             .iter()
             .map(|(name, ty)| (name.clone(), self.ty_from_ast(ty, &env, &mut Reporter::new())))
@@ -2712,7 +2712,7 @@ impl Program {
                 Item::Struct(decl) => (Some(decl.name.clone()), decl.consts.as_slice()),
                 Item::Enum(decl) => (Some(decl.name.clone()), decl.consts.as_slice()),
                 Item::Methods(block) if !block.consts.is_empty() => {
-                    let generics = generic_substitutions(&ast::generic_names(&block.generics));
+                    let generics = self.params_env(&block.generics);
                     let target_ty = self.ty_from_ast(&block.target, &generics, reporter);
                     let Some(type_name) = target_type_name(&target_ty) else { continue };
                     (Some(type_name), block.consts.as_slice())
@@ -3037,10 +3037,10 @@ impl Program {
     /// The signature of each method of `decl`. Every trait must be declared
     /// by now, since a signature may name any of them as `&dyn Trait`.
     fn trait_method_sigs(&self, decl: &ast::TraitDecl, reporter: &mut Reporter) -> HashMap<String, FunctionSig> {
-        let generics = ast::generic_names(&decl.generics);
+        let env = self.trait_env(decl);
         decl.methods
             .iter()
-            .map(|method| (method.name.clone(), self.trait_method_sig(method, &generics, reporter)))
+            .map(|method| (method.name.clone(), self.trait_method_sig(method, env.clone(), reporter)))
             .collect()
     }
 
@@ -3068,15 +3068,11 @@ impl Program {
     fn trait_method_sig(
         &self,
         method: &FnSignature,
-        trait_generics: &[String],
+        mut env: HashMap<String, Type>,
         reporter: &mut Reporter,
     ) -> FunctionSig {
-        let mut env = HashMap::new();
-        env.insert("Self".to_string(), Type::Generic("Self".to_string()));
-        for generic in trait_generics.iter().chain(ast::generic_names(&method.generics).iter()) {
-            env.insert(generic.clone(), Type::Generic(generic.clone()));
-        }
-        env.extend(self.projections(&self.resolve_bounds(&method.generics, &env), &env, None));
+        env.extend(generic_substitutions(&ast::generic_names(&method.generics)));
+        self.declare_projections(&method.generics, &mut env);
         let receiver = method.params.first().and_then(receiver_from_param);
         let body_params = method
             .params
@@ -3205,7 +3201,7 @@ impl Program {
                     }
                 }
                 Item::Trait(decl) => {
-                    let env = self.self_env(&decl.generics, Type::Generic("Self".to_string()), &[]);
+                    let env = self.trait_env(decl);
                     self.check_params_declared(&[], &decl.generics, &env, reporter);
                     self.check_bounds_declared(decl.assoc_types.iter().map(|assoc| &assoc.bounds), &env, reporter);
                     for method in &decl.methods {
@@ -3213,7 +3209,7 @@ impl Program {
                     }
                 }
                 Item::Methods(block) => {
-                    let env = generic_substitutions(&ast::generic_names(&block.generics));
+                    let env = self.params_env(&block.generics);
                     let target = self.ty_from_ast(&block.target, &env, &mut quiet);
                     let env = self.self_env(&block.generics, target, &block.assoc_types);
                     self.check_params_declared(&[], &block.generics, &env, reporter);
@@ -3234,16 +3230,83 @@ impl Program {
         assoc_types: &[ast::AssocTypeDecl],
     ) -> HashMap<String, Type> {
         let mut env = generic_substitutions(&ast::generic_names(params));
-        env.insert("Self".to_string(), self_ty);
-        let own: Vec<_> = assoc_types
-            .iter()
-            .filter_map(|decl| {
-                let ty = self.ty_from_ast(decl.default.as_ref()?, &env, &mut Reporter::new());
-                Some((format!("Self::{}", decl.name), ty))
-            })
-            .collect();
-        env.extend(own);
+        self.declare_self(&mut env, params, self_ty, assoc_types);
         env
+    }
+
+    /// Adds to `env`, which has the parameters, what `Self` and each `Self::Name`
+    /// of `assoc_types` are, and the projections of `params` again, since a bound
+    /// may name any of them. A definition may name another, wherever it is.
+    pub(crate) fn declare_self(
+        &self,
+        env: &mut HashMap<String, Type>,
+        params: &[ast::GenericParam],
+        self_ty: Type,
+        assoc_types: &[ast::AssocTypeDecl],
+    ) {
+        env.insert("Self".to_string(), self_ty);
+        let defined: Vec<(String, &Ty)> = assoc_types
+            .iter()
+            .filter_map(|decl| Some((format!("Self::{}", decl.name), decl.default.as_ref()?)))
+            .collect();
+        env.extend(defined.iter().map(|(name, _)| (name.clone(), Type::Generic(name.clone()))));
+        self.declare_projections(params, env);
+        // Each round follows one more definition that names another.
+        for _ in 0..defined.len() {
+            for (name, ty) in &defined {
+                let ty = self.ty_from_ast(ty, env, &mut Reporter::new());
+                if may_bind(env, name, &ty) {
+                    env.insert(name.clone(), ty);
+                }
+            }
+            self.declare_projections(params, env);
+        }
+    }
+
+    /// What `Self`, each `Self::Name` and the parameters of a trait are in it.
+    pub(crate) fn trait_env(&self, decl: &ast::TraitDecl) -> HashMap<String, Type> {
+        let mut env = generic_substitutions(&ast::generic_names(&decl.generics));
+        env.insert("Self".to_string(), Type::Generic("Self".to_string()));
+        env.extend(decl.assoc_types.iter().map(|assoc| {
+            let name = format!("Self::{}", assoc.name);
+            (name.clone(), Type::Generic(name))
+        }));
+        self.declare_projections(&decl.generics, &mut env);
+        env
+    }
+
+    /// What each parameter, and each `P::Name` that its bounds give it, is in a
+    /// declaration with `params`.
+    pub(crate) fn params_env(&self, params: &[ast::GenericParam]) -> HashMap<String, Type> {
+        let mut env = generic_substitutions(&ast::generic_names(params));
+        self.declare_projections(params, &mut env);
+        env
+    }
+
+    /// Adds `P::Name` to `env` for each associated type that the bounds of
+    /// `params` give a parameter.
+    pub(crate) fn declare_projections<'p>(
+        &self,
+        params: impl IntoIterator<Item = &'p ast::GenericParam>,
+        env: &mut HashMap<String, Type>,
+    ) {
+        let params: Vec<&ast::GenericParam> = params.into_iter().collect();
+        let mut rounds = 0;
+        loop {
+            // Each parameter stands for itself and `resolve_bounds` has read `env`,
+            // so there is nothing left to substitute.
+            let bounds = self.resolve_bounds(params.iter().copied(), env);
+            let mut found = self.projections(&bounds, &HashMap::new(), None);
+            // A bound may fix one projection to another, which a round later reads.
+            let chain = found.len();
+            found.retain(|(name, ty)| may_bind(env, name, ty));
+            let settled = found.iter().all(|(name, ty)| env.get(name) == Some(ty));
+            env.extend(found);
+            rounds += 1;
+            if settled || rounds > chain {
+                break;
+            }
+        }
     }
 
     fn check_params_declared(
@@ -3255,6 +3318,7 @@ impl Program {
     ) {
         let mut env = outer.clone();
         env.extend(generic_substitutions(&ast::generic_names(params)));
+        self.declare_projections(params, &mut env);
         let previous = named::set_rigid(named::dim_param_names(owner.iter().chain(params)));
         self.check_bounds_declared(params.iter().map(|param| &param.bounds), &env, reporter);
         named::set_rigid(previous);
@@ -3540,7 +3604,7 @@ impl Program {
         for item in &module.items {
             match item {
                 Item::Struct(decl) => {
-                    let env = generic_substitutions(&ast::generic_names(&decl.generics));
+                    let env = self.params_env(&decl.generics);
                     let fields: Vec<(String, Type, Span)> = decl
                         .fields
                         .iter()
@@ -3559,7 +3623,7 @@ impl Program {
                     self.check_repr_has_no_drop(&decl.name, &decl.methods, reporter);
                 }
                 Item::Enum(decl) => {
-                    let env = generic_substitutions(&ast::generic_names(&decl.generics));
+                    let env = self.params_env(&decl.generics);
                     let mut payloads = Vec::new();
                     for variant in &decl.variants {
                         match &variant.fields {
@@ -3684,7 +3748,7 @@ impl Program {
     }
 
     fn collect_extension_methods(&mut self, block: &MethodsBlock, home: Option<bool>, reporter: &mut Reporter) {
-        let env = generic_substitutions(&ast::generic_names(&block.generics));
+        let env = self.params_env(&block.generics);
         let target_ty = self.ty_from_ast(&block.target, &env, reporter);
         let Some(target_name) = target_type_name(&target_ty) else {
             reporter.push(Diagnostic::error(
@@ -3943,11 +4007,10 @@ impl Program {
         {
             ty.clone()
         } else if path.len() == 2 && generics.contains_key(&path[0]) {
-            // An associated-type projection (`Self::Output`, `T::Item`) on a
-            // generic/`Self` parameter already in scope: not resolved to a
-            // concrete binding here (that happens at instantiation), just a
-            // distinct, stable name a trait-bound method signature or body
-            // can refer to and later unify against.
+            // The projections that the bounds in scope allow are in `generics`.
+            let message = format!("`{}` has no associated type `{}`", path[0], path[1]);
+            reporter.push(Diagnostic::error("PACO-E0349", span, message));
+            // A signature is also read without its scope, and its names bound later.
             Type::Generic(format!("{}::{}", path[0], path[1]))
         } else if let Some(info) = self.structs.get(&key) {
             if !info.generics.is_empty() && !allow_omitted {
@@ -4963,8 +5026,7 @@ fn check_derived_function(
 }
 
 fn check_methods_block(block: &MethodsBlock, program: &Program, reporter: &mut Reporter) {
-    let target_ty =
-        program.ty_from_ast(&block.target, &generic_substitutions(&ast::generic_names(&block.generics)), reporter);
+    let target_ty = program.ty_from_ast(&block.target, &program.params_env(&block.generics), reporter);
     if block.trait_ref.is_some() && !program.is_collected(block) {
         return;
     }
@@ -11419,6 +11481,50 @@ fn own_omitted_params(written: &Ty, ty: Type, substitutions: &mut HashMap<String
     let ty = substitute_generics(&ty, &own);
     substitutions.extend(own);
     ty
+}
+
+/// How many types one projection may stand for. Bounds that fix each to a pair
+/// of the next double it at every link.
+const PROJECTION_LIMIT: usize = 4096;
+
+/// Whether `env` may take `ty` for the projection `name`. A definition that
+/// holds its own name, as `T::Item = (T::Item, T::Item)`, is followed once:
+/// each time after would double its size.
+fn may_bind(env: &HashMap<String, Type>, name: &str, ty: &Type) -> bool {
+    if size_of_type(ty) > PROJECTION_LIMIT {
+        return false;
+    }
+    match env.get(name) {
+        None => true,
+        Some(Type::Generic(own)) if own == name => true,
+        Some(_) => !holds_name(ty, name),
+    }
+}
+
+/// How many types `ty` is made of.
+fn size_of_type(ty: &Type) -> usize {
+    let parts = match ty {
+        Type::Struct(_, args) | Type::Enum(_, args) | Type::Tuple(args) | Type::Array(args) | Type::Pack(args) => {
+            args.iter().map(size_of_type).sum()
+        }
+        Type::Slice(ty) | Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => size_of_type(ty),
+        Type::Fn(params, ret, ..) => params.iter().chain([ret.as_ref()]).map(size_of_type).sum(),
+        _ => 0,
+    };
+    parts + 1
+}
+
+/// Whether `ty` has the parameter or projection `name`.
+fn holds_name(ty: &Type, name: &str) -> bool {
+    match ty {
+        Type::Generic(other) => other == name,
+        Type::Struct(_, args) | Type::Enum(_, args) | Type::Tuple(args) | Type::Array(args) | Type::Pack(args) => {
+            args.iter().any(|arg| holds_name(arg, name))
+        }
+        Type::Slice(ty) | Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => holds_name(ty, name),
+        Type::Fn(params, ret, ..) => params.iter().chain([ret.as_ref()]).any(|ty| holds_name(ty, name)),
+        _ => false,
+    }
 }
 
 fn generic_substitutions(generics: &[String]) -> HashMap<String, Type> {
