@@ -1,0 +1,25 @@
+module main;
+
+// An argument that changes a value and then borrows it again, while the
+// receiver or an earlier argument holds a borrow of the old value.
+
+struct Item {
+    text: string,
+    fn same(&self, other: &Item) -> bool { self.text.eq(&other.text) }
+}
+fn mk() -> string { "a" + "b" }
+fn same(a: &string, b: &string) -> bool { a.eq(b) }
+fn pair(a: &mut string, b: i64) { *a = "x" + b.display(); }
+
+fn argument() { let mut s = mk(); print(same(&s, { s = mk(); &s })); }
+fn native_receiver() { let mut s = mk(); print(s.eq({ s = mk(); &s })); }
+fn receiver() { let mut i = Item { text: mk() }; print(i.same({ i = Item { text: mk() }; &i })); }
+fn moved() { let s = mk(); print(same(&s, { let t = s; &"" })); }
+fn allowed() {
+    let mut s = mk(); let r = &s;
+    print(same(&s, &s)); print(same(r, r)); print(same(r, &s)); print(s.eq(&s)); print(s.eq(r));
+    print(same({ s = mk(); &s }, &s)); print(same({ s = mk(); &s }, { let n = s.clone(); &s }));
+    pair(&mut s, 1);
+    let i = Item { text: mk() }; print(i.same(&i));
+}
+fn main() { allowed(); }

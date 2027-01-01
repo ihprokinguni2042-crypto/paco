@@ -1,0 +1,42 @@
+module main;
+
+use stdlib::string;
+
+// `a[i].m(x)` runs `i`, then borrows the element, then runs `x`.
+
+struct Item {
+    text: string,
+
+    fn read(&self, other: &mut [Item; 1]) -> i64 { other[0].text = "changed"; self.text.len() }
+    fn grow(&mut self, other: &mut [Item; 1]) { other[0].text = "changed"; self.text = "x"; }
+    fn len(&self) -> i64 { self.text.len() }
+    fn clear(&mut self) { self.text = ""; }
+}
+fn item() -> Item { Item { text: "a" + "b" } }
+
+fn lent_to_an_argument() {
+    let mut a = [item()]; let mut b = [item()]; let mut r = &mut b;
+    print(a[{ r = &mut a; 0 }].read(r));
+}
+fn lent_to_an_argument_of_mut_self() {
+    let mut a = [item()]; let mut b = [item()]; let mut r = &mut b;
+    a[{ r = &mut a; 0 }].grow(r);
+}
+fn lent_past_the_call() {
+    let mut a = [item()]; let mut b = [item()]; let mut r = &mut b;
+    print(a[{ r = &mut a; 0 }].len()); r[0].clear();
+}
+fn moved() { let mut a = [item()]; a[{ let b = a; 0 }].clear(); }
+fn in_a_nested_index() {
+    let mut a = [[item()]]; let mut b = [item()]; let mut r = &mut b;
+    print(a[{ r = &mut a[0]; 0 }][0].read(r));
+}
+fn allowed(at: i64) {
+    let mut a = [item()]; let mut b = [item()]; let mut r = &mut b;
+    print(a[{ r = &mut a; r[0].clear(); 0 }].len());
+    print(a[{ a = [item()]; at }].len());
+    a[{ a = [item()]; at }].clear();
+    a[at].grow(&mut b);
+    print(a[a.len() - 1].read(&mut b));
+}
+fn main() { allowed(0); }

@@ -156,6 +156,12 @@ prints it.
 
 ### Fixed
 
+- An argument of `eq`, `cmp` or `hash` on a `string`, or on a tuple that owns one, can't change or move the
+  value any more: `s.eq(&{ let t = s; t })` read freed memory. It is an error now, as for
+  any other method ([#804](https://github.com/pacolang/paco/issues/804)).
+- In `f(&s, { s = t; &s })` the second argument can't change what the first one borrows.
+  `f` read freed memory. The same holds for a receiver, as in `a.m({ a = b; &a })`
+  ([#804](https://github.com/pacolang/paco/issues/804)).
 - A borrow of a temporary in a tuple pattern, as in `let (q, _) = (&("i" + "j"), 1);`, is
   `PACO-E0601`. It compiled and read freed memory
   ([#812](https://github.com/pacolang/paco/issues/812)).

@@ -202,6 +202,20 @@ pub(super) fn read_origins(expr: &Expr, program: &Program, state: &OwnershipStat
     origins
 }
 
+/// What the value holds that `expr` is or refers to, without the borrow of it.
+pub(super) fn held_behind(expr: &Expr, program: &Program, state: &OwnershipState) -> Vec<BorrowOrigin> {
+    let Some(mut ty) = program.expr_types.get(expr) else { return Vec::new() };
+    let mut origins = borrow_origins_from_expr(expr, program, state);
+    while let Type::Borrow { ty: referent, .. } = ty {
+        leave_holder(&mut origins, program, state);
+        ty = referent;
+    }
+    if !program.type_may_hold(ty) {
+        origins.clear();
+    }
+    origins
+}
+
 /// Removes from the origins of a reference the local it points to, when that
 /// local holds all the others: a borrow read through the reference is one of
 /// those the local holds.
