@@ -17,15 +17,15 @@ pub(super) struct ClosureFrame {
     pub(super) outer: OwnershipState,
     /// What each parameter that holds a borrow borrows: something that lives
     /// only for the call.
-    pub(super) params: Vec<LocalId>,
+    pub(super) params: Vec<OwnerId>,
     /// What a `move` closure owns.
-    owned: Vec<LocalId>,
+    owned: Vec<OwnerId>,
     pub(super) role: Option<ScopeRole>,
     /// What the closure can change, which its result may not borrow.
     exclusive: Vec<Owner>,
     pub(super) span: Span,
     /// Borrows the body stores in outer locals.
-    pub(super) stored: RefCell<Vec<(LocalId, BorrowBinding)>>,
+    pub(super) stored: RefCell<Vec<(OwnerId, BorrowBinding)>>,
 }
 
 impl ClosureFrame {
@@ -37,25 +37,24 @@ impl ClosureFrame {
 
 impl Owner {
     pub(super) fn is_env(&self) -> bool {
-        self.name == CLOSURE_ENV
+        matches!(self.id, Some(OwnerId::Closure(_)))
     }
 }
 
 impl Program<'_> {
-    pub(super) fn hidden_local(&self) -> LocalId {
-        let hidden = self.hidden_locals.get() + 1;
-        self.hidden_locals.set(hidden);
-        LocalId(u32::MAX - hidden)
+    /// A new number for an owner that the source doesn't name.
+    pub(super) fn next_owner(&self) -> u32 {
+        self.owners.replace(self.owners.get() + 1)
     }
 
     fn env_owner(&self, closure: &Expr) -> Owner {
-        let id = *self.envs.borrow_mut().get_or_insert_with(closure, || self.hidden_local());
-        Owner::local(Some(id), CLOSURE_ENV.to_string())
+        let id = *self.envs.borrow_mut().get_or_insert_with(closure, || self.next_owner());
+        Owner::local(Some(OwnerId::Closure(id)), CLOSURE_ENV.to_string())
     }
 
-    fn captures_of(&self, closure: &Expr, body: &Expr, state: &OwnershipState) -> Vec<(LocalId, CaptureMode)> {
+    fn captures_of(&self, closure: &Expr, body: &Expr, state: &OwnershipState) -> Vec<(OwnerId, CaptureMode)> {
         match self.captures.get(closure) {
-            Some(captures) => captures.clone(),
+            Some(captures) => captures.iter().map(|(id, mode)| (OwnerId::Local(*id), *mode)).collect(),
             None => {
                 let mut uses = HashMap::new();
                 collect_expr_uses(body, &state.locals, &mut uses);
@@ -214,12 +213,12 @@ pub(super) fn check_closure(closure: &Expr, program: &Program, state: &mut Owner
 /// tasks of the `scope` that calls it borrow.
 fn check_call_of(
     closure: &Expr,
-    captures: &[(LocalId, CaptureMode)],
-    tasks: Option<LocalId>,
+    captures: &[(OwnerId, CaptureMode)],
+    tasks: Option<OwnerId>,
     entry: &OwnershipState,
     program: &Program,
     reporter: &mut Reporter,
-) -> (OwnershipState, Vec<(LocalId, BorrowBinding)>) {
+) -> (OwnershipState, Vec<(OwnerId, BorrowBinding)>) {
     let Expr::Closure { params, body, is_move, span } = closure else { return (entry.clone(), Vec::new()) };
     let span = *span;
     let mut inner = entry.clone();
@@ -266,7 +265,7 @@ fn check_call_of(
 /// Adds the borrows a call left in outer locals to the state the next call
 /// starts in, in use for as long as the closure is, and returns whether there
 /// was a new one.
-fn carry_stored(entry: &mut OwnershipState, stored: &[(LocalId, BorrowBinding)], span: Span) -> bool {
+fn carry_stored(entry: &mut OwnershipState, stored: &[(OwnerId, BorrowBinding)], span: Span) -> bool {
     let mut carried = false;
     for (id, borrow) in stored {
         if let Some(binding) = entry.binding_by_id_mut(Some(*id))
@@ -281,7 +280,7 @@ fn carry_stored(entry: &mut OwnershipState, stored: &[(LocalId, BorrowBinding)],
 
 /// Binds a closure's parameters. One that may hold a borrow holds one of a
 /// hidden local, which stands for whatever the caller lends.
-fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state: &mut OwnershipState) -> Vec<LocalId> {
+fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state: &mut OwnershipState) -> Vec<OwnerId> {
     let types = match program.expr_types.get(closure) {
         Some(Type::Fn(types, ..)) => types.as_slice(),
         _ => &[],
@@ -297,7 +296,7 @@ fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state
             Pat::Ident(name, _) | Pat::Binding { name, .. } => name.clone(),
             _ => "the parameter".to_string(),
         };
-        let owner = Owner::local(Some(program.hidden_local()), name);
+        let owner = Owner::local(Some(OwnerId::Argument(program.next_owner())), name);
         owners.extend(owner.id);
         state.define_hidden(owner.clone());
         let mutable = !matches!(known, Some(Type::Borrow { mutable: false, .. }));
@@ -409,7 +408,7 @@ pub(super) fn check_closure_stores(frame: &ClosureFrame, state: &OwnershipState,
 /// A closure may run more than once, so it cannot hand a captured value away:
 /// the second run would move a value it no longer owns.
 fn report_captures_moved_by_the_closure(
-    captures: &[(LocalId, CaptureMode)],
+    captures: &[(OwnerId, CaptureMode)],
     outer: &OwnershipState,
     inner: &OwnershipState,
     reporter: &mut Reporter,

@@ -130,7 +130,7 @@ fn run_checks<'p>(
         program.item.replace(tasks::item_key(function, typed));
         let callbacks = typed.lending_callbacks(function);
         let ids = callbacks.iter().filter_map(|(param, _)| program.locals.pat(&param.pattern));
-        program.lending_callbacks.replace(ids.collect());
+        program.lending_callbacks.replace(ids.map(OwnerId::Local).collect());
         check_function(function, generics, &program, reporter);
         tasks::check_object_coercions(function, typed, &program, reporter);
     };
@@ -239,15 +239,16 @@ struct Program<'p> {
     /// Each closure written in a call of `scope` or `Scope::spawn`.
     scope_roles: Rc<NodeMap<paco_types::ScopeRole>>,
     /// What `TypedModule::lending_callbacks` gives for the function being checked.
-    lending_callbacks: RefCell<HashSet<LocalId>>,
+    lending_callbacks: RefCell<HashSet<OwnerId>>,
     /// The scopes each task closure may belong to, once its call is reached;
     /// `None` when one isn't known.
     task_scopes: RefCell<NodeMap<Option<Vec<Rc<scopes::OpenScope>>>>>,
     /// What the value of each block borrows, as found where its check ended.
     block_origins: RefCell<NodeMap<Vec<BorrowOrigin>>>,
-    /// The hidden local that holds each closure's environment.
-    envs: RefCell<NodeMap<LocalId>>,
-    hidden_locals: Cell<u32>,
+    /// The number of `OwnerId::Closure` for each closure.
+    envs: RefCell<NodeMap<u32>>,
+    /// How many owners have a number.
+    owners: Cell<u32>,
     /// Closures checked as code that another task runs.
     crossed: RefCell<NodeSet>,
     tasks: RefCell<TaskSummary>,
@@ -308,7 +309,7 @@ impl<'p> Program<'p> {
             task_scopes: RefCell::default(),
             block_origins: RefCell::default(),
             envs: RefCell::default(),
-            hidden_locals: Cell::default(),
+            owners: Cell::default(),
             crossed: RefCell::default(),
             loop_values: RefCell::default(),
             item: RefCell::default(),
@@ -424,7 +425,7 @@ fn test_asserts(module: &Module, imports: &[(String, &Module)]) -> HashSet<Strin
 
 #[derive(Clone, Debug)]
 struct BindingState {
-    id: LocalId,
+    id: OwnerId,
     name: String,
     copy: bool,
     ty: Option<Type>,
@@ -445,18 +446,33 @@ impl BindingState {
     }
 }
 
+/// What may hold borrows, and be borrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum OwnerId {
+    /// A variable of the program.
+    Local(LocalId),
+    /// The temporaries that a `for` keeps until it ends, by its cursor.
+    LoopTemporaries(LocalId),
+    /// What a closure captured.
+    Closure(u32),
+    /// What a parameter of a closure was given.
+    Argument(u32),
+    /// The tasks of a `scope`.
+    Tasks(u32),
+}
+
 /// The place a borrow is of: a local, and the fields that lead from it to the
 /// part that is borrowed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Owner {
-    id: Option<LocalId>,
+    id: Option<OwnerId>,
     name: String,
     path: Vec<String>,
     /// The local holding the `&mut` that the borrow went through. It is `id`
     /// itself for the part of that local's referent that is borrowed, which
     /// stays borrowed only while the local is used and may outlive it. That
     /// local may also hold a `&`, when what it points to is no local here.
-    via: Option<LocalId>,
+    via: Option<OwnerId>,
     /// Whether `id` is a reference and the borrow is of that local itself, as
     /// in `&reference`, and not of what it points to.
     is_reference: bool,
@@ -464,7 +480,7 @@ struct Owner {
 
 impl Owner {
     /// All of a local.
-    fn local(id: Option<LocalId>, name: String) -> Self {
+    fn local(id: Option<OwnerId>, name: String) -> Self {
         Self { id, name, path: Vec::new(), via: None, is_reference: false }
     }
 
@@ -504,7 +520,7 @@ impl Owner {
 
     /// A temporary, or one that a `for` keeps until it ends.
     fn is_unnamed(&self) -> bool {
-        self.name == TEMPORARY_BORROW_OWNER
+        matches!(self.id, None | Some(OwnerId::LoopTemporaries(_))) && self.name == TEMPORARY_BORROW_OWNER
     }
 }
 
@@ -549,17 +565,17 @@ struct LoopExits {
 struct OwnershipState {
     locals: Rc<Locals>,
     union_bases: Rc<NodeSet>,
-    scopes: Vec<HashMap<LocalId, BindingState>>,
+    scopes: Vec<HashMap<OwnerId, BindingState>>,
     /// Bindings per scope, in declaration order — parallel to `scopes`,
     /// which is unordered. Needed to emit destructor calls in reverse
     /// declaration order (spec.md's RAII drop-order requirement).
-    scope_order: Vec<Vec<LocalId>>,
+    scope_order: Vec<Vec<OwnerId>>,
     /// The source span of each scope, parallel to `scopes`, so a "dropped
     /// here" label can point at the end of the owner's scope.
     scope_spans: Vec<Span>,
     reachable: bool,
     current_statement: usize,
-    last_uses: Vec<HashMap<LocalId, Span>>,
+    last_uses: Vec<HashMap<OwnerId, Span>>,
     temporary_borrows: Vec<BorrowBinding>,
     /// The function values being called, while their arguments run. One may be
     /// called again there, but not moved or assigned.
@@ -652,7 +668,7 @@ impl OwnershipState {
             return;
         };
         let copy = ty.as_ref().is_some_and(|ty| is_copy(ty, &self.copy_names));
-        self.define_binding(id, name.clone(), copy, ty, borrows);
+        self.define_binding(OwnerId::Local(id), name.clone(), copy, ty, borrows);
     }
 
     /// Adds the owner of what no variable of the program owns.
@@ -662,7 +678,7 @@ impl OwnershipState {
         }
     }
 
-    fn define_binding(&mut self, id: LocalId, name: String, copy: bool, ty: Option<Type>, borrows: Vec<BorrowBinding>) {
+    fn define_binding(&mut self, id: OwnerId, name: String, copy: bool, ty: Option<Type>, borrows: Vec<BorrowBinding>) {
         if let Some(scope) = self.scopes.last_mut() {
             let binding = BindingState {
                 id,
@@ -682,8 +698,8 @@ impl OwnershipState {
         }
     }
 
-    fn id(&self, expr: &Expr) -> Option<LocalId> {
-        self.locals.expr(expr)
+    fn id(&self, expr: &Expr) -> Option<OwnerId> {
+        self.locals.expr(expr).map(OwnerId::Local)
     }
 
     fn owner(&self, expr: &Expr) -> Owner {
@@ -701,19 +717,19 @@ impl OwnershipState {
         Some(owner)
     }
 
-    fn binding_by_id(&self, id: Option<LocalId>) -> Option<&BindingState> {
+    fn binding_by_id(&self, id: Option<OwnerId>) -> Option<&BindingState> {
         let id = id?;
         self.scopes.iter().rev().find_map(|scope| scope.get(&id))
     }
 
-    fn binding_by_id_mut(&mut self, id: Option<LocalId>) -> Option<&mut BindingState> {
+    fn binding_by_id_mut(&mut self, id: Option<OwnerId>) -> Option<&mut BindingState> {
         let id = id?;
         self.scopes.iter_mut().rev().find_map(|scope| scope.get_mut(&id))
     }
 
     /// The span of the scope that owns `id`, whose end is where the binding is
     /// dropped.
-    fn binding_scope_span(&self, id: Option<LocalId>) -> Option<Span> {
+    fn binding_scope_span(&self, id: Option<OwnerId>) -> Option<Span> {
         let id = id?;
         self.scopes
             .iter()
@@ -862,7 +878,7 @@ fn check_scope_end_escapes(scope_span: Span, state: &OwnershipState, reporter: &
     let Some((dying_scope, outer_scopes)) = state.scopes.split_last() else {
         return;
     };
-    let dying: HashSet<LocalId> = dying_scope.keys().copied().collect();
+    let dying: HashSet<OwnerId> = dying_scope.keys().copied().collect();
     if dying.is_empty() {
         return;
     }
@@ -1006,7 +1022,7 @@ fn keep_until_drop(pattern: &Pat, end: Span, program: &Program, state: &mut Owne
 /// same scope, which is dropped first.
 fn check_drop_order(state: &OwnershipState, reporter: &mut Reporter) {
     let (Some(scope), Some(order)) = (state.scopes.last(), state.scope_order.last()) else { return };
-    let position = |id: LocalId| order.iter().position(|declared| *declared == id);
+    let position = |id: OwnerId| order.iter().position(|declared| *declared == id);
     for (index, id) in order.iter().enumerate() {
         let Some(holder) = scope.get(id).filter(|holder| holder.drop_uses && !holder.is_released(usize::MAX)) else {
             continue;
@@ -1756,7 +1772,7 @@ fn check_spawn(expr: &Expr, span: Span, program: &Program, state: &mut Ownership
     consume_expr(expr, program, state, reporter);
     let mut uses = HashMap::new();
     collect_expr_uses(expr, &program.locals, &mut uses);
-    let mut captures: Vec<LocalId> = uses
+    let mut captures: Vec<OwnerId> = uses
         .into_keys()
         .filter(|id| state.binding_by_id(Some(*id)).is_some_and(|binding| !binding.copy && binding.moved_at.is_none()))
         .collect();
@@ -1874,12 +1890,15 @@ fn check_select_arm(
 
 /// The owned, droppable (non-`Copy`, not-moved) locals of `scope`, in
 /// reverse declaration order per `order`.
-fn droppable_locals_from_scope(scope: &HashMap<LocalId, BindingState>, order: &[LocalId]) -> Vec<LocalId> {
+fn droppable_locals_from_scope(scope: &HashMap<OwnerId, BindingState>, order: &[OwnerId]) -> Vec<LocalId> {
     order
         .iter()
         .rev()
         .filter(|id| scope.get(id).is_some_and(|binding| !binding.copy && binding.moved_at.is_none()))
-        .copied()
+        .filter_map(|id| match id {
+            OwnerId::Local(id) => Some(*id),
+            _ => None,
+        })
         .collect()
 }
 
@@ -2062,7 +2081,7 @@ fn carry_borrows<'a>(entry: &mut OwnershipState, ends: impl Iterator<Item = &'a 
     let mut carried = false;
     // The next iteration has a new `&mut` in each of its own locals, and what
     // the old one was made from is held apart.
-    let outer: HashSet<LocalId> = entry.scopes.iter().flat_map(|scope| scope.keys().copied()).collect();
+    let outer: HashSet<OwnerId> = entry.scopes.iter().flat_map(|scope| scope.keys().copied()).collect();
     let is_from_iteration =
         |borrow: &BorrowBinding| borrow.owner.is_referent() && borrow.owner.id.is_some_and(|id| !outer.contains(&id));
     for end in ends.filter(|end| end.reachable) {
@@ -2126,11 +2145,11 @@ fn check_call(callee: &Expr, args: &[Expr], program: &Program, state: &mut Owner
     }
 }
 
-fn collect_pattern_ids(pattern: &Pat, locals: &Locals, ids: &mut HashSet<LocalId>) {
+fn collect_pattern_ids(pattern: &Pat, locals: &Locals, ids: &mut HashSet<OwnerId>) {
     match pattern {
-        Pat::Ident(..) => ids.extend(locals.pat(pattern)),
+        Pat::Ident(..) => ids.extend(locals.pat(pattern).map(OwnerId::Local)),
         Pat::Binding { pattern: inner, .. } => {
-            ids.extend(locals.pat(pattern));
+            ids.extend(locals.pat(pattern).map(OwnerId::Local));
             collect_pattern_ids(inner, locals, ids);
         }
         Pat::Tuple(items, _) | Pat::Enum { fields: items, .. } | Pat::Or(items, _) => {
@@ -2872,7 +2891,7 @@ fn consume_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, repo
 
 fn check_let(
     statement: &LetStmt,
-    last_uses: &HashMap<LocalId, Span>,
+    last_uses: &HashMap<OwnerId, Span>,
     program: &Program,
     state: &mut OwnershipState,
     reporter: &mut Reporter,
@@ -2914,9 +2933,8 @@ fn keep_loop_temporaries(pattern: &Pat, borrows: &mut [BorrowBinding], state: &m
     if !matches!(pattern, Pat::Ident(name, _) if name.starts_with(ast::FOR_CURSOR_PREFIX)) {
         return;
     }
-    let Some(LocalId(cursor)) = state.locals.pat(pattern) else { return };
-    // No local that the program names has an id this high.
-    let owner = Owner::local(Some(LocalId(u32::MAX / 2 + cursor)), TEMPORARY_BORROW_OWNER.to_string());
+    let Some(cursor) = state.locals.pat(pattern) else { return };
+    let owner = Owner::local(Some(OwnerId::LoopTemporaries(cursor)), TEMPORARY_BORROW_OWNER.to_string());
     let mut kept = false;
     for borrow in borrows.iter_mut().filter(|borrow| borrow.owner.is_temporary()) {
         borrow.owner = owner.clone();
@@ -3048,7 +3066,7 @@ fn check_local_use(binding: &BindingState, span: Span, reporter: &mut Reporter) 
 }
 
 /// Moves the value out of local `id` at `span`.
-fn consume_local(id: LocalId, span: Span, state: &mut OwnershipState, reporter: &mut Reporter) {
+fn consume_local(id: OwnerId, span: Span, state: &mut OwnershipState, reporter: &mut Reporter) {
     let Some(binding) = state.binding_by_id(Some(id)) else {
         return;
     };
@@ -3217,7 +3235,7 @@ fn bind_destructuring_pattern(
 fn borrow_bindings(
     value: Option<&Expr>,
     pattern: &Pat,
-    last_uses: &HashMap<LocalId, Span>,
+    last_uses: &HashMap<OwnerId, Span>,
     program: &Program,
     state: &OwnershipState,
 ) -> Vec<BorrowBinding> {
@@ -3228,7 +3246,7 @@ fn borrow_bindings(
         Pat::Ident(..) => program
             .locals
             .pat(pattern)
-            .and_then(|id| last_uses.get(&id).copied())
+            .and_then(|id| last_uses.get(&OwnerId::Local(id)).copied())
             .unwrap_or_else(|| Span::new_root(0, 0)),
         _ => Span::new_root(0, 0),
     };
@@ -3708,7 +3726,7 @@ fn current_last_use(expr: &Expr, state: &OwnershipState) -> Span {
     state.id(expr).map_or_else(|| Span::new_root(0, 0), |id| last_use_of(id, state))
 }
 
-fn last_use_of(id: LocalId, state: &OwnershipState) -> Span {
+fn last_use_of(id: OwnerId, state: &OwnershipState) -> Span {
     let uses = state.last_uses.iter().filter_map(|uses| uses.get(&id).copied());
     uses.max_by_key(|span| span.start()).unwrap_or_else(|| Span::new_root(0, 0))
 }
@@ -3806,8 +3824,8 @@ fn conflicting_owners(expr: &Expr, mutable: bool, state: &OwnershipState) -> Vec
 
 /// The locals whose `&mut` a borrow of `owner` went through, the last first.
 /// Their own borrows are what the new one was made from.
-fn reached_through(owner: &Owner, state: &OwnershipState) -> Vec<LocalId> {
-    let mut through: Vec<LocalId> = owner.via.into_iter().collect();
+fn reached_through(owner: &Owner, state: &OwnershipState) -> Vec<OwnerId> {
+    let mut through: Vec<OwnerId> = owner.via.into_iter().collect();
     let mut index = 0;
     while let Some(id) = through.get(index).copied() {
         index += 1;
@@ -3969,7 +3987,7 @@ fn active_borrows_of<'a>(
         .filter(move |(_, borrow)| borrow.owner.overlaps(owner) && borrow.last_use.start() >= state.current_statement)
 }
 
-fn block_last_uses(block: &Block, locals: &Locals) -> HashMap<LocalId, Span> {
+fn block_last_uses(block: &Block, locals: &Locals) -> HashMap<OwnerId, Span> {
     let mut uses = HashMap::new();
     for statement in &block.stmts {
         collect_statement_uses(statement, locals, &mut uses);
@@ -3988,7 +4006,7 @@ fn statement_position(statement: &Stmt) -> usize {
     }
 }
 
-fn collect_statement_uses(statement: &Stmt, locals: &Locals, uses: &mut HashMap<LocalId, Span>) {
+fn collect_statement_uses(statement: &Stmt, locals: &Locals, uses: &mut HashMap<OwnerId, Span>) {
     match statement {
         Stmt::Let(statement) => {
             if let Some(value) = &statement.value {
@@ -4013,11 +4031,11 @@ fn bare_reference(expr: &Expr, program: &Program) -> Option<bool> {
     holds_reference(ty, program).then_some(matches!(ty, Type::Borrow { .. }))
 }
 
-fn collect_expr_uses(expr: &Expr, locals: &Locals, uses: &mut HashMap<LocalId, Span>) {
+fn collect_expr_uses(expr: &Expr, locals: &Locals, uses: &mut HashMap<OwnerId, Span>) {
     match expr {
         Expr::Ident(_, span) => {
             if let Some(id) = locals.expr(expr) {
-                uses.insert(id, *span);
+                uses.insert(OwnerId::Local(id), *span);
             }
         }
         Expr::Block(block) | Expr::Unsafe(block, _) => collect_block_uses(block, locals, uses),
@@ -4121,13 +4139,13 @@ fn collect_expr_uses(expr: &Expr, locals: &Locals, uses: &mut HashMap<LocalId, S
 /// What one iteration of a loop uses the next one may use again, so it stays
 /// in use up to the loop's end. A local of the body itself is unaffected: the
 /// body's own block records its uses.
-fn collect_loop_uses(span: Span, uses: &mut HashMap<LocalId, Span>, collect: impl FnOnce(&mut HashMap<LocalId, Span>)) {
+fn collect_loop_uses(span: Span, uses: &mut HashMap<OwnerId, Span>, collect: impl FnOnce(&mut HashMap<OwnerId, Span>)) {
     let mut inside = HashMap::new();
     collect(&mut inside);
     uses.extend(inside.into_keys().map(|id| (id, end_of_span(span))));
 }
 
-fn collect_block_uses(block: &Block, locals: &Locals, uses: &mut HashMap<LocalId, Span>) {
+fn collect_block_uses(block: &Block, locals: &Locals, uses: &mut HashMap<OwnerId, Span>) {
     for statement in &block.stmts {
         collect_statement_uses(statement, locals, uses);
     }
@@ -4140,7 +4158,7 @@ fn collect_select_uses(
     arms: &[SelectArm],
     default: Option<&Block>,
     locals: &Locals,
-    uses: &mut HashMap<LocalId, Span>,
+    uses: &mut HashMap<OwnerId, Span>,
 ) {
     for arm in arms {
         collect_expr_uses(&arm.operation, locals, uses);
