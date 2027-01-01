@@ -3503,8 +3503,7 @@ fn check_module<'a>(
     check_count_tests::CHECKED
         .with_borrow_mut(|checked| checked.push(module.name.as_ref().map(|decl| decl.name.clone())));
     let typed = paco_types::infer_module_with_imports(module, imports, reporter).map_err(|_| GeneratedItemError)?;
-    let drops =
-        paco_borrow::analyze_typed_module(module, imports, Some(&typed), reporter).map_err(|_| GeneratedItemError)?;
+    let drops = paco_borrow::analyze_typed_module(module, imports, &typed, reporter).map_err(|_| GeneratedItemError)?;
     Ok((typed, drops))
 }
 
@@ -3738,8 +3737,7 @@ fn derive_items(
     paco_resolve::resolve_module_with_imports(&slice, &resolve_names_from_imports(imports), reporter)
         .map_err(|_| GeneratedItemError)?;
     let typed = paco_types::infer_module_with_imports(&slice, imports, reporter).map_err(|_| GeneratedItemError)?;
-    let drops =
-        paco_borrow::analyze_typed_module(&slice, imports, Some(&typed), reporter).map_err(|_| GeneratedItemError)?;
+    let drops = paco_borrow::analyze_typed_module(&slice, imports, &typed, reporter).map_err(|_| GeneratedItemError)?;
     let registry = paco_mir::TypeRegistry::from_module_with_imports(&slice, imports);
     let mut contexts = vec![ModuleContext {
         module: &slice,
@@ -3760,7 +3758,7 @@ fn derive_items(
         let others: &[(String, &Module)] = if qualifier.is_empty() { &[] } else { &others };
         let mut scratch = Reporter::new();
         let Ok(typed) = paco_types::infer_module_with_imports(imported, others, &mut scratch) else { continue };
-        let Ok(drops) = paco_borrow::analyze_typed_module(imported, others, Some(&typed), &mut scratch) else {
+        let Ok(drops) = paco_borrow::analyze_typed_module(imported, others, &typed, &mut scratch) else {
             continue;
         };
         let symbol_prefix = if qualifier.is_empty() { "core".to_string() } else { qualifier.clone() };

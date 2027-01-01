@@ -156,6 +156,12 @@ prints it.
 
 ### Fixed
 
+- A borrow of a temporary in a tuple pattern, as in `let (q, _) = (&("i" + "j"), 1);`, is
+  `PACO-E0601`. It compiled and read freed memory
+  ([#812](https://github.com/pacolang/paco/issues/812)).
+- When a program and a module it imports have a type of the same name, a method of the
+  imported one can't return a borrow unseen: the program compiled and read freed memory
+  ([#812](https://github.com/pacolang/paco/issues/812)).
 - A `comptime` block has the type that its context expects: `const B: u64 = comptime { 3 + 4 };`
   was a type mismatch ([#805](https://github.com/pacolang/paco/issues/805)).
 - A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of

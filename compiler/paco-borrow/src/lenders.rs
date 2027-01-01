@@ -2,9 +2,11 @@
 //! A caller keeps those arguments borrowed while it uses the result, and the
 //! body can't return a borrow of any other.
 
+use paco_types::{Lifetimes, Type};
+
 use super::{
     BindingState, BorrowOrigin, Diagnostic, FnDecl, LocalId, Owner, OwnershipState, Pat, Program, Reporter, Span, Ty,
-    ast, expr_span, ty_may_hold_borrow_or_generic, ty_may_hold_mutable_borrow, ty_reaches, type_name,
+    ast, expr_span, holds_mutable_borrow, is_open_or_holds, param_type, type_name,
 };
 
 /// For each parameter, whether the result may hold a borrow it was given.
@@ -13,52 +15,57 @@ use super::{
 /// one, what a method that borrows `self` returns follows `self` and the
 /// parameters that carry the lifetime of `self`, and any other result follows
 /// every parameter.
-pub(super) fn lenders(params: &[Ty], return_ty: &Ty, is_method: bool, program: &Program) -> Vec<bool> {
-    let mut names = Vec::new();
-    if written_lifetimes(return_ty, program, &mut names) && !names.is_empty() {
-        return params.iter().map(|param| mentions(param, &names)).collect();
+pub(super) fn lenders(
+    params: &[Type],
+    return_ty: &Type,
+    lifetimes: &Lifetimes,
+    is_method: bool,
+    program: &Program,
+) -> Vec<bool> {
+    let mentions = |index: usize, names: &[String]| lifetimes.of_param(index).iter().any(|name| names.contains(name));
+    if let Some(names) = lifetimes.returned()
+        && borrows_in(return_ty, program) == Some(names.len())
+    {
+        return (0..params.len()).map(|index| mentions(index, names)).collect();
     }
-    let follows_self = is_method && matches!(params.first(), Some(Ty::Borrow { .. }));
-    let self_lifetime: Vec<&str> = match params.first() {
-        Some(Ty::Borrow { lifetime: Some(lifetime), .. }) if is_method => vec![lifetime],
-        _ => Vec::new(),
-    };
-    let is_borrow = matches!(return_ty, Ty::Borrow { .. });
+    let follows_self = is_method && matches!(params.first(), Some(Type::Borrow { .. }));
+    let self_lifetime = if follows_self { lifetimes.of_param(0) } else { &[] };
+    let is_borrow = matches!(return_ty, Type::Borrow { .. });
     params
         .iter()
         .enumerate()
         .map(|(index, param)| match param {
             // `find(|x| x.done)` returns nothing that its callback holds.
-            Ty::Fn { return_ty: given, .. }
-                if !given.as_ref().is_some_and(|given| ty_may_hold_borrow_or_generic(given, program))
-                    && !ty_reaches(return_ty, program, &|ty| matches!(ty, Ty::Fn { .. })) =>
+            Type::Fn(_, given, ..)
+                if !is_open_or_holds(given, program)
+                    && !program.typed.task_types().reaches(return_ty, &|ty| matches!(ty, Type::Fn(..))) =>
             {
                 false
             }
-            _ if !follows_self || index == 0 || mentions(param, &self_lifetime) => true,
+            _ if !follows_self || index == 0 || mentions(index, self_lifetime) => true,
             // `fn or(&self, other: &T) -> T` returns what a `T` holds.
-            Ty::Borrow { ty, .. } => !is_borrow && owned_parameter(return_ty, ty, program),
+            Type::Borrow { ty, .. } => !is_borrow && owned_parameter(return_ty, ty, program),
             _ => !is_borrow,
         })
         .collect()
 }
 
-/// Collects the lifetimes in `ty`. False when `ty` can also hold a borrow
-/// whose lifetime is not written.
-fn written_lifetimes<'t>(ty: &'t Ty, program: &Program, names: &mut Vec<&'t str>) -> bool {
+/// How many borrows a `ty` holds, when its name shows each. `Self` can show
+/// more than the signature writes.
+fn borrows_in(ty: &Type, program: &Program) -> Option<usize> {
+    let all = |items: &[Type]| items.iter().map(|item| borrows_in(item, program)).sum();
     match ty {
-        Ty::Borrow { lifetime, .. } => {
-            names.extend(lifetime.as_deref());
-            lifetime.is_some()
-        }
-        Ty::Generic { path, args, span } => {
-            !ty_may_hold_borrow_or_generic(&Ty::Path(path.clone(), *span), program)
-                && args.iter().all(|arg| written_lifetimes(arg, program, names))
-        }
-        Ty::Tuple(items, _) => items.iter().all(|item| written_lifetimes(item, program, names)),
-        Ty::Slice(item, _) => written_lifetimes(item, program, names),
-        _ => !ty_may_hold_borrow_or_generic(ty, program),
+        Type::Borrow { .. } => Some(1),
+        Type::Struct(name, args) | Type::Enum(name, args) if !holds_by_itself(name, program) => all(args),
+        Type::Tuple(items) => all(items),
+        Type::Slice(item) => borrows_in(item, program),
+        _ => (!is_open_or_holds(ty, program)).then_some(0),
     }
+}
+
+/// Whether a value of the type `name` holds a borrow whatever its arguments are.
+fn holds_by_itself(name: &str, program: &Program) -> bool {
+    program.type_holds(&Type::Struct(name.to_string(), Vec::new()))
 }
 
 /// Whether `ty` spells a borrow, which can take a lifetime.
@@ -72,40 +79,30 @@ fn spells_borrow(ty: &Ty) -> bool {
     }
 }
 
-fn mentions(ty: &Ty, names: &[&str]) -> bool {
-    match ty {
-        Ty::Borrow { lifetime, ty, .. } => {
-            lifetime.as_deref().is_some_and(|lifetime| names.contains(&lifetime)) || mentions(ty, names)
-        }
-        Ty::Generic { args, .. } => args.iter().any(|arg| mentions(arg, names)),
-        Ty::Tuple(items, _) => items.iter().any(|item| mentions(item, names)),
-        Ty::Slice(item, _) => mentions(item, names),
-        _ => false,
-    }
-}
-
-/// Whether `return_ty` holds, and not behind a borrow, a type parameter or
-/// `Self` that `param` names too.
-fn owned_parameter(return_ty: &Ty, param: &Ty, program: &Program) -> bool {
+/// Whether `return_ty` holds, and not behind a borrow, a type parameter or a
+/// type with a borrow that `param` names too.
+fn owned_parameter(return_ty: &Type, param: &Type, program: &Program) -> bool {
     match return_ty {
-        Ty::Path(path, _) => {
-            path.len() == 1 && ty_may_hold_borrow_or_generic(return_ty, program) && names(param, &path[0])
+        Type::Generic(_) => names(param, return_ty),
+        Type::Struct(name, args) | Type::Enum(name, args) => {
+            holds_by_itself(name, program) && names(param, return_ty)
+                || args.iter().any(|arg| owned_parameter(arg, param, program))
         }
-        Ty::Generic { args, .. } => args.iter().any(|arg| owned_parameter(arg, param, program)),
-        Ty::Tuple(items, _) => items.iter().any(|item| owned_parameter(item, param, program)),
-        Ty::Slice(item, _) => owned_parameter(item, param, program),
+        Type::Tuple(items) => items.iter().any(|item| owned_parameter(item, param, program)),
+        Type::Slice(item) => owned_parameter(item, param, program),
         _ => false,
     }
 }
 
-fn names(ty: &Ty, parameter: &str) -> bool {
-    match ty {
-        Ty::Path(path, _) => path.len() == 1 && path[0] == parameter,
-        Ty::Generic { args, .. } => args.iter().any(|arg| names(arg, parameter)),
-        Ty::Tuple(items, _) => items.iter().any(|item| names(item, parameter)),
-        Ty::Slice(ty, _) | Ty::Borrow { ty, .. } => names(ty, parameter),
-        _ => false,
-    }
+fn names(ty: &Type, parameter: &Type) -> bool {
+    ty == parameter
+        || match ty {
+            Type::Struct(_, args) | Type::Enum(_, args) | Type::Tuple(args) => {
+                args.iter().any(|arg| names(arg, parameter))
+            }
+            Type::Slice(ty) | Type::Borrow { ty, .. } => names(ty, parameter),
+            _ => false,
+        }
 }
 
 /// The parameters a function being checked can't return a borrow of.
@@ -121,16 +118,12 @@ pub(super) struct Withheld {
 
 impl Withheld {
     pub(super) fn of(function: &FnDecl, program: &Program) -> Self {
-        let Some(return_ty) = function.return_ty.as_ref().filter(|_| !function.is_iter) else { return Self::default() };
-        if !ty_may_hold_borrow_or_generic(return_ty, program) {
-            return Self::default();
-        }
+        let Some(written) = function.return_ty.as_ref().filter(|_| !function.is_iter) else { return Self::default() };
+        let Some(lenders) = own_lenders(function, program) else { return Self::default() };
         let name = |pattern: &Pat| match pattern {
             Pat::Ident(name, _) => Some(name.clone()),
             _ => None,
         };
-        let types: Vec<Ty> = function.params.iter().map(|param| param.ty.clone()).collect();
-        let lenders = lenders(&types, return_ty, has_self(function), program);
         let mut lends = Vec::new();
         let mut params = Vec::new();
         for (param, lent) in function.params.iter().zip(lenders) {
@@ -141,12 +134,20 @@ impl Withheld {
                 params.push((id, name));
             }
         }
-        Self { params, lends: lends.join(" and "), unnamed: !spells_borrow(return_ty) }
+        Self { params, lends: lends.join(" and "), unnamed: !spells_borrow(written) }
     }
 
     fn holds(&self, id: LocalId) -> bool {
         self.params.iter().any(|(param, _)| *param == id)
     }
+}
+
+/// The `lenders` of `function`, if its result may hold a borrow.
+fn own_lenders(function: &FnDecl, program: &Program) -> Option<Vec<bool>> {
+    let return_ty = program.typed.type_of_fn_return(function).filter(|ty| is_open_or_holds(ty, program))?;
+    let params: Option<Vec<Type>> = function.params.iter().map(|param| param_type(param, program)).collect();
+    let lifetimes = Lifetimes::of(&function.params, function.return_ty.as_ref());
+    Some(lenders(&params?, return_ty, &lifetimes, has_self(function), program))
 }
 
 impl Owner {
@@ -167,16 +168,10 @@ impl Owner {
 pub(super) fn check_trait_method(method: &FnDecl, trait_ref: &Ty, program: &Program, reporter: &mut Reporter) {
     let Some(trait_name) = type_name(trait_ref) else { return };
     let name = ast::base_method_name(&method.name);
+    let Some(declared) = program.typed.trait_method(&trait_name, name).filter(|_| !method.is_iter) else { return };
+    let Some(own) = own_lenders(method, program) else { return };
     let declared =
-        program.traits.get(paco_types::trait_name(&trait_name)).and_then(|methods| methods.get(name)).and_then(
-            |declared| Some(lenders(&declared.params, declared.return_ty.as_ref()?, has_self(method), program)),
-        );
-    let (Some(declared), Some(return_ty)) = (declared, &method.return_ty) else { return };
-    if method.is_iter || !ty_may_hold_borrow_or_generic(return_ty, program) {
-        return;
-    }
-    let types: Vec<Ty> = method.params.iter().map(|param| param.ty.clone()).collect();
-    let own = lenders(&types, return_ty, has_self(method), program);
+        lenders(&declared.all_params(), declared.return_ty(), declared.lifetimes(), has_self(method), program);
     let extra = method.params.iter().zip(own.iter().zip(&declared)).find(|(_, (own, declared))| **own && !**declared);
     let Some((param, _)) = extra else { return };
     let Pat::Ident(param_name, _) = &param.pattern else { return };
@@ -207,7 +202,7 @@ pub(super) fn given_origin(
     }
     Some(BorrowOrigin {
         owner: Owner::given(&binding.name),
-        mutable: binding.ty.as_ref().is_some_and(|ty| ty_may_hold_mutable_borrow(ty, program)),
+        mutable: binding.ty.as_ref().is_some_and(|ty| holds_mutable_borrow(ty, program)),
         created_at: read_at,
         local_escape: false,
         field_path: None,

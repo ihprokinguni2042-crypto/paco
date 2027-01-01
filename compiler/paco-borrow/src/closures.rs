@@ -1,6 +1,6 @@
 //! What a closure borrows, and what may leave it (spec §3, "Closures").
 
-use paco_types::{CaptureMode, ScopeRole, Type};
+use paco_types::{CaptureMode, ScopeRole};
 
 use super::scopes::{captured_origins, check_task, scope_escapes};
 use super::tasks::check_move_captures;
@@ -41,7 +41,7 @@ impl Owner {
     }
 }
 
-impl Program {
+impl Program<'_> {
     pub(super) fn hidden_local(&self) -> LocalId {
         let hidden = self.hidden_locals.get() + 1;
         self.hidden_locals.set(hidden);
@@ -69,16 +69,15 @@ impl Program {
     /// Whether a value of type `ty` may hold a borrow, a type parameter's
     /// value included.
     pub(super) fn type_may_hold(&self, ty: &Type) -> bool {
-        let tasks = self.tasks.borrow();
+        let types = self.typed.task_types();
         let mut params = HashSet::new();
-        tasks.types.holds_borrow(ty, &mut params) || !params.is_empty() || tasks.types.holds_borrow_or_fn(ty)
+        types.holds_borrow(ty, &mut params) || !params.is_empty() || types.holds_borrow_or_fn(ty)
     }
 
     /// `type_may_hold` for what `ty` says itself, whatever its parameters are
     /// bound to.
     pub(super) fn type_holds(&self, ty: &Type) -> bool {
-        let tasks = self.tasks.borrow();
-        tasks.types.holds_borrow(ty, &mut HashSet::new()) || tasks.types.holds_borrow_or_fn(ty)
+        self.typed.task_types().holds_borrow_or_fn(ty)
     }
 }
 
@@ -87,7 +86,7 @@ impl Program {
 /// holds the block, so the closure it is outlives the block.
 pub(super) fn declare_envs(expr: &Expr, program: &Program, state: &mut OwnershipState) {
     struct Envs<'a> {
-        program: &'a Program,
+        program: &'a Program<'a>,
         found: Vec<Owner>,
     }
     impl Visit for Envs<'_> {
@@ -290,12 +289,7 @@ fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state
     let mut owners = Vec::new();
     for (index, param) in params.iter().enumerate() {
         let known = types.get(index);
-        let ty = param.ty.clone().or_else(|| type_to_ty(known?, param.span));
-        let copy = match known.and_then(|known| type_is_copy(known, &state.copy_names)) {
-            Some(copy) => copy,
-            None => param.ty.as_ref().is_none_or(|ty| ty_is_copy(ty, &state.copy_names)),
-        };
-        bind_pattern(&param.pattern, copy, ty, program, state);
+        bind_pattern(&param.pattern, program, state);
         if !known.is_some_and(|known| program.type_may_hold(known)) {
             continue;
         }
@@ -489,17 +483,15 @@ pub(super) fn check_value_call(
     if exclusive {
         state.called.extend(temporaries.drain(..count));
     }
-    let params: Vec<Ty> = match ty {
-        Some(Type::Fn(params, ..)) => {
-            params.iter().map(|ty| type_to_ty(ty, expr_span(callee)).unwrap_or(Ty::Infer(expr_span(callee)))).collect()
-        }
-        _ => Vec::new(),
+    let params = match ty {
+        Some(Type::Fn(params, ..)) => params.as_slice(),
+        _ => &[],
     };
     for (index, arg) in args.iter().enumerate() {
         check_argument(arg, params.get(index), &temporaries, program, state, reporter);
     }
     state.called.truncate(called);
-    store_argument_borrows(args, &params, program, state, reporter);
+    store_argument_borrows(args, params, program, state, reporter);
 }
 
 /// What the result of calling a function value may borrow: what its arguments
@@ -538,44 +530,4 @@ pub(super) fn value_call_origins(
             _ => kept_origins(arg, program, state),
         }))
         .collect()
-}
-
-/// `ty` as it would be written, when it can be.
-pub(super) fn type_to_ty(ty: &Type, span: Span) -> Option<Ty> {
-    let all = |types: &[Type]| types.iter().map(|ty| type_to_ty(ty, span)).collect::<Option<Vec<_>>>();
-    let path = |name: &str| name.split("::").map(str::to_string).collect::<Vec<_>>();
-    Some(match ty {
-        Type::Int(_) | Type::Float(_) | Type::Bool | Type::Char | Type::String | Type::Generic(_) => {
-            Ty::Path(path(&ty.name()), span)
-        }
-        Type::Unit => Ty::Tuple(Vec::new(), span),
-        Type::Tuple(items) => Ty::Tuple(all(items)?, span),
-        Type::Array(_) => {
-            let (elem, len) = ty.as_array()?;
-            let len = match ty.array_len() {
-                Some(len) => Ty::Const(Box::new(Expr::Literal(Literal::Int(len.into()), span)), span),
-                None => type_to_ty(len, span)?,
-            };
-            Ty::Array(vec![type_to_ty(elem, span)?, len], span)
-        }
-        Type::Slice(item) => Ty::Slice(Box::new(type_to_ty(item, span)?), span),
-        Type::Struct(name, args) | Type::Enum(name, args) if args.is_empty() => Ty::Path(path(name), span),
-        Type::Struct(name, args) | Type::Enum(name, args) => Ty::Generic { path: path(name), args: all(args)?, span },
-        Type::Borrow { mutable, ty } => {
-            Ty::Borrow { mutable: *mutable, lifetime: None, ty: Box::new(type_to_ty(ty, span)?), span }
-        }
-        Type::Fn(params, ret, extern_abi, is_unsafe, is_move) => Ty::Fn {
-            params: all(params)?,
-            return_ty: match ret.as_ref() {
-                Type::Unit => None,
-                ret => Some(Box::new(type_to_ty(ret, span)?)),
-            },
-            extern_abi: extern_abi.clone(),
-            is_unsafe: *is_unsafe,
-            is_move: *is_move,
-            span,
-        },
-        Type::Dyn(name) => Ty::Dyn { trait_path: path(name), args: Vec::new(), span },
-        _ => return None,
-    })
 }

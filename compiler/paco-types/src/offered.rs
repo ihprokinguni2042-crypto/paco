@@ -122,7 +122,7 @@ fn text(name: &str, signature: &FunctionSig) -> String {
         (false, true) => "&mut self".to_string(),
         (false, false) => "&self".to_string(),
     });
-    let params = signature.params.iter().enumerate().map(|(at, ty)| match signature.param_names.get(at) {
+    let params = signature.params.iter().enumerate().map(|(at, ty)| match signature.written.names.get(at) {
         Some(name) => format!("{name}: {}", ty.name()),
         None => ty.name(),
     });

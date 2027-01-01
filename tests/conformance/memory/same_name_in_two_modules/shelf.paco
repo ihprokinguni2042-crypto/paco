@@ -1,0 +1,9 @@
+module shelf;
+
+pub struct Slot {
+    pub name: &string,
+
+    pub fn pick(&self, other: &Slot) -> Slot {
+        Slot { name: other.name }
+    }
+}

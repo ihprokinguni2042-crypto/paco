@@ -12,6 +12,7 @@ mod c_values;
 mod captures;
 mod cells;
 mod channels;
+mod declared;
 mod deprecated;
 mod dims;
 mod fixes;
@@ -32,6 +33,8 @@ mod written;
 pub use boxes::{BOX, Coercion, CoercionKind, SeeThrough, dyn_owner};
 pub use captures::{CaptureMode, Captures};
 pub use cells::{cell_holds_borrow, is_mutable_cell, see_through};
+pub use declared::Lifetimes;
+use declared::{Declared, Spelling};
 pub use dims::{ConstExpr, Dim, DimOp, Factor, Verdict, dim_type, display_name, fresh_atom, is_atom, is_existential};
 pub use layout_queries::is_layout_query;
 pub use named::{AtomInfo, AtomSource, ShapeRow, record_shapes};
@@ -310,6 +313,7 @@ pub struct TypedModule<'a> {
     generic_calls: Vec<GenericCall>,
     instantiating: HashSet<Definition>,
     offered: Vec<offered::Offered>,
+    declared: Declared,
     _module: PhantomData<&'a Module>,
 }
 
@@ -692,6 +696,22 @@ pub fn infer_module_partially<'a>(
     shapes.sort_by_key(|row| (row.span.anchor(), row.span.start()));
     let mut generic_calls: Vec<GenericCall> = program.generic_calls.into_inner().into_values().collect();
     generic_calls.sort_by_key(|call| (call.span.anchor(), call.span.start(), call.span.end()));
+    let dyn_traits = program.traits.iter().map(|(name, info)| (name.clone(), info.id.clone())).collect();
+    let dyn_methods = program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect();
+    let mut traits = program.trait_infos;
+    traits.extend(program.traits);
+    let declared = Declared {
+        copy_types: program.copy_types,
+        detached: program.detached,
+        lending: program.lending,
+        functions: program.functions,
+        methods: program.methods,
+        associated: program.associated,
+        traits,
+        enums: program.enums,
+        shape_methods: HashMap::new(),
+        locals: program.local_types.into_inner(),
+    };
     TypedModule {
         impls,
         own_methods,
@@ -699,7 +719,7 @@ pub fn infer_module_partially<'a>(
         assoc_types,
         type_projections,
         projections: program.fn_projections.take(),
-        dyn_traits: program.traits.iter().map(|(name, info)| (name.clone(), info.id.clone())).collect(),
+        dyn_traits,
         own_types,
         trait_calls: program.trait_calls.take(),
         atoms,
@@ -714,7 +734,7 @@ pub fn infer_module_partially<'a>(
         const_types: program.const_types.into_inner(),
         coercions: program.coercions.into_inner(),
         see_through: program.see_through.into_inner(),
-        dyn_methods: program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect(),
+        dyn_methods,
         self_types,
         referent_matches: program.referent_matches.into_inner(),
         value_calls: program.value_calls.into_inner(),
@@ -728,6 +748,7 @@ pub fn infer_module_partially<'a>(
         generic_calls,
         instantiating: program.instantiations.into_inner().iter().map(|edge| edge.span.anchor()).collect(),
         offered: program.offered.into_inner(),
+        declared: declared.with_intrinsics(),
         _module: PhantomData,
     }
 }
@@ -1017,9 +1038,9 @@ struct VariantInfo {
 }
 
 #[derive(Clone, Debug)]
-struct FunctionSig {
-    /// The names of `params`; empty for what the compiler declares itself.
-    param_names: Rc<[String]>,
+pub struct FunctionSig {
+    /// Empty for what the compiler declares itself.
+    written: Spelling,
     generics: Vec<String>,
     params: Vec<Type>,
     body_params: Vec<Type>,
@@ -1169,6 +1190,7 @@ struct Program {
     /// Where each operation is that needs an `unsafe` block.
     unsafe_operations: RefCell<Vec<Span>>,
     param_types: RefCell<NodeMap<Type>>,
+    local_types: RefCell<HashMap<LocalId, Type>>,
     return_types: RefCell<NodeMap<Type>>,
     call_generics: RefCell<NodeMap<Vec<Type>>>,
     call_targets: RefCell<NodeMap<Type>>,
@@ -1893,7 +1915,7 @@ impl Program {
         self.associated.insert(
             ("Code".to_string(), "join".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Struct("Vec".to_string(), vec![Type::Code]), Type::String],
                 body_params: vec![Type::Struct("Vec".to_string(), vec![Type::Code]), Type::String],
@@ -1909,7 +1931,7 @@ impl Program {
         self.associated.insert(
             ("Code".to_string(), "ident".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::String],
                 body_params: vec![Type::String],
@@ -1941,7 +1963,7 @@ impl Program {
         self.functions.insert(
             "channel".to_string(),
             FunctionSig {
-                param_names: Rc::from(["capacity".to_string()]),
+                written: Spelling { names: Rc::from(["capacity".to_string()]), ..Spelling::default() },
                 generics: vec!["T".to_string()],
                 params: vec![Type::Int(IntWidth::I64)],
                 body_params: vec![Type::Int(IntWidth::I64)],
@@ -1970,7 +1992,7 @@ impl Program {
         self.functions.insert(
             "slice_sort_native".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: element.clone(),
                 body_params: element.clone(),
@@ -1987,7 +2009,7 @@ impl Program {
         self.functions.insert(
             "slice_take".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: element.clone(),
                 body_params: element,
@@ -2006,7 +2028,7 @@ impl Program {
         self.functions.insert(
             "value_replace".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: replaced.clone(),
                 body_params: replaced,
@@ -2021,7 +2043,7 @@ impl Program {
         self.functions.insert(
             "slice_of_zeros".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: vec![Type::Int(IntWidth::I64)],
                 body_params: vec![Type::Int(IntWidth::I64)],
@@ -2043,7 +2065,7 @@ impl Program {
         self.functions.insert(
             "fields_of".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2057,7 +2079,7 @@ impl Program {
         self.functions.insert(
             "variants_of".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2071,7 +2093,7 @@ impl Program {
         self.functions.insert(
             "is_enum".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2085,7 +2107,7 @@ impl Program {
         self.functions.insert(
             "type_name".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2103,7 +2125,7 @@ impl Program {
         self.functions.insert(
             "code_to_string".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Code],
                 body_params: vec![Type::Code],
@@ -2121,7 +2143,7 @@ impl Program {
         self.functions.insert(
             "string_concat".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![
                     Type::Borrow { mutable: false, ty: Box::new(Type::String) },
@@ -2149,7 +2171,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     body_params: params.clone(),
                     params,
@@ -2167,7 +2189,7 @@ impl Program {
         self.functions.insert(
             "arg_count".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: Vec::new(),
@@ -2181,7 +2203,7 @@ impl Program {
         self.functions.insert(
             "arg_at".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Int(IntWidth::I64)],
                 body_params: vec![Type::Int(IntWidth::I64)],
@@ -2198,7 +2220,7 @@ impl Program {
         self.functions.insert(
             "string_len_bytes".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }],
                 body_params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }],
@@ -2212,7 +2234,7 @@ impl Program {
         self.functions.insert(
             "string_char_at".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }, Type::Int(IntWidth::I64)],
                 body_params: vec![
@@ -2229,7 +2251,7 @@ impl Program {
         self.functions.insert(
             "string_next_char_boundary".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }, Type::Int(IntWidth::I64)],
                 body_params: vec![
@@ -2246,7 +2268,7 @@ impl Program {
         self.functions.insert(
             "string_byte_at".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }, Type::Int(IntWidth::I64)],
                 body_params: vec![
@@ -2301,7 +2323,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2318,7 +2340,7 @@ impl Program {
         self.functions.insert(
             "string_slice_utf8".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: params.clone(),
                 body_params: params,
@@ -2366,7 +2388,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2388,7 +2410,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2403,74 +2425,9 @@ impl Program {
     }
 
     fn register_prelude_pointer_builtins(&mut self) {
-        self.functions.insert(
-            "slice_as_ptr".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: vec![Type::Borrow {
-                    mutable: false,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                body_params: vec![Type::Borrow {
-                    mutable: false,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                return_ty: Type::RawPointer { mutable: false, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "slice_as_mut_ptr".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: vec![Type::Borrow {
-                    mutable: true,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                body_params: vec![Type::Borrow {
-                    mutable: true,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                return_ty: Type::RawPointer { mutable: true, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "ptr_null".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: Vec::new(),
-                body_params: Vec::new(),
-                return_ty: Type::RawPointer { mutable: false, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "ptr_null_mut".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: Vec::new(),
-                body_params: Vec::new(),
-                return_ty: Type::RawPointer { mutable: true, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
+        for (name, mutable) in [("slice_as_ptr", false), ("slice_as_mut_ptr", true)] {
+            self.functions.insert(name.to_string(), declared::slice_pointer(mutable));
+        }
     }
 
     /// The TCP intrinsics `stdlib::net` wraps. A fallible one returns
@@ -2506,7 +2463,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2571,7 +2528,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2592,7 +2549,7 @@ impl Program {
         self.methods.insert(
             ("Sender".to_string(), "send".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Generic("T".to_string())],
                 body_params: vec![sender_self.clone(), Type::Generic("T".to_string())],
@@ -2610,7 +2567,7 @@ impl Program {
             self.methods.insert(
                 ("Sender".to_string(), name.to_string()),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: Vec::new(),
                     body_params: vec![sender_self.clone()],
@@ -2625,7 +2582,7 @@ impl Program {
         self.methods.insert(
             ("Receiver".to_string(), "recv".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: vec![receiver_self],
@@ -2645,7 +2602,7 @@ impl Program {
         self.methods.insert(
             ("Receiver".to_string(), "next".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: vec![Type::Struct("Receiver".to_string(), vec![Type::Generic("T".to_string())])],
@@ -2659,7 +2616,7 @@ impl Program {
         self.methods.insert(
             ("JoinHandle".to_string(), "join".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: vec![Type::Struct("JoinHandle".to_string(), vec![Type::Generic("T".to_string())])],
@@ -2677,7 +2634,7 @@ impl Program {
             self.methods.insert(
                 (name.to_string(), "next".to_string()),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: Vec::new(),
                     body_params: vec![Type::Struct(name.to_string(), vec![Type::Generic("T".to_string())])],
@@ -2697,7 +2654,7 @@ impl Program {
             self.methods.insert(
                 ("TaskPanic".to_string(), name.to_string()),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: Vec::new(),
                     body_params: vec![Type::Struct("TaskPanic".to_string(), Vec::new())],
@@ -2718,7 +2675,7 @@ impl Program {
         self.associated.insert(
             (BOX.to_string(), "new".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: vec![value.clone()],
                 body_params: vec![value.clone()],
@@ -3137,7 +3094,7 @@ impl Program {
             if receiver.is_some() { body_params.iter().skip(1).cloned().collect() } else { body_params.clone() };
         let return_ty = method.return_ty.as_ref().map_or(Type::Unit, |ty| self.ty_from_ast(ty, &env, reporter));
         FunctionSig {
-            param_names: param_names(&method.params),
+            written: written(&method.params, method.return_ty.as_ref()),
             params,
             body_params,
             return_ty,
@@ -3368,7 +3325,7 @@ impl Program {
             self.functions.insert(
                 function.name.clone(),
                 FunctionSig {
-                    param_names: param_names(&function.params),
+                    written: written(&function.params, function.return_ty.as_ref()),
                     generics: ast::generic_names(&function.generics),
                     body_params: params.clone(),
                     params,
@@ -3828,7 +3785,7 @@ impl Program {
         }
 
         FunctionSig {
-            param_names: param_names(&function.params),
+            written: written(&function.params, function.return_ty.as_ref()),
             params,
             body_params,
             return_ty,
@@ -3864,20 +3821,7 @@ impl Program {
                 reporter.push(Diagnostic::error("PACO-E0328", *span, "`byte` is not a Paco type; use `u8`"));
                 Type::Error
             }
-            Ty::Path(path, _) if path.as_slice() == ["i8"] => Type::Int(IntWidth::I8),
-            Ty::Path(path, _) if path.as_slice() == ["i16"] => Type::Int(IntWidth::I16),
-            Ty::Path(path, _) if path.as_slice() == ["i32"] => Type::Int(IntWidth::I32),
-            Ty::Path(path, _) if path.as_slice() == ["i64"] => Type::Int(IntWidth::I64),
-            Ty::Path(path, _) if path.as_slice() == ["u8"] => Type::Int(IntWidth::U8),
-            Ty::Path(path, _) if path.as_slice() == ["u16"] => Type::Int(IntWidth::U16),
-            Ty::Path(path, _) if path.as_slice() == ["u32"] => Type::Int(IntWidth::U32),
-            Ty::Path(path, _) if path.as_slice() == ["u64"] => Type::Int(IntWidth::U64),
-            Ty::Path(path, _) if path.as_slice() == ["char"] => Type::Char,
-            Ty::Path(path, _) if path.len() == 1 && FloatWidth::from_name(&path[0]).is_some() => {
-                Type::Float(FloatWidth::from_name(&path[0]).expect("checked"))
-            }
-            Ty::Path(path, _) if path.as_slice() == ["bool"] => Type::Bool,
-            Ty::Path(path, _) if path.as_slice() == ["string"] => Type::String,
+            Ty::Path(path, _) if scalar_type(path).is_some() => scalar_type(path).expect("checked"),
             Ty::Path(path, _) if path.as_slice() == ["type"] => Type::TypeValue(Box::new(Type::Unknown)),
             // `Code` (`phase-9-comptime` Decision 7) is otherwise only
             // ever an *inferred* type (a `quote { .. }` expression's own
@@ -5193,15 +5137,8 @@ fn check_function_body(
                 }
                 _ => param_ty.clone(),
             };
-            context.scopes.last_mut().expect("a function body is checked inside its own scope").insert(
-                id,
-                Binding {
-                    ty,
-                    mutable: receiver_from_param(param).is_some_and(|receiver| receiver.mutable),
-                    closure: None,
-                    named_at: None,
-                },
-            );
+            let mutable = receiver_from_param(param).is_some_and(|receiver| receiver.mutable);
+            define_local(id, Binding { ty, mutable, closure: None, named_at: None }, program, &mut context);
         }
     }
     context.dims.return_ty = function.return_ty.clone();
@@ -10788,20 +10725,19 @@ impl FunctionSig {
     /// `params`, noting whose they are for `check_arg_names`.
     fn params_for(&self, args: &[Expr], program: &Program) -> &[Type] {
         if let Some(first) = args.first() {
-            program.param_names.borrow_mut().insert(first, Rc::clone(&self.param_names));
+            program.param_names.borrow_mut().insert(first, Rc::clone(&self.written.names));
         }
         &self.params
     }
 }
 
-/// The names of the parameters a call passes, without the receiver's.
-fn param_names(params: &[ast::Param]) -> Rc<[String]> {
+fn written(params: &[ast::Param], return_ty: Option<&Ty>) -> Spelling {
     let receiver = usize::from(params.first().and_then(receiver_from_param).is_some());
     let name = |param: &ast::Param| match &param.pattern {
         Pat::Ident(name, _) => name.clone(),
         _ => "_".to_string(),
     };
-    params[receiver..].iter().map(name).collect()
+    Spelling { names: params[receiver..].iter().map(name).collect(), lifetimes: Lifetimes::of(params, return_ty) }
 }
 
 /// Reports each named argument whose name is not its parameter's
@@ -11871,6 +11807,17 @@ pub fn substitute_generics(ty: &Type, substitutions: &HashMap<String, Type>) -> 
     }
 }
 
+/// The type `path` names when it is a number, `bool`, `char` or `string`.
+fn scalar_type(path: &[String]) -> Option<Type> {
+    let [name] = path else { return None };
+    match name.as_str() {
+        "bool" => Some(Type::Bool),
+        "char" => Some(Type::Char),
+        "string" => Some(Type::String),
+        name => IntWidth::from_name(name).map(Type::Int).or_else(|| FloatWidth::from_name(name).map(Type::Float)),
+    }
+}
+
 fn receiver_from_param(param: &Param) -> Option<Receiver> {
     let Pat::Ident(name, _) = &param.pattern else {
         return None;
@@ -12125,12 +12072,13 @@ fn bind_local(pattern: &Pat, ty: Type, mutable: bool, program: &Program, context
             Pat::Ident(name, span) if !mutable => named::open_binding(ty, name, id, *span, program, context),
             _ => ty,
         };
-        context
-            .scopes
-            .last_mut()
-            .expect("every construct that binds names pushes a scope first")
-            .insert(id, Binding { ty, mutable, closure: None, named_at: None });
+        define_local(id, Binding { ty, mutable, closure: None, named_at: None }, program, context);
     }
+}
+
+fn define_local(id: LocalId, binding: Binding, program: &Program, context: &mut FunctionContext<'_>) {
+    program.local_types.borrow_mut().insert(id, binding.ty.clone());
+    context.scopes.last_mut().expect("every construct that binds names pushes a scope first").insert(id, binding);
 }
 
 /// `actual` as `expected` asks for it, where one of the implicit conversions

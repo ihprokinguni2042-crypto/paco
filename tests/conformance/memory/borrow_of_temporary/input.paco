@@ -34,3 +34,7 @@ fn main() {
   print(*a); print(*b); print(*c); print(*d.r); print(*keep); print(*q); print(*v[0]); print(*h);
   match e { Some(s) => print(*s), None => {} } match g { E::A(s) => print(*s) }
 }
+// What stands next to the borrow doesn't hide it.
+fn beside_pointer(p: *const i64) { let (q, _) = (&("a" + "b"), p); print(*q); }
+fn beside_shape<const n: i64>(g: Row<n>) { let (q, _) = (&("a" + "b"), g); print(*q); }
+struct Row<const N: i64> { first: i64 }
