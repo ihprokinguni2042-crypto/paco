@@ -65,6 +65,11 @@ prints it.
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
   ([#538](https://github.com/pacolang/paco/issues/538)).
+- A task that wakes another runs it next on the same thread when it suspends. 50,000 round
+  trips between two tasks over channels take 36 ms in place of 2.6 s
+  ([#715](https://github.com/pacolang/paco/issues/715)).
+- A program that waits uses no processor time. Its threads no longer wake up 100 times a
+  second each ([#717](https://github.com/pacolang/paco/issues/717)).
 - A task that ends leaves its stack for the next one, so starting a task no longer asks
   the system for memory each time. 100,000 tasks in rounds of 10,000 take about 0.4 s in
   place of 3.7 s ([#715](https://github.com/pacolang/paco/issues/715)).
