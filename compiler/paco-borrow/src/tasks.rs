@@ -143,7 +143,7 @@ pub(super) fn check_object_coercions(
 ) {
     struct Coercions<'a> {
         typed: &'a TypedModule<'a>,
-        program: &'a Program,
+        program: &'a Program<'a>,
         reporter: &'a mut Reporter,
     }
     impl Visit for Coercions<'_> {
@@ -273,7 +273,7 @@ pub(super) fn check_value_crossing(
         return;
     }
     let name = paco_syntax::fmt::format_expr(expr);
-    if let Some(direct) = bare_reference(expr, program, state) {
+    if let Some(direct) = bare_reference(expr, program) {
         report_bare_reference(&name, direct, expr_span(expr), reporter);
         return;
     }
@@ -296,7 +296,7 @@ struct Capture {
 }
 
 struct Captures<'p> {
-    program: &'p Program,
+    program: &'p Program<'p>,
     state: &'p OwnershipState,
     found: BTreeMap<String, Capture>,
 }
@@ -304,9 +304,9 @@ struct Captures<'p> {
 impl Visit for Captures<'_> {
     fn visit_expr(&mut self, expr: &Expr) {
         if let Some(binding) = self.state.get(expr) {
-            let borrow = bare_reference(expr, self.program, self.state);
+            let borrow = bare_reference(expr, self.program);
             let ty = self.program.expr_types.get(expr).cloned();
-            let borrowed_self = binding.name == "self" && matches!(binding.ty, Some(Ty::Borrow { .. }));
+            let borrowed_self = binding.name == "self" && matches!(binding.ty, Some(Type::Borrow { .. }));
             let capture = Capture { borrow, borrowed_self, ty, used_at: expr_span(expr) };
             self.found.entry(binding.name.clone()).or_insert(capture);
         }
@@ -454,8 +454,8 @@ pub(super) fn check_channel_crossing(call: &Expr, program: &Program, reporter: &
 }
 
 /// Checks a value given to `Sender::send`.
-pub(super) fn check_sent_value(value: &Expr, program: &Program, state: &OwnershipState, reporter: &mut Reporter) {
-    if let Some(direct) = bare_reference(value, program, state) {
+pub(super) fn check_sent_value(value: &Expr, program: &Program, reporter: &mut Reporter) {
+    if let Some(direct) = bare_reference(value, program) {
         report_bare_reference(&paco_syntax::fmt::format_expr(value), direct, expr_span(value), reporter);
     } else if let Some(ty) = program.expr_types.get(value) {
         require_owned(ty, expr_span(value), program);

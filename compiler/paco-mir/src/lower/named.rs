@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::dims::{Slot, hidden_slots, instance_args, slot_name, slot_type};
-use paco_types::{AtomSource, ConstExpr, Dim, DimOp, Factor};
+use paco_types::{AtomSource, ConstExpr, Dim};
 
 pub(super) const INTRINSICS: [&str; 5] = ["dim", "with_dims", "as_dims", "assume_dims", "erase_dims"];
 
@@ -33,6 +33,16 @@ fn is_static(ty: &Type) -> Option<i64> {
     match ty {
         Type::Dim(Dim::Const(expr)) => expr.as_lit(),
         _ => None,
+    }
+}
+
+impl crate::dims::Emit for Lowerer<'_> {
+    fn binary(&mut self, op: BinOp, left: Operand, right: Operand, ty: Type) -> Operand {
+        Lowerer::binary(self, op, left, right, ty)
+    }
+
+    fn panic_if(&mut self, condition: Operand, message: &str) {
+        Lowerer::panic_if(self, condition, message)
     }
 }
 
@@ -167,28 +177,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn eval_dim(&mut self, expr: &ConstExpr, what: &str) -> Operand {
-        let message = format!("dimension `{what}` = `{expr}` overflows i64 or divides by zero");
-        let mut total = int(0);
-        for (coefficient, factors) in expr.terms() {
-            let mut term = int(coefficient);
-            for (factor, exponent) in factors {
-                let value = match factor {
-                    Factor::Name(name) => self.name_value(name),
-                    Factor::Opaque(op, left, right) => {
-                        let left = self.eval_dim(&left, what);
-                        let right = self.eval_dim(&right, what);
-                        self.checked(op, left, right, &message)
-                    }
-                };
-                for _ in 0..exponent {
-                    term = self.checked(DimOp::Mul, term, value.clone(), &message);
-                }
-            }
-            total = self.checked(DimOp::Add, total, term, &message);
-        }
-        let negative = self.compare(BinOp::Lt, total.clone(), int(0));
-        self.panic_if(negative, &format!("dimension `{what}` = `{expr}` is negative"));
-        total
+        crate::dims::eval_dim(self, expr, what, &mut |this, name| this.name_value(name))
     }
 
     pub(super) fn binary(&mut self, op: BinOp, left: Operand, right: Operand, ty: Type) -> Operand {
@@ -213,109 +202,6 @@ impl<'a> Lowerer<'a> {
         self.lower_panic(Operand::Constant(Constant::Str(message.to_string())));
         self.finish_current(Terminator::Goto(next));
         self.switch_to(next);
-    }
-
-    /// `left op right` on `i64`, panicking with `message` instead of
-    /// overflowing or dividing by zero, in every profile.
-    fn checked(&mut self, op: DimOp, left: Operand, right: Operand, message: &str) -> Operand {
-        let min = int(i64::MIN);
-        let overflow = match op {
-            DimOp::Add | DimOp::Sub => self.add_overflows(op, left.clone(), right.clone()),
-            DimOp::Mul => self.mul_overflows(left.clone(), right.clone()),
-            DimOp::Div | DimOp::Rem => {
-                let zero = self.compare(BinOp::Eq, right.clone(), int(0));
-                let is_min = self.compare(BinOp::Eq, left.clone(), min);
-                let minus_one = self.compare(BinOp::Eq, right.clone(), int(-1));
-                let wraps = self.compare(BinOp::And, is_min, minus_one);
-                self.compare(BinOp::Or, zero, wraps)
-            }
-        };
-        self.panic_if(overflow, message);
-        let op = match op {
-            DimOp::Add => BinOp::Add,
-            DimOp::Sub => BinOp::Sub,
-            DimOp::Mul => BinOp::Mul,
-            DimOp::Div => BinOp::Div,
-            DimOp::Rem => BinOp::Rem,
-        };
-        self.binary(op, left, right, Type::Int(I64))
-    }
-
-    /// Whether `left ± right` overflows, decided with limits that cannot.
-    fn add_overflows(&mut self, op: DimOp, left: Operand, right: Operand) -> Operand {
-        let result = self.declare_local(None, Type::Bool, false);
-        let positive = self.compare(BinOp::Gt, right.clone(), int(0));
-        let (up, down, join) = (self.reserve_block(), self.reserve_block(), self.reserve_block());
-        self.finish_current(Terminator::SwitchInt { discriminant: positive, targets: vec![(1, up)], otherwise: down });
-        let cases = match op {
-            DimOp::Add => [(up, BinOp::Gt, BinOp::Sub, i64::MAX), (down, BinOp::Lt, BinOp::Sub, i64::MIN)],
-            _ => [(up, BinOp::Lt, BinOp::Add, i64::MIN), (down, BinOp::Gt, BinOp::Add, i64::MAX)],
-        };
-        for (block, test, limit_op, limit) in cases {
-            self.switch_to(block);
-            let bound = self.binary(limit_op, int(limit), right.clone(), Type::Int(I64));
-            let overflow = self.compare(test, left.clone(), bound);
-            self.push(Statement::Assign(Place::Local(result), Rvalue::Use(overflow)));
-            self.finish_current(Terminator::Goto(join));
-        }
-        self.switch_to(join);
-        Operand::Copy(Place::Local(result))
-    }
-
-    /// Whether `left * right` overflows, decided with divisions that cannot.
-    fn mul_overflows(&mut self, left: Operand, right: Operand) -> Operand {
-        let result = self.declare_local(None, Type::Bool, false);
-        let set =
-            |this: &mut Self, value: Operand| this.push(Statement::Assign(Place::Local(result), Rvalue::Use(value)));
-        set(self, Operand::Constant(Constant::Bool(false)));
-        let join = self.reserve_block();
-        let left_zero = self.compare(BinOp::Eq, left.clone(), int(0));
-        let right_zero = self.compare(BinOp::Eq, right.clone(), int(0));
-        let trivial = self.compare(BinOp::Or, left_zero, right_zero);
-        let check = self.reserve_block();
-        self.finish_current(Terminator::SwitchInt {
-            discriminant: trivial,
-            targets: vec![(1, join)],
-            otherwise: check,
-        });
-        self.switch_to(check);
-        let left_positive = self.compare(BinOp::Gt, left.clone(), int(0));
-        let right_positive = self.compare(BinOp::Gt, right.clone(), int(0));
-        let (pp, pn, np, nn) = (self.reserve_block(), self.reserve_block(), self.reserve_block(), self.reserve_block());
-        let (left_pos, left_neg) = (self.reserve_block(), self.reserve_block());
-        self.finish_current(Terminator::SwitchInt {
-            discriminant: left_positive,
-            targets: vec![(1, left_pos)],
-            otherwise: left_neg,
-        });
-        self.switch_to(left_pos);
-        self.finish_current(Terminator::SwitchInt {
-            discriminant: right_positive.clone(),
-            targets: vec![(1, pp)],
-            otherwise: pn,
-        });
-        self.switch_to(left_neg);
-        self.finish_current(Terminator::SwitchInt {
-            discriminant: right_positive,
-            targets: vec![(1, np)],
-            otherwise: nn,
-        });
-        let (max, min) = (int(i64::MAX), int(i64::MIN));
-        let cases = [
-            (pp, left.clone(), BinOp::Gt, max.clone(), right.clone()),
-            (pn, right.clone(), BinOp::Lt, min.clone(), left.clone()),
-            (np, left.clone(), BinOp::Lt, min, right.clone()),
-            (nn, left.clone(), BinOp::Lt, max, right.clone()),
-        ];
-        for (block, tested, op, limit, divisor) in cases {
-            self.switch_to(block);
-            let bound = self.binary(BinOp::Div, limit, divisor, Type::Int(I64));
-            let overflow = self.compare(op, tested, bound);
-            set(self, overflow);
-            self.finish_current(Terminator::Goto(join));
-        }
-        self.switch_to(join);
-        Operand::Copy(Place::Local(result))
     }
 
     /// `receiver.extent(axis)` through the type's `Shaped` method, with

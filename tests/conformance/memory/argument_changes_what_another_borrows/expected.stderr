@@ -1,0 +1,9 @@
+error[PACO-E0607] input.paco:14:52: cannot assign to `s` while it is borrowed
+  note at input.paco:14:46: first borrow is here
+error[PACO-E0607] input.paco:15:55: cannot assign to `s` while it is borrowed
+  note at input.paco:15:48: first borrow is here
+error[PACO-E0607] input.paco:16:65: cannot assign to `i` while it is borrowed
+  note at input.paco:16:56: first borrow is here
+error[PACO-E0606] input.paco:17:53: cannot move `s` while it is borrowed
+  note at input.paco:17:39: first borrow is here
+

@@ -46,8 +46,8 @@ fn main() {
 |---|---|
 | `Vec<T>` | `push(v)` `pop()` `insert(i, v)` `remove(i)` `set(i, v)` `len()` `is_empty()` `first()` `last()` `get(i)` and their `_mut` forms, `clear()` `truncate(n)` `extend(vec)` `retain(keep)` `reverse()` `swap(i, j)` `sort()` `sort_by(compare)` `sort_by_key(key)` `contains(&v)` `iter()` `clone()` |
 | `Vec<string>` | `join(&separator)` |
-| `Map<K, V>` | `insert(k, v)` `get(&k)` `get_or_insert(k, v)` `remove(&k)` `contains_key(&k)` `len()` `iter()` `clone()` |
-| `Set<T>` | `insert(v)` `remove(&v)` `contains(&v)` `len()` `iter()` `clone()` |
+| `Map<K, V>` | `insert(k, v)` `get(&k)` `get_or_insert(k, v)` `remove(&k)` `contains_key(&k)` `len()` `is_empty()` `clear()` `iter()` `clone()` |
+| `Set<T>` | `insert(v)` `remove(&v)` `contains(&v)` `len()` `is_empty()` `clear()` `iter()` `clone()` |
 
 - `get`, `first` and `last` return a borrow, `Option<&T>`. `v[i]` panics out of
   bounds. Lookups borrow the key.
@@ -81,12 +81,14 @@ fn main() {
 }
 ```
 
-- `len()` counts bytes. `chars()` walks characters and `bytes()` bytes.
+- `len()` counts bytes, and `is_empty()` is whether there are none. `chars()` walks characters and `bytes()` bytes.
 - `split(&sep)` and `lines()` iterate over the parts: use `for`, or
   `.collect<Vec<&string>>()` to index them. `trim`, `trim_start` and `trim_end`
   remove spaces. All of them give a `&string`, a view of the text that copies
   nothing. Call `.clone()` on it to keep it as a `string`. `contains`, `starts_with` and `ends_with` test.
   `find(&text)` gives the byte where it starts.
+- `strip_prefix(&prefix)` is an `Option` with a view of what follows the prefix.
+  `replace(&from, &to)` and `repeat(count)` make a new `string`.
 - `parse_int`, `parse_uint` and `parse_float` return an `Option`. With `_radix(16)`,
   the integer ones read another base.
 - `get(start..end)` is a view of a part, by bytes, and is `None` when it cuts a
@@ -96,7 +98,8 @@ fn main() {
 - A `char` has `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`,
   `is_ascii_lowercase`, `is_ascii_uppercase`, `is_ascii_whitespace`, `to_digit(radix)`
   and `len_utf8`.
-- Build a long text in a `StringBuf`. `a + b` in a loop copies it each time.
+- Build a long text in a `StringBuf`, which has `len()` and `is_empty()` too. `a + b` in a
+  loop copies it each time.
 
 ## Files, programs and the environment
 

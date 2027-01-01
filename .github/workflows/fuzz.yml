@@ -27,7 +27,7 @@ jobs:
       # One at a time, so two targets that find one failure open one issue.
       max-parallel: 1
       matrix:
-        target: [lex_parse, check, lower]
+        target: [lex_parse, check, lower, codegen]
     defaults:
       run:
         working-directory: compiler/fuzz

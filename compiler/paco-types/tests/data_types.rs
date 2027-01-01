@@ -1,7 +1,7 @@
 use paco_diag::Reporter;
 use paco_span::SourceMap;
 use paco_syntax::{lex::lex, parse::parse_module};
-use paco_types::check_module;
+use paco_types::{Type, check_module, infer_module};
 
 #[test]
 fn type_checker_accepts_struct_literal_field_access() {
@@ -272,4 +272,19 @@ fn main() {
     );
 
     assert!(error.is_none(), "{error:?}");
+}
+
+#[test]
+fn the_type_of_a_field_keeps_a_parameter_that_the_struct_also_names() {
+    let mut sources = SourceMap::new();
+    let file = sources.add_file("main.paco", "struct Pair<T, U> { first: T, second: U } fn main() {}");
+    let mut reporter = Reporter::new();
+    let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
+    let module = parse_module(&tokens, &mut reporter).expect("the module parses");
+    let typed = infer_module(&module, &mut reporter).expect("the module has no type errors");
+    let of_caller = Type::Generic("U".to_string());
+    let pair = Type::Struct("Pair".to_string(), vec![of_caller.clone(), Type::String]);
+
+    assert_eq!(typed.task_types().field_type(&pair, "first"), Some(of_caller));
+    assert_eq!(typed.task_types().field_type(&pair, "second"), Some(Type::String));
 }

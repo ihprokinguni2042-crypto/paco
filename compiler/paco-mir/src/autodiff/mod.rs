@@ -23,11 +23,20 @@ use crate::TypeLayouts;
 use crate::body::{Body, CallTarget, Local, Operand, Place, Rvalue, Statement, Terminator};
 use crate::lower::GRAD_PREFIX;
 
+/// A method that the gradient calls by itself.
+#[derive(Clone, Debug)]
+pub struct Method {
+    pub symbol: String,
+    /// What each dimension that it takes hidden is in the owner's type.
+    pub dims: Vec<Type>,
+}
+
 /// What the transform needs from the driver: bodies it did not lower
 /// because nothing called them yet.
 pub trait Host {
-    /// The symbol of `owner`'s method `method`, lowering it if needed.
-    fn method(&mut self, owner: &Type, method: &str) -> Option<String>;
+    /// `owner`'s method `method`, lowering it if needed. `owner` can have
+    /// names for dimensions that are only known at run time.
+    fn method(&mut self, owner: &Type, method: &str) -> Option<Method>;
     /// The symbol of the `#[derivative]` registered for the function whose
     /// symbol is `function`, lowering it if needed.
     fn derivative(&mut self, function: &str) -> Option<String>;

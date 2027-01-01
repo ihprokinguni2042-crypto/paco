@@ -228,16 +228,30 @@ pub(crate) fn write_str(out: &mut PacoStr, bytes: &[u8]) {
     out.len = bytes.len() as i64;
 }
 
+/// `bytes` as an owned `[]u8` or `string`, in the block they are in already: a
+/// copy would need the memory twice.
+pub(crate) fn into_paco_bytes(mut bytes: Vec<u8>) -> PacoStr {
+    // Rust's allocator on Windows is not the C library's, which `system-alloc` uses.
+    if bytes.is_empty() || cfg!(all(windows, feature = "system-alloc")) {
+        return crate::net::paco_bytes(&bytes);
+    }
+    bytes.shrink_to_fit();
+    let len = bytes.len() as i64;
+    // `paco_free` can release this block: with either feature, Rust's global
+    // allocator takes a block without alignment from the functions it uses.
+    PacoStr { ptr: std::mem::ManuallyDrop::new(bytes).as_ptr(), len }
+}
+
 /// Writes into a `&mut string` the caller owns: the old value is dropped, as
 /// an assignment would, before the new one is stored. The runtime's other
 /// `out` parameters are uninitialized, so they keep using [`write_str`].
-pub(crate) fn write_owned_str(out: &mut PacoStr, bytes: &[u8]) {
+pub(crate) fn write_owned_str(out: &mut PacoStr, bytes: Vec<u8>) {
     if !out.ptr.is_null() {
         // SAFETY: a `&mut string` out parameter holds a live runtime string;
         // this call replaces it exactly once.
         unsafe { paco_free(out.ptr.cast_mut().cast()) };
     }
-    write_str(out, bytes);
+    *out = into_paco_bytes(bytes);
 }
 
 #[unsafe(no_mangle)]
@@ -403,6 +417,17 @@ pub unsafe extern "C" fn paco_string_join(parts: *const PacoStr, sep: *const Pac
     unsafe { *out = PacoStr { ptr: copy, len: len as i64 } };
 }
 
+/// `paco_string_join` of borrowed strings: a `&string` has the layout of a
+/// `string`.
+///
+/// # Safety
+/// As for `paco_string_join`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn paco_string_join_borrowed(parts: *const PacoStr, sep: *const PacoStr, out: *mut PacoStr) {
+    // SAFETY: the caller guarantees what `paco_string_join` needs.
+    unsafe { paco_string_join(parts, sep, out) }
+}
+
 /// # Safety
 /// `s` must point to a valid `PacoStr`.
 #[unsafe(no_mangle)]
@@ -477,7 +502,7 @@ pub unsafe extern "C" fn paco_string_to_bytes(s: *const PacoStr, out: *mut PacoS
     // SAFETY: the caller guarantees `s` points to a valid `PacoStr`.
     let bytes = unsafe { (*s).bytes() };
     let size = bytes.len().max(1);
-    let copy = paco_calloc(size, 1).cast::<u8>();
+    let copy = paco_alloc(size).cast::<u8>();
     // SAFETY: `copy` is a fresh allocation of at least `bytes.len()` bytes,
     // so it is writable and doesn't overlap `bytes`; the caller guarantees
     // `out` is writable.
@@ -540,9 +565,14 @@ pub unsafe extern "C" fn paco_slice_sort(slice: *const PacoStr, len: i64, kind: 
 /// # Safety
 /// `s` must point to a valid `PacoStr`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn paco_string_hash(s: *const PacoStr) -> u64 {
+pub unsafe extern "C" fn paco_string_hash(s: *const PacoStr, seed: u64) -> u64 {
     // SAFETY: the caller guarantees `s` points to a valid `PacoStr`.
-    text::hash_bytes(unsafe { (*s).bytes() })
+    text::hash_string(unsafe { (*s).bytes() }, seed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paco_rt_hash_seed() -> u64 {
+    text::hash_seed()
 }
 
 /// The path in `bytes`, or `INVALID_PATH` when no file can have that name.
@@ -566,7 +596,7 @@ pub unsafe extern "C" fn paco_fs_read_to_string(path: *const PacoStr, out: *mut 
         Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => {
             // SAFETY: the caller guarantees `out` points to writable `PacoStr`
             // storage, which nothing else refers to during this call.
-            write_owned_str(unsafe { &mut *out }, &bytes);
+            write_owned_str(unsafe { &mut *out }, bytes);
             0
         }
         Ok(_) => INVALID_UTF8 as i32,
@@ -722,7 +752,7 @@ unsafe fn program_args(_argc: i32, _argv: *const *const u8) -> Vec<Vec<u8>> {
     std::env::args_os().map(|arg| arg.to_string_lossy().into_owned().into_bytes()).collect()
 }
 
-/// The process entry the linker routes `main` to: starts the runtime, runs
+/// The process entry the linker routes `main` to: sets up the runtime, runs
 /// the compiled program, waits for the tasks it left running and turns its
 /// result into the exit code.
 ///
@@ -739,11 +769,13 @@ pub unsafe extern "C" fn paco_rt_main(argc: i32, argv: *const *const u8, _envp: 
     // build on Windows routes it to `paco_rt_no_program`, the same shape).
     let result = unsafe { __paco_entry() };
     let panicked = paco_runtime::take_unwinding().is_some();
-    let tasks = crate::runtime().root_scope();
-    if panicked {
-        tasks.cancel();
+    if let Some(runtime) = crate::started_runtime() {
+        let tasks = runtime.root_scope();
+        if panicked {
+            tasks.cancel();
+        }
+        tasks.wait();
     }
-    tasks.wait();
     flush_stdout();
     if panicked {
         std::process::exit(101);

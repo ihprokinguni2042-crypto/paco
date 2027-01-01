@@ -11,6 +11,8 @@ fn cargo_build(runtime: &Path, target: &str, target_dir: &Path, features: &[&str
         .arg(target_dir)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
+        // `ring` is compiled again when it changes, and `cargo check`, `clippy` and `test` each have one.
+        .env_remove("OUT_DIR")
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTC_WRAPPER")
@@ -62,6 +64,7 @@ fn windows_native_libs(runtime: &Path, target: &str, target_dir: &Path) -> Strin
         .arg(target_dir)
         .args(["--", "--print", "native-static-libs"])
         .env_remove("CARGO_TARGET_DIR")
+        .env_remove("OUT_DIR")
         .env_remove("RUSTFLAGS")
         .output()
         .expect("failed to run cargo rustc for native-static-libs");

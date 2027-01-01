@@ -69,9 +69,19 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// The `method` that `symbol` names, when it has no trait and its block
+    /// keys it by its own parameters.
+    pub(super) fn inner_dimension_callee(&self, ty: &Type, method: &str, symbol: &str) -> Option<Callee<'a>> {
+        self.with_impls(|impls, names| impls.inner_dimension(names, strip_borrow(ty), method, symbol))
+    }
+
     pub(super) fn inherent_callee(&self, ty: &Type, type_name: &str, method: &str) -> Callee<'a> {
+        let symbol = self.registry.symbol(&format!("{type_name}::{method}"));
+        if let Some(callee) = self.inner_dimension_callee(ty, method, &symbol) {
+            return callee;
+        }
         Callee {
-            symbol: self.registry.symbol(&format!("{type_name}::{method}")),
+            symbol,
             function: self.registry.find_method_decl(type_name, method).map(|(function, _)| function),
             owner: self.registry.owner_generics(type_name),
             args: nominal_type_args(ty).to_vec(),

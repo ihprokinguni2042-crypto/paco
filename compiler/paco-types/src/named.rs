@@ -607,6 +607,7 @@ pub(crate) fn set_hint(expr: &Expr, ty: Type, context: &mut FunctionContext<'_>)
             | Expr::Try { .. }
             | Expr::Block(_)
             | Expr::Unsafe(..)
+            | Expr::Comptime { .. }
             | Expr::Literal(Literal::Int(_) | Literal::Float(_), _)
             | Expr::Unary { op: UnaryOp::Neg, .. }
             | Expr::Binary { .. }
@@ -1514,4 +1515,27 @@ pub(crate) fn outlives(
         diagnostic = diagnostic.with_secondary(origin, format!("`{display}` is bound here, in an inner scope"));
     }
     Some(diagnostic.with_note("each iteration or block opens a fresh name; declare the variable inside the scope, or forget the name with `.erase_dims()`"))
+}
+
+/// The signatures of the methods of a shape that only read it.
+pub(crate) fn shape_methods() -> HashMap<&'static str, FunctionSig> {
+    let this = Type::Generic("Self".to_string());
+    let borrowed = Type::Borrow { mutable: false, ty: Box::new(this.clone()) };
+    let method = |params: Vec<Type>, return_ty| FunctionSig {
+        written: Spelling::default(),
+        generics: Vec::new(),
+        body_params: std::iter::once(this.clone()).chain(params.clone()).collect(),
+        params,
+        return_ty,
+        receiver: Some(Receiver { mutable: false, by_value: false }),
+        requires_unsafe: false,
+        requires_comptime: false,
+        extern_abi: None,
+    };
+    let i64_ty = Type::Int(IntWidth::I64);
+    let error = Type::Struct("DimError".to_string(), Vec::new());
+    HashMap::from([
+        ("dim", method(vec![i64_ty.clone()], i64_ty)),
+        ("as_dims", method(Vec::new(), Type::Enum("Result".to_string(), vec![borrowed, error]))),
+    ])
 }

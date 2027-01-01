@@ -401,6 +401,27 @@ pub struct MethodsBlock {
 }
 
 impl MethodsBlock {
+    /// Whether the block takes a dimension that is not an argument of its type,
+    /// as `N` in `methods<dim N> Holder<(Cells<N>, f32)>` and in
+    /// `methods<const N: i64> Cells<N + 1>`. The arguments of the type then
+    /// don't say that there is a value to pass, so an instance of a method is
+    /// keyed by the block's own parameters.
+    pub fn has_inner_dimension(&self) -> bool {
+        let args = match &self.target {
+            Ty::Generic { args, .. } | Ty::Array(args, _) => &args[..],
+            Ty::Slice(element, _) => std::slice::from_ref(&**element),
+            _ => &[],
+        };
+        let is_argument = |param: &GenericParam| {
+            args.iter().any(|arg| match arg {
+                Ty::Path(path, _) => path.first() == Some(&param.name),
+                Ty::Expand(name, _) => *name == param.name,
+                _ => false,
+            })
+        };
+        self.generics.iter().any(|param| (param.is_dim() || param.is_const()) && !is_argument(param))
+    }
+
     /// Names each method after the block's trait. Run once the target and the
     /// trait hold no splice; running it again changes nothing.
     pub fn qualify_methods(&mut self) {
@@ -494,6 +515,7 @@ pub struct LetStmt {
     pub mutable: bool,
     pub pattern: Pat,
     pub ty: Option<Ty>,
+    /// `None` only after a reported error.
     pub value: Option<Expr>,
     pub span: Span,
 }

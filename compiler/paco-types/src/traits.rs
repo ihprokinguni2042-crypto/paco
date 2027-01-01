@@ -253,7 +253,7 @@ pub(crate) fn match_template(template: &Type, ty: &Type, bound: &mut HashMap<Str
 
 /// `ty` with `bound` applied to its parameters at once: a parameter in what
 /// they stand for belongs to another item, even when it has the same name.
-fn substitute_once(ty: &Type, bound: &HashMap<String, Type>) -> Type {
+pub(crate) fn substitute_once(ty: &Type, bound: &HashMap<String, Type>) -> Type {
     let mark = |name: &String| format!("\0{name}");
     let marks = bound.keys().map(|name| (name.clone(), Type::Generic(mark(name)))).collect();
     let values = bound.iter().map(|(name, ty)| (mark(name), ty.clone())).collect();
@@ -307,9 +307,7 @@ pub fn match_types(template: &Type, ty: &Type, bound: &mut HashMap<String, Type>
                 && all(a, b, bound)
                 && match_types(a_ret, b_ret, bound, names)
         }
-        (Type::Dim(Dim::Const(_)), Type::Dim(Dim::Const(_))) => {
-            equal_types(&substitute_generics(template, bound), ty, names)
-        }
+        (Type::Dim(Dim::Const(template)), _) => super::dims::solve(template, ty, bound),
         _ => template == ty,
     }
 }
@@ -959,6 +957,7 @@ impl Program {
             let bounds = self.record_bounds(key, &block.generics, method, Some(target), assoc);
             let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, assoc, reporter);
             self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
+            self.record_block_params(&type_name, method, &block.generics);
             if ast::base_method_name(&method.name) == method.name {
                 let reason = "is of a qualified block, not the type's own";
                 self.uncounted.insert((type_name.clone(), method.name.clone()), reason);
@@ -1242,6 +1241,25 @@ impl Program {
         let receiver = || self.methods.get(&key).and_then(|signature| signature.body_params.first());
         let template = self.templates.get(&key).or_else(receiver);
         template.is_none_or(|template| match_template(template, ty, &mut bound, self)).then_some(bound)
+    }
+
+    /// Whether `ty`, parts of which may not be known yet, can be the instance
+    /// that the block declaring the method is for, as `methods Box<string>` is.
+    pub(crate) fn is_on_instance(&self, method: &(String, String), ty: &Type) -> bool {
+        let Some(template) = self.templates.get(method) else { return true };
+        // A block for every instance takes `Box<dyn Shape>` too, whose methods
+        // that need the size of the value are reported on their own.
+        let args = super::nominal_generic_args(template);
+        let any = |(index, arg): (usize, &Type)| matches!(arg, Type::Generic(_)) && !args[..index].contains(arg);
+        if args.iter().enumerate().all(any) {
+            return true;
+        }
+        let mut open = Vec::new();
+        super::unbound_generics(ty, &HashMap::new(), self, &mut open);
+        let open =
+            open.into_iter().filter(|name| is_open_var(name) || name.contains('#')).map(|name| (name, Type::Unknown));
+        let ty = super::named::subsume_dyn(template, substitute_generics(ty, &open.collect()), self);
+        match_template(template, &ty, &mut HashMap::new(), self)
     }
 
     /// The qualified blocks for `trait_id` that apply to `ty`, with the
@@ -1789,7 +1807,7 @@ impl Program {
         if let Some(modules) = self.added_by.get(&key).filter(|modules| modules.len() > 1) {
             return Member::Ambiguous(Definers::Modules(modules.clone()));
         }
-        if table.contains_key(&key) {
+        if table.contains_key(&key) && self.is_on_instance(&key, ty) {
             return Member::Found(method.to_string(), None);
         }
         let mut found = Vec::new();

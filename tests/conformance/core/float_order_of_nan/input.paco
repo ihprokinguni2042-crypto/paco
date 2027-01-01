@@ -1,0 +1,63 @@
+// `cmp` and `sort()` put every NaN after infinity, whatever its sign.
+const MADE_BY_THE_COMPILER: f64 = comptime { 0.0 / 0.0 };
+
+fn cmps<T: Ord>(nan: &T, negated: &T, one: &T, infinity: &T) {
+    print((nan.cmp(one), negated.cmp(one), one.cmp(nan), one.cmp(negated)));
+    print((nan.cmp(infinity), negated.cmp(infinity), nan.cmp(negated), nan.cmp(nan)));
+}
+
+fn main() {
+    let zero = 0.0;
+    let nan = zero / zero;
+    let infinity = 1.0 / zero;
+
+    let mut v: Vec<f64> = Vec::new();
+    v.push(nan);
+    v.push(infinity);
+    v.push(-nan);
+    v.push(1.0);
+    v.push(MADE_BY_THE_COMPILER);
+    v.push(-0.0);
+    v.push(-infinity);
+    v.push(0.0);
+    v.sort();
+    for x in &v {
+        print(*x);
+    }
+
+    let mut w: Vec<f32> = Vec::new();
+    w.push(nan as f32);
+    w.push(-(nan as f32));
+    w.push(2.0);
+    w.push(infinity as f32);
+    w.sort();
+    for x in &w {
+        print(*x);
+    }
+
+    let mut h: Vec<f16> = Vec::new();
+    h.push(nan as f16);
+    h.push(-(nan as f16));
+    h.push(2.0);
+    h.sort();
+    for x in &h {
+        print(*x);
+    }
+
+    let mut b: Vec<bf16> = Vec::new();
+    b.push(nan as bf16);
+    b.push(-(nan as bf16));
+    b.push(2.0);
+    b.sort();
+    for x in &b {
+        print(*x);
+    }
+
+    cmps(&nan, &-nan, &1.0, &infinity);
+    cmps(&(nan as f32), &-(nan as f32), &(1.0 as f32), &(infinity as f32));
+    cmps(&(nan as f16), &-(nan as f16), &(1.0 as f16), &(infinity as f16));
+    cmps(&(nan as bf16), &-(nan as bf16), &(1.0 as bf16), &(infinity as bf16));
+    print((MADE_BY_THE_COMPILER.cmp(&1.0), nan.cmp(&1.0), MADE_BY_THE_COMPILER.cmp(&nan)));
+    print(comptime { MADE_BY_THE_COMPILER.cmp(&1.0) });
+    print((-0.0).cmp(&0.0));
+}

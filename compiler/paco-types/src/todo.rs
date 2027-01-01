@@ -66,6 +66,7 @@ pub(crate) fn expect(expr: &Expr, expected: &Type, program: &Program) {
         Expr::Block(block) | Expr::Unsafe(block, _) => {
             block.tail.iter().for_each(|tail| expect(tail, expected, program));
         }
+        Expr::Comptime { expr, .. } => expect(expr, expected, program),
         Expr::If { then_branch, else_branch, .. } => {
             let branches = then_branch.tail.iter().chain(else_branch);
             branches.for_each(|branch| expect(branch, expected, program));

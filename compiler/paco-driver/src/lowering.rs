@@ -1,17 +1,18 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use paco_diag::{Diagnostic, Reporter};
-use paco_mir::{Body, ComptimeKey, ComptimeSite, ComptimeValue, InstantiationRegistry, Profile};
+use paco_mir::autodiff::Method;
+use paco_mir::{Body, ComptimeKey, ComptimeSite, ComptimeValue, Fingerprint, InstantiationRegistry, Profile};
 use paco_span::{Definition, SourceMap, Span};
 use paco_syntax::ast::{
     BinaryOp, CALL_METHOD, Expr, FOR_ITER_METHOD, FnDecl, Item, MethodsBlock, Module, Visit, base_method_name,
 };
 
-use paco_types::Type;
+use paco_types::{Dim, Type};
 
-use crate::plan::{self, Instance, Outline, Source};
+use crate::plan::{self, Instance, Outline, Source, Traced};
 
 use super::{
     ModuleContext, bodies, function_is_generic, in_generic_block, module_owns_method, qualified_module_functions,
@@ -48,6 +49,16 @@ pub(crate) struct Session<'s, 'm> {
     /// itself defaults the same way).
     source_text: HashMap<Span, String>,
     layouts: &'s paco_mir::TypeLayouts<'m>,
+    /// [`Session::functions`] by name.
+    named: OnceCell<HashMap<String, (&'m FnDecl, &'s ModuleContext<'m>)>>,
+    /// The `drop` of each type that has one and isn't generic.
+    drops: OnceCell<HashMap<Type, String>>,
+    /// The foreign functions that the program declares.
+    externs: OnceCell<HashSet<&'m str>>,
+    /// The functions of the standard library that nothing has asked for.
+    left: RefCell<HashSet<String>>,
+    /// The types of the bodies that [`Session::reach`] went through.
+    seen: RefCell<HashSet<Type>>,
     /// What `check_callbacks` found.
     lent: RefCell<Vec<Diagnostic>>,
     /// Each function lowered so far, in the order of the bodies.
@@ -99,6 +110,11 @@ impl<'s, 'm> Session<'s, 'm> {
             dropped: RefCell::new(HashSet::new()),
             source_text,
             layouts,
+            named: OnceCell::new(),
+            drops: OnceCell::new(),
+            externs: OnceCell::new(),
+            left: RefCell::default(),
+            seen: RefCell::default(),
             lent: RefCell::default(),
             origins: RefCell::default(),
         }
@@ -152,6 +168,11 @@ impl<'s, 'm> Session<'s, 'm> {
         functions
     }
 
+    pub(crate) fn named(&self) -> &HashMap<String, (&'m FnDecl, &'s ModuleContext<'m>)> {
+        let named = |(name, function, context)| (name, (function, context));
+        self.named.get_or_init(|| self.functions().into_iter().map(named).collect())
+    }
+
     /// The symbol of `function`, which isn't generic and has the name `name`.
     pub(crate) fn symbol(&self, name: &str, function: &FnDecl, context: &ModuleContext<'m>) -> String {
         let is_entry = context.qualifier.is_empty()
@@ -159,33 +180,77 @@ impl<'s, 'm> Session<'s, 'm> {
         if is_entry { paco_mir::ENTRY_SYMBOL.to_string() } else { name.to_string() }
     }
 
-    /// Every function the compiled program contains: each module's
-    /// non-generic functions, then each generic instance they use.
+    /// The functions of the program and of its dependencies, for the errors in
+    /// the ones that nothing calls too, and what they reach: generic instances
+    /// and functions of the standard library.
     pub(crate) fn lower_program(&self) -> Lowered {
-        let empty = HashMap::new();
         let mut bodies = Vec::new();
         for (name, function, context) in self.functions() {
-            let (body, outlined) = self.lower(function, context, &empty, &[]);
-            bodies.push((self.symbol(&name, function, context), body));
-            self.note_origin((name, Vec::new()), function, 1 + outlined.len());
-            bodies.extend(outlined);
+            if context.is_std {
+                self.left.borrow_mut().insert(name);
+            } else {
+                self.lower_function(name, function, context, &mut bodies);
+            }
         }
-        bodies.extend(self.drain());
-        let mut seen = HashSet::new();
-        let mut from = 0;
-        while from < bodies.len() {
-            let types =
-                paco_mir::glue::reachable_types(bodies[from..].iter().map(|(_, body)| body), self.layouts, &mut seen);
-            from = bodies.len();
-            self.record_drops(&types);
-            bodies.extend(self.drain());
-        }
+        self.reach(&mut bodies);
         Lowered { bodies, differentiated: false, outline: None }
     }
 
-    /// Records the `drop` of each instance of a generic type in `types`. Only
-    /// generated code calls it, so no call in the program does.
-    fn record_drops(&self, types: &[Type]) {
+    /// Lowers a function that isn't generic.
+    fn lower_function(
+        &self,
+        name: String,
+        function: &FnDecl,
+        context: &ModuleContext<'m>,
+        bodies: &mut Vec<(String, Body)>,
+    ) {
+        let (body, outlined) = self.lower(function, context, &HashMap::new(), &[]);
+        bodies.push((self.symbol(&name, function, context), body));
+        self.note_origin((name, Vec::new()), function, 1 + outlined.len());
+        bodies.extend(outlined);
+    }
+
+    /// Adds to `bodies` what they reach and wasn't lowered.
+    fn reach(&self, bodies: &mut Vec<(String, Body)>) {
+        bodies.extend(self.drain());
+        let mut from = 0;
+        while from < bodies.len() {
+            let new = &bodies[from..];
+            from = bodies.len();
+            let mut names = functions_of(new);
+            let types = paco_mir::glue::reachable_types(
+                new.iter().map(|(_, body)| body),
+                self.layouts,
+                &mut self.seen.borrow_mut(),
+            );
+            names.extend(self.record_drops(&types));
+            for name in names {
+                if self.left.borrow_mut().remove(&name) {
+                    let (function, context) = self.named()[&name];
+                    self.lower_function(name, function, context, bodies);
+                }
+            }
+            bodies.extend(self.drain());
+        }
+    }
+
+    /// The `drop` of each type of the program that isn't generic.
+    fn drops(&self) -> &HashMap<Type, String> {
+        self.drops.get_or_init(|| {
+            let is_drop = |function: &FnDecl| function.name == "drop" && function.params.len() == 1;
+            let drops = self.named().iter().filter(|(_, (function, _))| is_drop(function));
+            let owned = |(name, (function, context)): (&String, &(&FnDecl, &ModuleContext<'m>))| {
+                Some((self.layouts.canonical(context.typed.self_type_of(function)?), name.clone()))
+            };
+            drops.filter_map(owned).collect()
+        })
+    }
+
+    /// Records the `drop` of each instance of a generic type in `types`, and
+    /// returns those of the other types. Only generated code calls them, so no
+    /// call in the program does.
+    fn record_drops(&self, types: &[Type]) -> Vec<String> {
+        let mut names = Vec::new();
         for ty in types {
             let canonical = self.layouts.canonical(ty);
             if self.dropped.borrow().contains(&canonical) {
@@ -193,19 +258,25 @@ impl<'s, 'm> Session<'s, 'm> {
             }
             if let Some((name, args)) = self.drop_of(&canonical) {
                 self.dropped.borrow_mut().insert(canonical);
-                self.instantiations.record(&name, &args);
+                if args.is_empty() {
+                    names.push(name);
+                } else {
+                    self.instantiations.record(&name, &args);
+                }
             }
         }
-        // `request_drops` says which functions these are for.
+        // `complete` says which functions these are for.
         self.instantiations.take_requests();
+        names
     }
 
-    /// The `drop` of `ty`, an instance of a generic type by its canonical name.
+    /// The `drop` of `ty`, a type by its canonical name.
     fn drop_of(&self, ty: &Type) -> Option<Instance> {
         let (Type::Struct(name, args) | Type::Enum(name, args)) = ty else { return None };
-        if args.is_empty() || self.layouts.live_offset(ty).is_none() {
-            return None;
+        if args.is_empty() {
+            return Some((self.drops().get(ty)?.clone(), Vec::new()));
         }
+        self.layouts.live_offset(ty)?;
         let owner = self.contexts.iter().find_map(|context| {
             let local = self.layouts.declared_in(name, context.module)?;
             module_owns_method(context.module, local, "drop")?;
@@ -215,14 +286,20 @@ impl<'s, 'm> Session<'s, 'm> {
         Some((format!("{}::drop", owner?), args.clone()))
     }
 
-    /// Adds to `requests` the `drop` of each type that `bodies` reach. `known`
-    /// has those of the types seen before.
-    pub(crate) fn request_drops(
+    /// Adds to `requests`, the generic instances that `bodies` ask for, the
+    /// other functions they name and the `drop` of each type they reach. `known`
+    /// has those of the types seen before. Returns whether the program has the
+    /// code of `bodies` whatever calls them.
+    pub(crate) fn complete(
         &self,
         bodies: &[(String, Body)],
         known: &mut HashMap<Type, Vec<Instance>>,
         requests: &mut Vec<Instance>,
-    ) {
+    ) -> bool {
+        let names = functions_of(bodies);
+        let is_root = bodies.iter().any(|(name, body)| is_root(name, body)) || self.names_extern(&names);
+        requests
+            .extend(names.into_iter().filter(|name| self.named().contains_key(name)).map(|name| (name, Vec::new())));
         let mut types = vec![Type::String];
         bodies.iter().for_each(|(_, body)| paco_mir::glue::body_types(body, &mut types));
         let mut seen = HashSet::new();
@@ -234,6 +311,54 @@ impl<'s, 'm> Session<'s, 'm> {
             }
             requests.extend(known[ty].iter().cloned());
         }
+        is_root
+    }
+
+    /// Whether one of `names` is a foreign function. The linker reports one that
+    /// no library has, also when it is in a function that nothing calls.
+    fn names_extern(&self, names: &BTreeSet<String>) -> bool {
+        let externs = self.externs.get_or_init(|| {
+            let items = self.contexts.iter().flat_map(|context| &context.module.items);
+            let blocks = items.filter_map(|item| match item {
+                Item::Extern(block) => Some(&block.functions),
+                _ => None,
+            });
+            blocks.flatten().map(|function| function.name.as_str()).collect()
+        });
+        externs.iter().any(|name| names.contains(*name))
+    }
+
+    /// Leaves out the code of the functions that the program can't reach. They
+    /// were lowered only for what is wrong in them.
+    fn leave_out(&self, lowered: &mut Lowered) {
+        let mut is_left = match &mut lowered.outline {
+            Some(outline) => outline.leave_out(lowered.bodies.len()),
+            None => self.reached(&lowered.bodies),
+        }
+        .into_iter();
+        lowered.bodies.retain(|_| is_left.next().is_some_and(|is_left| is_left));
+    }
+
+    /// Which of `bodies`, all those of the program, it can reach.
+    fn reached(&self, bodies: &[(String, Body)]) -> Vec<bool> {
+        let named = || bodies.iter().map(|(name, body)| (name.as_str(), body));
+        let places: HashMap<&str, usize> = named().enumerate().map(|(place, (name, _))| (name, place)).collect();
+        let drops = paco_mir::glue::user_drop_fns(named(), self.layouts);
+        let mut seen = HashSet::new();
+        let mut is_reached = vec![false; bodies.len()];
+        let names: Vec<_> = bodies.iter().map(|body| functions_of(std::slice::from_ref(body))).collect();
+        let is_root =
+            |place: &usize| is_root(&bodies[*place].0, &bodies[*place].1) || self.names_extern(&names[*place]);
+        let mut pending: Vec<usize> = (0..bodies.len()).filter(is_root).collect();
+        while let Some(place) = pending.pop() {
+            if std::mem::replace(&mut is_reached[place], true) {
+                continue;
+            }
+            let types = paco_mir::glue::reachable_types([&bodies[place].1], self.layouts, &mut seen);
+            let dropped = types.iter().filter_map(|ty| drops.get(&self.layouts.canonical(ty)));
+            pending.extend(names[place].iter().chain(dropped).filter_map(|name| places.get(name.as_str())));
+        }
+        is_reached
     }
 
     /// What a build keeps of `bodies`, which is all this session lowered.
@@ -244,10 +369,11 @@ impl<'s, 'm> Session<'s, 'm> {
         }
         let mut origins = self.origins.take();
         let mut known = HashMap::new();
+        let mut is_root = Vec::new();
         let mut start = 0;
         for origin in &mut origins {
             let lowered = bodies.get(start..start + origin.bodies)?;
-            self.request_drops(lowered, &mut known, &mut origin.requests);
+            is_root.push(self.complete(lowered, &mut known, &mut origin.requests));
             start += origin.bodies;
         }
         if start != bodies.len() || !origins.iter().all(|origin| origin.instance.1.iter().all(plan::can_encode)) {
@@ -262,10 +388,11 @@ impl<'s, 'm> Session<'s, 'm> {
         };
         let requests: Vec<Vec<usize>> = origins.iter().map(requests).collect::<Option<_>>()?;
         let mut start = 0;
-        let origins = origins.into_iter().zip(requests).map(|(origin, requests)| {
+        let origins = origins.into_iter().zip(requests).zip(is_root).map(|((origin, requests), is_root)| {
             let range = start..start + origin.bodies;
             start = range.end;
-            (origin.instance, origin.definition, requests, Source::Lowered(range))
+            let Origin { instance, definition, .. } = origin;
+            Traced { instance, definition, is_root, requests, source: Source::Lowered(range) }
         });
         Some(Outline { origins: origins.collect(), affected: None })
     }
@@ -378,14 +505,14 @@ impl<'s, 'm> Session<'s, 'm> {
         Some((function, context, with_projections(context, function, substitutions), hidden))
     }
 
-    /// An instance of a qualified block's method: the block's own parameters
-    /// come first in its type arguments, then the method's.
+    /// An instance of a method that is keyed by its block: the block's own
+    /// parameters come first in its type arguments, then the method's.
     fn block_instance(&self, symbol: &str, type_args: &[Type]) -> Option<Declared<'s, 'm>> {
         self.contexts.iter().find_map(|context| {
             context.module.items.iter().find_map(|item| {
                 let Item::Methods(block) = item else { return None };
                 let function = block.methods.iter().find(|method| {
-                    paco_mir::impls::is_qualified(method)
+                    paco_mir::impls::is_keyed_by_block(block, method)
                         && paco_mir::impls::method_symbol(&context.symbol_prefix, block, method).as_deref()
                             == Some(symbol)
                 })?;
@@ -435,6 +562,18 @@ impl<'s, 'm> Session<'s, 'm> {
         }
         Vec::new()
     }
+}
+
+/// The functions that `bodies` name.
+pub(crate) fn functions_of(bodies: &[(String, Body)]) -> BTreeSet<String> {
+    let mut found = Fingerprint::new();
+    bodies.iter().for_each(|(_, body)| found.body(body, |_| false));
+    found.functions().clone()
+}
+
+/// Whether something outside of the program calls `body`: the runtime, or C.
+fn is_root(name: &str, body: &Body) -> bool {
+    name == paco_mir::ENTRY_SYMBOL || body.extern_c
 }
 
 /// `substitutions` with the associated types of the parameters it binds.
@@ -583,12 +722,20 @@ pub(crate) fn lower_evaluating_comptime(
     output: &mut ComptimeOutput,
 ) -> Result<Lowered, ()> {
     let source_text = test_assert_source_text(modules, sources);
-    let evaluation = Session::with_source_text(contexts, layouts, Profile::Debug, source_text.clone());
-    let first = evaluation.lower_program();
     let outline = |session: &Session<'_, '_>, mut lowered: Lowered| {
         lowered.outline = bodies::is_planned().then(|| session.outline(&lowered.bodies)).flatten();
         lowered
     };
+    if profile != Profile::Debug && !has_comptime(modules) {
+        let session = Session::with_source_text(contexts, layouts, profile, source_text.clone());
+        let lowered = session.lower_program();
+        // The lowered program has the last word, as the search goes by names.
+        if !session.instantiations.has_comptime_sites() {
+            return finish(&session, outline(&session, lowered), layouts, externs, reporter);
+        }
+    }
+    let evaluation = Session::with_source_text(contexts, layouts, Profile::Debug, source_text.clone());
+    let first = evaluation.lower_program();
     if !evaluation.instantiations.has_comptime_sites() {
         return if profile == Profile::Debug {
             let first = outline(&evaluation, first);
@@ -658,6 +805,7 @@ pub(crate) fn finish(
         return Err(());
     }
     if !paco_mir::autodiff::has_grad_sites(&lowered.bodies) {
+        session.leave_out(&mut lowered);
         return Ok(lowered);
     }
     let mut host = SessionHost {
@@ -675,7 +823,11 @@ pub(crate) fn finish(
     lowered.bodies.extend(host.take_remaining());
     lowered.differentiated = true;
     lowered.outline = None;
-    if failed { Err(()) } else { Ok(lowered) }
+    if failed {
+        return Err(());
+    }
+    session.leave_out(&mut lowered);
+    Ok(lowered)
 }
 
 /// `#[derivative(of = f)]` registrations: `f`'s symbol to the derivative's.
@@ -732,6 +884,19 @@ impl SessionHost<'_, '_, '_> {
         symbol
     }
 
+    /// `ensure`, for a method of `owner`, whose type has the dimensions that
+    /// the instance takes hidden.
+    fn ensure_method(&mut self, base: &str, args: &[Type], owner: &Type) -> Method {
+        let symbol = self.ensure(base, args);
+        let instance = if args.is_empty() { None } else { self.session.instance(base, args) };
+        let dims = instance.map_or_else(Vec::new, |(function, context, substitutions, hidden)| {
+            let template = context.typed.self_type_of(function).expect("a method has a `Self` type");
+            let found = paco_mir::dims::bind(&paco_types::substitute_generics(template, &substitutions), owner);
+            hidden.iter().map(|name| found.get(name).cloned().unwrap_or(Type::Dim(Dim::Dyn))).collect()
+        });
+        Method { symbol, dims }
+    }
+
     fn pending_insert(&mut self, name: String, body: Body) {
         if self.lowered.insert(name.clone()) {
             self.pending.push((name, body));
@@ -744,7 +909,8 @@ impl SessionHost<'_, '_, '_> {
 }
 
 impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
-    fn method(&mut self, owner: &Type, method: &str) -> Option<String> {
+    fn method(&mut self, named: &Type, method: &str) -> Option<Method> {
+        let owner = &paco_types::erase_symbolic(named);
         let (name, args) = match owner {
             Type::Struct(name, args) | Type::Enum(name, args) => (name.clone(), args.clone()),
             _ => return None,
@@ -754,7 +920,7 @@ impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
             ["Differentiable", "Pullback", "Add"].iter().find_map(|name| impls.named_method(owner, name, method))
         });
         if let Some((symbol, args)) = block {
-            return Some(self.ensure(&symbol, &args));
+            return Some(self.ensure_method(&symbol, &args, named));
         }
         let declared = self.session.contexts.iter().find_map(|context| {
             let prefix = if context.qualifier.is_empty() { &context.symbol_prefix } else { &context.qualifier };
@@ -768,7 +934,9 @@ impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
                 })?;
             Some(resolve_key(prefix, &format!("{local}::{method}")))
         })?;
-        Some(self.ensure(&declared, &args))
+        let impls = self.session.contexts.first().and_then(|context| context.registry.impls());
+        let args = impls.and_then(|impls| impls.inner_dimension_args(owner, method, &declared)).unwrap_or(args);
+        Some(self.ensure_method(&declared, &args, named))
     }
 
     fn derivative(&mut self, function: &str) -> Option<String> {
@@ -792,10 +960,16 @@ impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
     }
 
     fn take_bodies(&mut self) -> Vec<(String, Body)> {
-        for (name, body) in self.session.drain() {
-            self.pending_insert(name, body);
-        }
-        std::mem::take(&mut self.pending)
+        let mut bodies = std::mem::take(&mut self.pending);
+        let known = bodies.len();
+        self.session.reach(&mut bodies);
+        // An instance may have been lowered before.
+        let mut place = 0;
+        bodies.retain(|(name, _)| {
+            place += 1;
+            self.lowered.insert(name.clone()) || place <= known
+        });
+        bodies
     }
 }
 

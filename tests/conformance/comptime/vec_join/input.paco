@@ -8,7 +8,8 @@ comptime fn joined_len() -> i64 {
     parts.reverse();
     let copy = parts.clone();
     parts.extend(copy);
-    parts.join(&", ").len()
+    let words = "a,bc".split(&",").collect<Vec<&string>>();
+    parts.join(&", ").len() + words.join(&", ").len()
 }
 
 fn main() {

@@ -44,6 +44,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "codegen"
+path = "fuzz_targets/codegen.rs"
+test = false
+doc = false
+bench = false
+
 [profile.release]
 debug = "line-tables-only"
 overflow-checks = true

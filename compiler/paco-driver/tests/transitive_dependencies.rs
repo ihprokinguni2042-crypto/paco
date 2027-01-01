@@ -20,7 +20,8 @@ impl World {
         World { dir }
     }
 
-    /// Commits `name.paco` and a `paco.mod` with `dependencies`, and tags it.
+    /// Commits `name.paco` and a `paco.mod` with `dependencies` on `main`, and tags
+    /// it. A tag that is already there moves.
     fn publish(&self, name: &str, tag: &str, source: &str, dependencies: &[&str]) {
         let repo = self.dir.join("repos").join(name);
         let git = |args: &[&str]| {
@@ -29,7 +30,7 @@ impl World {
         };
         if !repo.is_dir() {
             fs::create_dir_all(repo.join("src")).expect("the scratch directory should be writable");
-            git(&["init", "--quiet"]);
+            git(&["init", "--quiet", "--initial-branch", "main"]);
         }
         fs::write(repo.join("src").join(format!("{name}.paco")), format!("module {name};\n\n{source}"))
             .expect("the scratch directory should be writable");
@@ -37,7 +38,7 @@ impl World {
             .expect("the scratch directory should be writable");
         git(&["add", "."]);
         git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", tag]);
-        git(&["tag", tag]);
+        git(&["tag", "--force", tag]);
     }
 
     fn app(&self, fields: &str, dependencies: &[&str], main: &str) {
@@ -193,6 +194,47 @@ fn an_error_of_paco_get_writes_nothing() {
     assert_eq!(world.succeeds(&["run", "main.paco"]), "12\n");
 }
 
+/// Two projects share the package cache, and the tag or branch moves between
+/// them (#719). The lock file is all that tells one from the other.
+#[test]
+fn projects_with_other_commits_of_a_version_share_the_cache() {
+    for (name, source) in [("tag", "\"v1.0.0\""), ("branch", "{ branch = \"main\" }")] {
+        let world = World::new(&format!("shared_cache_{name}"));
+        let get = || {
+            world.succeeds(&["get"]);
+            fs::read_to_string(world.lock()).unwrap()
+        };
+        world.app("", &[&format!("low = {source}")], &main_with("low"));
+        world.publish("low", "v1.0.0", ONE, &[]);
+        let first = get();
+        world.publish("low", "v1.0.0", TWO, &[]);
+
+        // A project without a lock file gets what the repository has now.
+        fs::remove_file(world.lock()).unwrap();
+        let second = get();
+        assert_ne!(first, second, "{name}");
+        assert_eq!(world.succeeds(&["run", "main.paco"]), "2\n", "{name}");
+
+        // One with a lock file from another machine gets its commit, and then
+        // needs the repository no more.
+        fs::remove_dir_all(world.dir.join("packages")).unwrap();
+        for (lock, printed) in [(&first, "1\n"), (&second, "2\n")] {
+            fs::write(world.lock(), lock).unwrap();
+            assert!(world.fails(&["run", "main.paco"]).contains("run `paco get`"), "{name}");
+            assert_eq!(get(), *lock, "{name}");
+            assert_eq!(world.succeeds(&["run", "main.paco"]), printed, "{name}");
+        }
+        fs::rename(world.dir.join("repos"), world.dir.join("gone")).unwrap();
+        for (lock, printed) in [(&first, "1\n"), (&second, "2\n")] {
+            fs::write(world.lock(), lock).unwrap();
+            assert_eq!(get(), *lock, "{name}");
+            assert_eq!(world.succeeds(&["run", "main.paco"]), printed, "{name}");
+        }
+        fs::remove_file(world.lock()).unwrap();
+        assert!(world.fails(&["get"]).contains("could not fetch dependency `example.com/team/low`"), "{name}");
+    }
+}
+
 #[test]
 fn a_dependency_cannot_write_outside_the_package_cache() {
     let world = World::new("transitive_escape");
@@ -230,7 +272,8 @@ fn the_paco_range_of_every_module_is_checked() {
     world.succeeds(&["get"]);
     // What the cache says from here on doesn't hide a change in a dependency's `paco.mod`.
     world.succeeds(&["check", "main.paco"]);
-    let cached = world.dir.join("packages/example.com/team/low@v1.0.0/paco.mod");
+    let commit = paco_driver::git::resolve_ref(&world.dir.join("repos/low"), "HEAD").unwrap();
+    let cached = world.dir.join(format!("packages/example.com/team/low@{commit}/paco.mod"));
     let text = fs::read_to_string(&cached).unwrap();
     fs::write(&cached, format!("paco = \">=999.0\"\n{text}")).unwrap();
     let error = world.fails(&["check", "main.paco"]);

@@ -2,36 +2,36 @@ struct Name {
     text: string,
     length: i64,
 
-    fn hash(&self) -> u64 {
-        (self.text.hash(), self.length.hash()).hash()
+    fn hash(&self, seed: u64) -> u64 {
+        (self.text.hash(seed), self.length.hash(seed)).hash(seed)
     }
 }
 
 fn hash_twice<T: Hash>(value: T) -> bool {
-    value.hash() == value.hash()
+    value.hash(7) == value.hash(7)
 }
 
 fn hash_ref<T: Hash>(value: &T) -> u64 {
-    value.hash()
+    value.hash(7)
 }
 
 fn main() {
     let number: i64 = 5;
-    print(number.hash() == hash_ref(&number));
+    print(number.hash(7) == hash_ref(&number));
     let borrow = &number;
-    print(number.hash() == hash_ref(&borrow));
-    print(true.hash() == false.hash());
-    print('a'.hash() == 'b'.hash());
+    print(number.hash(7) == hash_ref(&borrow));
+    print(true.hash(7) == false.hash(7));
+    print('a'.hash(7) == 'b'.hash(7));
     let text = "abc";
-    print(text.hash() == hash_ref(&text));
+    print(text.hash(7) == hash_ref(&text));
     let pair = (text, 1);
-    print(pair.hash() == hash_ref(&pair));
-    print(pair.hash() == ("abc", 1).hash());
-    print((1, 2).hash() == (2, 1).hash());
+    print(pair.hash(7) == hash_ref(&pair));
+    print(pair.hash(7) == ("abc", 1).hash(7));
+    print((1, 2).hash(7) == (2, 1).hash(7));
     print(hash_twice(pair));
     print(hash_twice(Name { text: "n", length: 1 }));
     let none: Option<string> = Option::None;
-    print(none.hash() == Option::Some("a").hash());
+    print(none.hash(7) == Option::Some("a").hash(7));
     print(Option::Some("a") == Option::Some("a"));
     print(none == Option::Some("a"));
 }

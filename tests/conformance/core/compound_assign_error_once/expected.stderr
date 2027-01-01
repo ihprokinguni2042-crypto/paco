@@ -1,0 +1,5 @@
+error[PACO-E0201] input.paco:3:5: name not found `count`
+error[PACO-E0201] input.paco:4:10: name not found `at`
+error[PACO-E0201] input.paco:5:6: name not found `slot`
+  fix (placeholder): create the function `slot`
+

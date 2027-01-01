@@ -1,0 +1,6 @@
+struct Point { x: i64 }
+
+fn main() {
+    let mut p = Point { x: 1 };
+    p.y += 1;
+}

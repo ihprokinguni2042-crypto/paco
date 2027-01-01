@@ -9,7 +9,7 @@ use crate::join::Finish;
 use crate::locals::Locals;
 use crate::scheduler::SchedulerShared;
 use crate::scope::{Cancelled, Scope};
-use crate::stack::{Stack, StackFrame, new_stack};
+use crate::stack::{Stack, StackFrame, new_stack, recycle_stack};
 
 // Thread-local accessors stay out of line: a task can resume on another
 // worker, and an inlined access could reuse the previous thread's slot.
@@ -51,20 +51,19 @@ pub(crate) fn suspend_cancellable(waker: &Waker) -> Result<(), Cancelled> {
 }
 
 #[inline(never)]
-pub(crate) fn current_waker() -> Option<Waker> {
-    CURRENT_WAKER.with(|cell| cell.borrow().clone())
+fn current_task() -> Option<TaskRef> {
+    CURRENT_TASK.with_borrow(Clone::clone)
 }
 
 pub fn yield_now() {
-    if let Some(waker) = current_waker() {
-        waker.wake();
+    if let Some(task) = current_task() {
+        crate::scheduler::requeue(task);
     }
     suspend_current();
 }
 
 thread_local! {
     static CURRENT_YIELDER: Cell<*const ()> = const { Cell::new(std::ptr::null()) };
-    static CURRENT_WAKER: std::cell::RefCell<Option<Waker>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(crate) type TaskCoroutine = Coroutine<(), (), (), Stack>;
@@ -125,7 +124,7 @@ pub(crate) struct Waker {
 impl Waker {
     pub(crate) fn wake(&self) {
         if !self.fired.swap(true, Ordering::AcqRel) {
-            self.scheduler.enqueue(self.task.clone());
+            self.scheduler.enqueue_woken(self.task.clone());
         }
     }
 
@@ -139,15 +138,9 @@ impl Waker {
     }
 }
 
-#[inline(never)]
 pub(crate) fn new_waker_for_current(scheduler: &Arc<SchedulerShared>) -> Option<Waker> {
-    CURRENT_TASK.with(|cell| {
-        cell.borrow().clone().map(|task| Waker {
-            task,
-            scheduler: scheduler.clone(),
-            fired: Arc::new(AtomicBool::new(false)),
-        })
-    })
+    let task = current_task()?;
+    Some(Waker { task, scheduler: scheduler.clone(), fired: Arc::new(AtomicBool::new(false)) })
 }
 
 thread_local! {
@@ -176,10 +169,8 @@ where
     })
 }
 
-pub(crate) fn resume(task: &TaskRef, scheduler: &Arc<SchedulerShared>) -> TaskPoll {
+pub(crate) fn resume(task: &TaskRef) -> TaskPoll {
     CURRENT_TASK.with(|cell| *cell.borrow_mut() = Some(task.clone()));
-    let waker = new_waker_for_current(scheduler);
-    CURRENT_WAKER.with(|cell| *cell.borrow_mut() = waker);
 
     let mut guard = task.coroutine.lock().expect("task lock is never held across a panic: the task's own is caught");
     let Unfinished { coroutine, locals, .. } = guard.as_mut().expect("resumed a finished task");
@@ -188,7 +179,6 @@ pub(crate) fn resume(task: &TaskRef, scheduler: &Arc<SchedulerShared>) -> TaskPo
     let outcome = crate::locals::run_with(locals, || catch_unwind(AssertUnwindSafe(|| coroutine.resume(()))));
 
     CURRENT_TASK.with(|cell| *cell.borrow_mut() = None);
-    CURRENT_WAKER.with(|cell| *cell.borrow_mut() = None);
     CURRENT_YIELDER.with(|cell| cell.set(std::ptr::null()));
 
     match outcome {
@@ -197,7 +187,7 @@ pub(crate) fn resume(task: &TaskRef, scheduler: &Arc<SchedulerShared>) -> TaskPo
             let finished = guard.take();
             drop(guard);
             if let Some(Unfinished { coroutine, completion, .. }) = finished {
-                drop(coroutine);
+                recycle_stack(coroutine.into_stack());
                 completion.finish();
             }
             TaskPoll::Finished

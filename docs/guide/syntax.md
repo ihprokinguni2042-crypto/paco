@@ -35,7 +35,8 @@ fn main() {
 }
 ```
 
-- `let` binds an immutable name and `let mut` a mutable one. Mutability belongs to
+- `let` binds an immutable name and `let mut` a mutable one, and always gives it a
+  value: `let x;` is an error. Mutability belongs to
   the binding: a struct is entirely mutable or entirely immutable.
 - Statements end in `;`. The last expression of a block, without `;`, is its value.
   `if`, `match` and `{ }` are expressions, and need no `;` as statements.

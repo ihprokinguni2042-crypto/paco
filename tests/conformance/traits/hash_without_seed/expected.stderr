@@ -1,0 +1,4 @@
+error[PACO-E0340] input.paco:15:5: `Key` does not satisfy `Hash`, required by `K` in `Map::insert`
+  note: its `hash` is `fn(&self) -> u64`, but `Hash` declares `fn(&self, u64) -> u64`
+error[PACO-E0305] input.paco:16:11: expected 1 argument, found 0
+

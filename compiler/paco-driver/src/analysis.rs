@@ -267,7 +267,7 @@ fn check(
     if is_whole && !passes.found.has_errors() {
         passes.run(|reporter| {
             std::mem::swap(reporter, &mut program.reporter);
-            let _ = evaluate_comptime(&mut program, None);
+            let _ = evaluate_comptime(&mut program);
             std::mem::swap(reporter, &mut program.reporter);
         });
     }
@@ -356,7 +356,7 @@ fn check_tasks(checked: &[Checked<'_>], prelude: Option<&Module>, passes: &mut P
     let of_prelude = prelude.and_then(|prelude| {
         let mut unread = Reporter::new();
         let typed = paco_types::infer_module_with_imports(prelude, &[], &mut unread).ok()?;
-        let drops = paco_borrow::analyze_typed_module(prelude, &[], Some(&typed), &mut unread).ok()?;
+        let drops = paco_borrow::analyze_typed_module(prelude, &[], &typed, &mut unread).ok()?;
         Some((prelude, drops.tasks().clone()))
     });
     let modules: Vec<_> = checked

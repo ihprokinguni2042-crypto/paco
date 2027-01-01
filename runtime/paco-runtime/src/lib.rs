@@ -22,9 +22,7 @@ pub mod text;
 
 pub use cell_lock::{Access, Poison, is_poisoned, unlock_cell};
 pub use channel::{Receiver, RecvError, SendError, Sender, channel};
-pub use float::{
-    FLOAT_CODE_F32, FLOAT_CODE_F64, float_from_f64, float_from_int, float_to_f64, format_float, format_float_code,
-};
+pub use float::{FLOAT_CODE_F32, FLOAT_CODE_F64, float_from_f64, float_from_int, float_to_f64, format_float_code};
 #[cfg(unix)]
 pub use io::Interest;
 pub use io::{Signal, Source, Wake};

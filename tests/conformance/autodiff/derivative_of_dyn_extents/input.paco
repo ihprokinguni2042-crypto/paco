@@ -1,0 +1,74 @@
+module main;
+
+use stdlib::autodiff;
+
+struct Cells<const D: int...> {
+    data: []f32,
+    size: i64,
+    type Tangent = Cells<D...>;
+
+    fn zeros(size: i64) -> Cells<D...> {
+        Cells { data: slice_of_zeros<f32>(size), size: size }
+    }
+
+    fn zero_tangent(&self) -> Cells<D...> {
+        Cells<D...>::zeros(self.size)
+    }
+
+    fn move_by(&mut self, offset: &Cells<D...>) {}
+
+    fn first(&self) -> f32 {
+        self.data[0]
+    }
+
+    fn add(&self, other: &Cells<D...>) -> Cells<D...> {
+        let mut out = Cells<D...>::zeros(self.size);
+        for i in 0..self.size {
+            out.data[i] = self.data[i] + other.data[i];
+        }
+        out
+    }
+}
+
+struct FirstPullback<const D: int...> {
+    size: i64,
+    type Seed = f32;
+    type Gradients = Cells<D...>;
+
+    fn pullback(self, seed: f32) -> Cells<D...> {
+        let mut out = Cells<D...>::zeros(self.size);
+        out.data[0] = seed;
+        out
+    }
+}
+
+fn first_of<const D: int...>(c: &Cells<D...>) -> f32 {
+    c.first()
+}
+
+#[derivative(of = first_of)]
+fn first_derivative<const D: int...>(c: &Cells<D...>) -> (f32, FirstPullback<D...>) {
+    (c.first(), FirstPullback { size: c.size })
+}
+
+#[differentiable]
+fn loss(c: Cells<Dyn>) -> f32 {
+    first_of(&c) * 3.0 + first_of(&c)
+}
+
+// No gradient reaches `c`, so it is the `zero_tangent`.
+#[differentiable]
+fn constant(c: Cells<Dyn>, x: f32) -> f32 {
+    x
+}
+
+fn main() {
+    let (value, gradient) = autodiff::grad(loss, Cells<Dyn>::zeros(2));
+    print(value);
+    print(gradient.first());
+    let one: f32 = 1.0;
+    let (value, (of_cells, of_x)) = autodiff::grad(constant, (Cells<Dyn>::zeros(2), one));
+    print(value);
+    print(of_cells.first());
+    print(of_x);
+}

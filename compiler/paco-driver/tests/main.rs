@@ -40,9 +40,13 @@ mod http_server_example;
 mod incremental;
 mod iterator_protocol;
 mod iterator_protocol_compiled;
+#[cfg(target_os = "linux")]
+mod lazy_runtime;
 mod leak_check;
 mod lints;
 mod lsp;
+#[cfg(target_os = "linux")]
+mod map_memory;
 mod matrix_shapes;
 mod migrate_command;
 mod module_fetch;
@@ -52,6 +56,8 @@ mod operator_overloading;
 mod paco_test_command;
 mod prelude_errors;
 mod query;
+#[cfg(target_os = "linux")]
+mod read_memory;
 mod reduced_floats;
 mod run_cache;
 mod run_command;

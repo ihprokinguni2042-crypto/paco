@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use paco_span::{NodeId, Span};
 use paco_syntax::ast::{self, FieldDecl, Item, Module, Ty, VariantFields};
 
-use crate::Type;
+use crate::{Type, scalar_type, traits::substitute_once};
 
 /// Why a type cannot cross into another task.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +43,9 @@ struct Decl {
     holds_generator: bool,
     /// The declarations its fields name, by index.
     fields: Vec<usize>,
+    params: Vec<String>,
+    /// The type of each field, or of each part of a variant, over `params`.
+    members: Vec<(String, Type)>,
 }
 
 /// The structs and enums a module can reach, private ones of its imports
@@ -106,6 +109,8 @@ struct Scope<'a> {
 struct Builder<'a> {
     scopes: Vec<Scope<'a>>,
     prelude: Option<usize>,
+    /// The name of each declaration in the module being checked.
+    spelled: Vec<String>,
     decls: Vec<Decl>,
 }
 
@@ -120,6 +125,38 @@ impl<'a> Builder<'a> {
                 None if module == "core" => in_prelude(),
                 None => None,
             },
+        }
+    }
+
+    /// The type written `ty` in a declaration over `params`. What no borrow can
+    /// be in, as a dimension, is `()`.
+    fn resolved(&self, ty: &Ty, home: usize, params: &[String]) -> Type {
+        let one = |ty: &Ty| self.resolved(ty, home, params);
+        let all = |types: &[Ty]| types.iter().map(one).collect::<Vec<_>>();
+        let named = |path: &[String], args: &[Ty]| {
+            let name = self.resolve(path, home).map_or_else(|| path.join("::"), |index| self.spelled[index].clone());
+            Type::Struct(name, all(args))
+        };
+        match ty {
+            Ty::Path(path, _) if path.len() == 1 && params.contains(&path[0]) => Type::Generic(path[0].clone()),
+            Ty::Path(path, _) => scalar_type(path).unwrap_or_else(|| named(path, &[])),
+            Ty::Generic { path, args, .. } => named(path, args),
+            Ty::Tuple(items, _) if items.is_empty() => Type::Unit,
+            Ty::Tuple(items, _) => Type::Tuple(all(items)),
+            Ty::Slice(item, _) => Type::Slice(Box::new(one(item))),
+            Ty::Array(args, _) => Type::array(one(&args[0]), Type::Unit),
+            Ty::Borrow { mutable, ty, .. } => Type::Borrow { mutable: *mutable, ty: Box::new(one(ty)) },
+            Ty::RawPointer { mutable, ty, .. } => Type::RawPointer { mutable: *mutable, ty: Box::new(one(ty)) },
+            Ty::Dyn { trait_path, .. } => Type::Dyn(trait_path.join("::")),
+            Ty::Fn { params: takes, return_ty, extern_abi, is_unsafe, is_move, .. } => Type::Fn(
+                all(takes),
+                Box::new(return_ty.as_deref().map_or(Type::Unit, one)),
+                extern_abi.clone(),
+                *is_unsafe,
+                *is_move,
+            ),
+            Ty::Const(..) | Ty::DynDim(_) | Ty::Expand(..) | Ty::Existential(..) => Type::Unit,
+            _ => Type::Unknown,
         }
     }
 
@@ -210,11 +247,15 @@ impl TaskTypes {
             scopes.push(Scope { own, uses });
         }
         let prelude = imports.iter().position(|(name, _)| name.is_empty()).map(|index| index + 1);
-        let mut builder = Builder { scopes, prelude, decls: Vec::new() };
+        let spelled = declared.iter().map(|(home, name, _)| match home.checked_sub(1).map(|index| &imports[index].0) {
+            Some(qualifier) if !qualifier.is_empty() => format!("{qualifier}::{name}"),
+            _ => (*name).to_string(),
+        });
+        let mut builder = Builder { scopes, prelude, spelled: spelled.collect(), decls: Vec::new() };
         for (home, name, item) in &declared {
             let mut decl = Decl { has_drop: declares_drop(modules[*home], name, item), ..Decl::default() };
-            let (members, vouched) = match item {
-                Item::Struct(item) => (read_fields(&item.fields), is_marked(&item.attrs)),
+            let (generics, members, vouched) = match item {
+                Item::Struct(item) => (&item.generics, read_fields(&item.fields), is_marked(&item.attrs)),
                 Item::Enum(item) => {
                     let members = item.variants.iter().flat_map(|variant| match &variant.fields {
                         VariantFields::Unit => Vec::new(),
@@ -223,12 +264,15 @@ impl TaskTypes {
                         }
                         VariantFields::Struct(fields) => read_fields(fields),
                     });
-                    (members.collect(), false)
+                    (&item.generics, members.collect(), false)
                 }
                 _ => continue,
             };
+            decl.params = ast::generic_names(generics);
             for (ty, member) in members {
                 builder.read(ty, &member, *home, vouched, &mut decl);
+                let resolved = builder.resolved(ty, *home, &decl.params);
+                decl.members.push((member.0, resolved));
             }
             builder.decls.push(decl);
         }
@@ -350,6 +394,52 @@ impl TaskTypes {
                 || self.decls[decl].has_drop
                     && (borrowed_args || self.reachable(decl).any(|held| self.decls[held].holds_borrow))
         })
+    }
+
+    /// Whether the program or a module it imports declares the type `name`.
+    pub fn declares(&self, name: &str) -> bool {
+        self.names.contains_key(name)
+    }
+
+    /// The type of each field of `ty`, or of each part of its variants, when it
+    /// is a declared type with all its arguments.
+    pub fn member_types(&self, ty: &Type) -> Option<impl Iterator<Item = (&str, Type)>> {
+        let (Type::Struct(name, args) | Type::Enum(name, args)) = ty else { return None };
+        let decl = &self.decls[*self.names.get(name)?];
+        if decl.params.len() != args.len() {
+            return None;
+        }
+        let args: HashMap<String, Type> = decl.params.iter().cloned().zip(args.iter().cloned()).collect();
+        Some(decl.members.iter().map(move |(name, ty)| (name.as_str(), substitute_once(ty, &args))))
+    }
+
+    /// The type of `field` in a struct of type `ty`.
+    pub fn field_type(&self, ty: &Type, field: &str) -> Option<Type> {
+        self.member_types(ty)?.find(|(name, _)| *name == field).map(|(_, ty)| ty)
+    }
+
+    /// Whether `ty`, or anything that a value of it stores, satisfies `holds`.
+    /// What a borrow or a pointer is of isn't stored in it.
+    pub fn reaches(&self, ty: &Type, holds: &dyn Fn(&Type) -> bool) -> bool {
+        self.stores(ty, holds, &mut HashSet::new())
+    }
+
+    fn stores(&self, ty: &Type, holds: &dyn Fn(&Type) -> bool, seen: &mut HashSet<usize>) -> bool {
+        if holds(ty) {
+            return true;
+        }
+        match ty {
+            Type::Tuple(items) | Type::Array(items) => items.iter().any(|item| self.stores(item, holds, seen)),
+            Type::Slice(item) => self.stores(item, holds, seen),
+            Type::Struct(name, args) | Type::Enum(name, args) => {
+                args.iter().any(|arg| self.stores(arg, holds, seen))
+                    || self.names.get(name).is_some_and(|index| {
+                        seen.insert(*index)
+                            && self.decls[*index].members.iter().any(|(_, member)| self.stores(member, holds, seen))
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// `root` and every declaration its fields lead to.

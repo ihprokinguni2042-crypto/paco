@@ -1,0 +1,53 @@
+use stdlib::string;
+
+struct Box<T> {
+    data: T,
+
+    fn of(data: T) -> Self { Box { data: data } }
+    fn get(&self) -> &T { &self.data }
+}
+
+methods Box<string> {
+    fn text(&self) -> string { self.data.clone() }
+    fn empty() -> Self { Box { data: "" } }
+}
+
+methods<T> Box<Vec<T>> {
+    fn count(&self) -> i64 { self.data.len() }
+}
+
+fn count_of<T>(x: &Box<Vec<T>>) -> i64 { x.count() + x.get().len() }
+
+struct Cells<const N: i64> { x: i64 }
+
+methods<const N: i64> Cells<N + 1> {
+    fn before(&self) -> i64 { N + self.x }
+    fn size() -> i64 { N }
+}
+
+struct Square<const N: i64> { x: i64 }
+
+methods<const N: i64> Square<N * N> {
+    fn twice(&self) -> i64 { self.once() * 2 }
+    fn once(&self) -> i64 { self.x }
+}
+
+fn of_any<const N: i64>(cells: &Cells<N + 1>) -> i64 { cells.before() }
+fn of_all<const N: i64>(cells: &Cells<N>) -> i64 { cells.before() }
+
+fn main() {
+    let cells: Cells<4> = Cells { x: 10 };
+    print(cells.before());
+    print(Cells<4>::size());
+    print(of_any(&cells) + of_all(&cells));
+    print(Box::of("a" + "b").text());
+    print(Box::empty().text().len());
+    let mut numbers = Vec::new();
+    numbers.push(1);
+    let some = Box::of(numbers);
+    print(some.count());
+    let none: Box<Vec<string>> = Box::of(Vec::new());
+    print(none.count() + count_of(&some));
+    print(Box::of(Box::of("nested")).get().text());
+    print((&Box::of("lent")).text());
+}

@@ -22,8 +22,9 @@ use paco_mir::glue::{
 };
 use paco_mir::placement::Placement;
 use paco_mir::{
-    ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, CAbi, Constant, Local, MathOp, ObjectFile, Operand, Place,
-    Profile, Rvalue, SigAbi, Statement, Target, Terminator, TypeLayouts, UnOp,
+    ALLOCATOR_ALIGN, BOX_NEW, BasicBlockId, BinOp, Body, CAbi, Constant, Local, MathOp, ObjectFile, Operand,
+    PANIC_MESSAGES, Place, Profile, RUNTIME_INTRINSICS, Rvalue, SigAbi, Statement, Target, Terminator, TypeLayouts,
+    UnOp,
 };
 use paco_types::{FloatWidth, IntWidth, Type};
 
@@ -105,6 +106,9 @@ impl<'a> LlvmBackend<'a> {
         }
         generator.add_function_attributes();
         generator.finish_debug_info();
+        if target.profile == Profile::Release {
+            crate::unwind::remove_checks(&module, &generator.builder, &generator.checks.take());
+        }
         if let Some((_, entry)) = self.bodies.iter().find(|(name, _)| name == paco_mir::ENTRY_SYMBOL) {
             let flag = module.add_global(context.i8_type(), None, paco_mir::ENTRY_RETURNS_VALUE_SYMBOL);
             flag.set_initializer(&context.i8_type().const_int((entry.return_ty != Type::Unit) as u64, false));
@@ -217,6 +221,7 @@ pub(crate) struct Generator<'ctx, 'm, 'a> {
     unwind: std::cell::Cell<Option<BasicBlock<'ctx>>>,
     /// Set while the unwind block is emitted: its drops check nothing.
     cleaning: std::cell::Cell<bool>,
+    checks: std::cell::RefCell<crate::unwind::Checks<'ctx>>,
 }
 
 struct DebugInfo<'ctx> {
@@ -227,102 +232,6 @@ struct DebugInfo<'ctx> {
 }
 
 type Location<'ctx> = (Option<PointerValue<'ctx>>, u32, u32);
-
-const PANIC_MESSAGES: [&str; 10] = [
-    "negative slice length",
-    "division by zero",
-    "remainder by zero",
-    "attempt to divide with overflow",
-    "attempt to add with overflow",
-    "attempt to subtract with overflow",
-    "attempt to multiply with overflow",
-    "attempt to negate with overflow",
-    "attempt to shift left with overflow",
-    "attempt to shift right with overflow",
-];
-
-/// The builtins a call to which becomes a call to the runtime's `paco_<name>`.
-const RUNTIME_INTRINSICS: [&str; 79] = [
-    "string_len_bytes",
-    "string_next_char_boundary",
-    "string_char_at",
-    "string_byte_at",
-    "string_slice_utf8",
-    "fs_read_to_string",
-    "fs_write_string",
-    "stdin_read_to_string",
-    "stdin_read_line",
-    "stderr_write",
-    "stdout_write_string",
-    "stdout_write_bytes",
-    "stdout_flush",
-    "stderr_write_string",
-    "string_concat",
-    "string_join",
-    "int_to_string",
-    "uint_to_string",
-    "bool_to_string",
-    "float_to_string",
-    "float_to_fixed",
-    "char_to_string",
-    "arg_count",
-    "arg_at",
-    "string_as_bytes",
-    "string_to_bytes",
-    "string_from_bytes",
-    "bytes_write_string",
-    "string_hash",
-    "string_parse_float",
-    "slice_sort",
-    "rt_sleep_ns",
-    "rt_monotonic_ns",
-    "rt_wall_ns",
-    "rt_scope_open",
-    "rt_scope_select",
-    "rt_scope_limit",
-    "rt_scope_deadline",
-    "rt_scope_cancel",
-    "rt_scope_wait",
-    "rt_scope_close",
-    "rt_cancelled",
-    "rt_wait_fd",
-    "rt_exit",
-    "rt_tcp_listen",
-    "rt_tcp_port",
-    "rt_tcp_stop_listening",
-    "rt_tcp_connect",
-    "rt_tcp_accept",
-    "rt_tcp_read",
-    "rt_tcp_read_string",
-    "rt_tcp_write",
-    "rt_tcp_set_deadline",
-    "rt_tcp_close",
-    "rt_tls_start",
-    "rt_fs_read",
-    "rt_fs_write",
-    "rt_fs_list",
-    "rt_fs_create_dir",
-    "rt_fs_create_new_dir",
-    "rt_fs_remove_file",
-    "rt_fs_remove_dir_all",
-    "rt_fs_rename",
-    "rt_fs_metadata",
-    "rt_fs_canonical",
-    "rt_fs_set_executable",
-    "rt_process_run",
-    "rt_process_replace",
-    "rt_env_var",
-    "rt_env_current_dir",
-    "rt_env_current_exe",
-    "rt_env_os",
-    "rt_env_arch",
-    "rt_path_join",
-    "rt_path_is_absolute",
-    "rt_path_part",
-    "rt_path_split_list",
-    "rt_os_error_kind",
-    "rt_os_error_message",
-];
 
 pub(crate) struct Frame<'ctx, 'b> {
     pub(crate) body: &'b Body,
@@ -369,6 +278,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
             debug_info: None,
             unwind: std::cell::Cell::new(None),
             cleaning: std::cell::Cell::new(false),
+            checks: std::cell::RefCell::default(),
         };
         if frame_pointers && locator.is_some() {
             let (builder, unit) = module.create_debug_info_builder(
@@ -587,6 +497,15 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         instruction.set_alignment(4).expect("alignment");
         instruction.set_atomic_ordering(AtomicOrdering::Monotonic).expect("atomic");
         self.branch_if(load.into_int_value(), ask, otherwise);
+        let block = self.builder.get_insert_block().expect("inside a block");
+        let (one, many) = (self.context.i32_type().const_int(1, false), self.context.i32_type().const_int(2000, false));
+        let weights = [self.context.metadata_string("branch_weights").into(), one.into(), many.into()];
+        block
+            .get_terminator()
+            .expect("the branch was just built")
+            .set_metadata(self.context.metadata_node(&weights), self.context.get_kind_id("prof"))
+            .expect("metadata");
+        self.checks.borrow_mut().insert(block, otherwise);
         self.builder.position_at_end(ask);
         let unwinding_fn = self.module.get_function("paco_rt_unwinding").expect("declared");
         let answer = self.call(unwinding_fn, &[]).expect("returns whether the task unwinds");
@@ -2441,6 +2360,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
             "string_next_char_boundary"
             | "arg_count"
             | "string_hash"
+            | "rt_hash_seed"
             | "rt_monotonic_ns"
             | "rt_wall_ns"
             | "rt_scope_open"

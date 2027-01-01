@@ -1330,7 +1330,12 @@ impl Parser<'_, '_> {
         let mutable = self.matches(TokenKind::Mut);
         let pattern = self.pattern()?;
         let ty = if self.matches(TokenKind::Colon) { Some(self.ty()?) } else { None };
-        let value = if self.matches(TokenKind::Equal) { Some(self.expr()?) } else { None };
+        let value = if self.matches(TokenKind::Equal) {
+            Some(self.expr()?)
+        } else {
+            self.error_here("PACO-E0112", "expected `=` and a value: a `let` gives its variable one");
+            None
+        };
         self.expect_semicolon();
         let span = Span::new(self.previous().span.file_id(), start, self.previous().span.end());
         Ok(LetStmt { mutable, pattern, ty, value, span })

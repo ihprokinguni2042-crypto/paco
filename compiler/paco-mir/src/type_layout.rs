@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use paco_span::{Node, NodeMap};
 use paco_syntax::ast::{
@@ -153,6 +153,7 @@ fn declares_drop(methods: &[paco_syntax::ast::FnDecl]) -> bool {
     methods.iter().any(|method| method.name == "drop")
 }
 
+#[derive(Clone)]
 pub struct TypeLayouts<'a> {
     struct_decls: HashMap<String, &'a StructDecl>,
     enum_decls: HashMap<String, &'a EnumDecl>,
@@ -172,7 +173,7 @@ pub struct TypeLayouts<'a> {
     /// it writes its own types without a qualifier.
     declaring_module: RefCell<Option<String>>,
     /// The associated types of every module, for a field like `Option<I::Item>`.
-    impls: Option<Rc<ImplTable<'a>>>,
+    impls: Option<Arc<ImplTable<'a>>>,
 }
 
 impl<'a> TypeLayouts<'a> {
@@ -650,7 +651,7 @@ impl<'a> TypeLayouts<'a> {
 
     /// Gives the layouts the program's associated types, which a field's type
     /// may name.
-    pub fn set_impls(&mut self, impls: Option<Rc<ImplTable<'a>>>) {
+    pub fn set_impls(&mut self, impls: Option<Arc<ImplTable<'a>>>) {
         self.impls = impls;
     }
 

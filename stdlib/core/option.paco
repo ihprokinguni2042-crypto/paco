@@ -161,10 +161,10 @@ pub methods<T: Ord> Option<T> {
 }
 
 pub methods<T: Hash> Option<T> {
-    pub fn hash(&self) -> u64 {
+    pub fn hash(&self, seed: u64) -> u64 {
         match self {
-            Option::Some(value) => (1, value.hash()).hash(),
-            Option::None => 0.hash(),
+            Option::Some(value) => (1, value.hash(seed)).hash(seed),
+            Option::None => 0.hash(seed),
         }
     }
 }

@@ -27,17 +27,17 @@ fn named(line: i64, tag: string, parent: Option<i64>) -> Kind {
 
 fn main() {
     let a = Position { file: "ma" + "in", line: 3 };
-    print(a.hash() == Position { file: "main", line: 3 }.hash());
-    print(a.hash() == Position { file: "main", line: 4 }.hash());
+    print(a.hash(7) == Position { file: "main", line: 3 }.hash(7));
+    print(a.hash(7) == Position { file: "main", line: 4 }.hash(7));
     print(a.file);
-    print(Empty {} == Empty {} && Empty {}.hash() == Empty {}.hash());
-    print(Kind::Unit.hash() == Kind::Unit.hash());
-    print(Kind::Unit.hash() == Kind::Other.hash());
-    print(Kind::Pair(1, "x").hash() == Kind::Pair(1, "x").hash());
-    print(Kind::Pair(1, "x").hash() == Kind::Pair(1, "y").hash());
+    print(Empty {} == Empty {} && Empty {}.hash(7) == Empty {}.hash(7));
+    print(Kind::Unit.hash(7) == Kind::Unit.hash(7));
+    print(Kind::Unit.hash(7) == Kind::Other.hash(7));
+    print(Kind::Pair(1, "x").hash(7) == Kind::Pair(1, "x").hash(7));
+    print(Kind::Pair(1, "x").hash(7) == Kind::Pair(1, "y").hash(7));
     let full = named(1, "t", Option::Some(9));
     print(full == named(1, "t", Option::Some(9)));
-    print(full.hash() == named(1, "t", Option::Some(9)).hash());
-    print(full.hash() == named(1, "u", Option::Some(9)).hash());
-    print(full.hash() == named(1, "t", Option::None).hash());
+    print(full.hash(7) == named(1, "t", Option::Some(9)).hash(7));
+    print(full.hash(7) == named(1, "u", Option::Some(9)).hash(7));
+    print(full.hash(7) == named(1, "t", Option::None).hash(7));
 }

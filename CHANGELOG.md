@@ -10,11 +10,22 @@ prints it.
 
 ### Changed
 
+- **Breaking:** `Hash` is `fn hash(&self, seed: u64) -> u64`. A type that writes its own
+  passes the seed on: `(self.a.hash(seed), self.b.hash(seed)).hash(seed)`. `Map` and `Set`
+  use a seed that is different in each run, so nobody can send keys that make them slow,
+  and their iteration order may change from one run to the next
+  ([#714](https://github.com/pacolang/paco/issues/714)).
+- A build generates machine code only for the functions that the program can reach, not
+  for all of the prelude and of the imported modules. An error in a function that nothing
+  calls is still reported ([#791](https://github.com/pacolang/paco/issues/791)).
 - The command that rewrites the imports of `stdlib::numerics`, `math` and `blas` is
   `paco mod migrate`; it was `paco fix`, which does something else now
   ([#285](https://github.com/pacolang/paco/issues/285)).
 - A module of the standard library used without its `use` is `PACO-E1001`, not
   `PACO-E0306` ([#285](https://github.com/pacolang/paco/issues/285)).
+- A function with a long row of `if` or `match` compiles faster. One with 4,000 `match`
+  takes 1.7 s in place of 24 s in a debug build
+  ([#738](https://github.com/pacolang/paco/issues/738)).
 - After an edit in the body of a function, `paco build` and `paco run` check and compile
   only that function and the ones that share its machine code file. With 4,000
   functions, a build takes about 210 ms instead of 780
@@ -22,15 +33,29 @@ prints it.
 - On macOS, an edit that adds a line no longer compiles every function below it again, and
   `paco build` writes the lines that a backtrace shows without running `dsymutil`
   ([#670](https://github.com/pacolang/paco/issues/670)).
+- Printing a float, or making a string of it, is 25 times as fast. The digits are the same,
+  except the last one of a few `f32`, which is now the closest: `-1408204.3`, not
+  `-1408204.2` ([#739](https://github.com/pacolang/paco/issues/739)).
+- `paco check` checks a program with compile-time code once, not twice. One with 1,000
+  functions takes 222 ms in place of 350
+  ([#743](https://github.com/pacolang/paco/issues/743)).
+- The first development build of a program generates its machine code on every core. One
+  with 1,000 functions takes 430 ms in place of 606
+  ([#744](https://github.com/pacolang/paco/issues/744)).
 - After an edit in the body of a function, `paco check` doesn't read or check again the
   bodies that didn't change ([#674](https://github.com/pacolang/paco/issues/674)).
 - `paco check` and `paco build` do nothing when no file changed, and print what they
   printed before, errors and warnings included. A build checks the types and borrows of
   the main module once, not twice ([#646](https://github.com/pacolang/paco/issues/646)).
+- The gradient of a function that reads a slice in a loop takes half the time
+  ([#740](https://github.com/pacolang/paco/issues/740)).
 - After an edit, `paco build`, `paco run` and `paco test` generate machine code only for
   the functions near the change and take the rest from the build cache. The binary is the
   same as the one of a clean build, and `PACO_CACHE_VERIFY=1` checks that
   ([#645](https://github.com/pacolang/paco/issues/645)).
+- The `#[derivative]` of a method that takes `&self` takes `&T`, and that of `&mut self`
+  takes `&mut T`. It had to take `T`, and freed the value of the caller
+  ([#759](https://github.com/pacolang/paco/issues/759)).
 - `paco get` also fetches what the dependencies need, so `paco.mod` lists only what the
   project itself imports. When two modules ask for different versions of a third, the
   highest compatible one is used, and incompatible ones are an error. `paco mod tidy`
@@ -40,22 +65,49 @@ prints it.
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
   ([#538](https://github.com/pacolang/paco/issues/538)).
+- A task that wakes another runs it next on the same thread when it suspends. 50,000 round
+  trips between two tasks over channels take 36 ms in place of 2.6 s
+  ([#715](https://github.com/pacolang/paco/issues/715)).
+- A program that waits uses no processor time. Its threads no longer wake up 100 times a
+  second each ([#717](https://github.com/pacolang/paco/issues/717)).
+- A task that ends leaves its stack for the next one, so starting a task no longer asks
+  the system for memory each time. 100,000 tasks in rounds of 10,000 take about 0.4 s in
+  place of 3.7 s ([#715](https://github.com/pacolang/paco/issues/715)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
+- A value that goes into a channel wakes one of the tasks that wait for it, the first, and
+  not all of them. Receiving from 4,000 tasks that wait to send takes 113 ms in place of
+  670 ([#741](https://github.com/pacolang/paco/issues/741)).
+- Reading a file needs its size in memory once, not twice. One read of a socket returns at
+  most 64 KiB, even when `max` is more
+  ([#742](https://github.com/pacolang/paco/issues/742)).
 - `paco check` takes a third less time and `paco build` less too: the compiler uses the
   allocator that Paco programs use ([#667](https://github.com/pacolang/paco/issues/667)).
+- A program starts its worker threads when it first needs them, with a task, a channel, a
+  timer or I/O that waits. One that never does has a single thread
+  ([#745](https://github.com/pacolang/paco/issues/745)).
 - A struct or an enum that is returned, passed on or matched is copied less: a call
   writes its result where it is needed, and an argument that owns something is used
   where the caller has it. The parser in `selfhost/` takes a quarter less time
   ([#540](https://github.com/pacolang/paco/issues/540)).
+- A release build asks whether a task unwinds only after a call that can panic or wait.
+  `fib(42)` takes 454 ms in place of 791
+  ([#721](https://github.com/pacolang/paco/issues/721)).
+- `paco run` starts a program that it has just built without waiting for the disk, and the
+  program goes into the build cache while it runs. Hello world takes 78 ms in place of 121
+  the first time ([#753](https://github.com/pacolang/paco/issues/753)).
 
 ### Added
 
+- `string`, `Map`, `Set` and `StringBuf` have `is_empty`, and `Map` and `Set` have `clear`
+  ([#622](https://github.com/pacolang/paco/issues/622)).
 - Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
   `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
   `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
   like, `to_digit` and `len_utf8` on `char`
   ([#699](https://github.com/pacolang/paco/issues/699)).
+- `strip_prefix`, `replace` and `repeat` on `string`
+  ([#623](https://github.com/pacolang/paco/issues/623)).
 - Integers have `min`, `max`, `clamp` and `pow`, and signed ones also `abs`, `signum` and
   `rem_euclid`. `f64` and
   `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
@@ -111,38 +163,98 @@ prints it.
 - A `#[test]` or `#[bench]` function with the wrong signature is reported at the function, in
   its own file. The error pointed into `<paco test main>`, a file the compiler makes
   ([#625](https://github.com/pacolang/paco/issues/625)).
+- An argument of `eq`, `cmp` or `hash` on a `string`, or on a tuple that owns one, can't change or move the
+  value any more: `s.eq(&{ let t = s; t })` read freed memory. It is an error now, as for
+  any other method ([#804](https://github.com/pacolang/paco/issues/804)).
+- In `f(&s, { s = t; &s })` the second argument can't change what the first one borrows.
+  `f` read freed memory. The same holds for a receiver, as in `a.m({ a = b; &a })`
+  ([#804](https://github.com/pacolang/paco/issues/804)).
+- A borrow of a temporary in a tuple pattern, as in `let (q, _) = (&("i" + "j"), 1);`, is
+  `PACO-E0601`. It compiled and read freed memory
+  ([#812](https://github.com/pacolang/paco/issues/812)).
+- When a program and a module it imports have a type of the same name, a method of the
+  imported one can't return a borrow unseen: the program compiled and read freed memory
+  ([#812](https://github.com/pacolang/paco/issues/812)).
+- An error in the place of `place += value` is reported once, not twice, and when the name
+  isn't there the compiler no longer stops with an internal error
+  ([#816](https://github.com/pacolang/paco/issues/816)).
+- A `comptime` block has the type that its context expects: `const B: u64 = comptime { 3 + 4 };`
+  was a type mismatch ([#805](https://github.com/pacolang/paco/issues/805)).
+- `let x;` is a syntax error. `paco check` accepted it and `paco run` stopped with an internal
+  error ([#736](https://github.com/pacolang/paco/issues/736)).
+- A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of
+  `N`. It got `-1` when `N` was only known at run time
+  ([#796](https://github.com/pacolang/paco/issues/796)).
+- A method of a block such as `methods Box<string>` can't be called on a `Box<i64>`
+  (`PACO-E0314`). The call compiled and read the number as a string, or stopped the compiler
+  when the block had a `const` parameter
+  ([#817](https://github.com/pacolang/paco/issues/817)).
+- An associated call finds the arguments of its type from those of the call.
+  `Pair::flip(&a, &b)`, which returns a `Pair<B, A>`, had `A` and `B` the other way round,
+  and one that returns another type crashed the compiler
+  ([#797](https://github.com/pacolang/paco/issues/797)).
 - A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
   of the value it was called on, and no longer that of a copy that is gone
   ([#734](https://github.com/pacolang/paco/issues/734)).
+- `type Tangent = Gradient;` in a `struct` or an `enum` is an error when there is no type
+  `Gradient`. The compiler stopped with an internal error, or said nothing
+  ([#728](https://github.com/pacolang/paco/issues/728)).
+- A value can be read while a generator from one of its `&self` methods is alive, as in
+  `for x in reader.items() { print(reader.left); }`. It was `PACO-E0604`
+  ([#815](https://github.com/pacolang/paco/issues/815)).
 - `self = value` in a method that takes `&mut self` writes the value. It did nothing
   ([#735](https://github.com/pacolang/paco/issues/735)).
+- A limit on address space, such as `ulimit -v`, no longer gives an internal compiler
+  error: `paco` says how much it needs, and a release build of it needs 128 MiB of stack
+  in place of 1 GiB ([#748](https://github.com/pacolang/paco/issues/748)).
 - The build cache stays near its limit of 1 GiB however many programs run in a day. It was
   checked once a day, and could fill the disk before that
   ([#712](https://github.com/pacolang/paco/issues/712)).
 - `let names = if ready { load() } else { Vec::new() };` needs no type annotation: a branch
   that leaves the type of its value open takes it from another, in a `match` too
   ([#711](https://github.com/pacolang/paco/issues/711)).
+- `time::SystemTime::now` gives the start of 1970 when the clock of the machine is set to
+  an earlier date; it ended the program ([#749](https://github.com/pacolang/paco/issues/749)).
 - `Vec<((i64, i64), i64)>` is accepted: a tuple that starts with a tuple was read as a
   constant dimension ([#705](https://github.com/pacolang/paco/issues/705)).
 - Calling a method added with `methods f64` no longer crashes the compiler
   ([#706](https://github.com/pacolang/paco/issues/706)).
+- `paco check` no longer takes twice as long for each method call or operator that a chain
+  adds: one with 20 calls took 4 seconds
+  ([#761](https://github.com/pacolang/paco/issues/761)).
 - `&mut` takes a value made in place, as in `fill(&mut Vec::new())`. The error named a
   `place` that is not in the program
   ([#701](https://github.com/pacolang/paco/issues/701)).
+- `cmp` and `sort()` put every NaN after infinity. A NaN could go first or last, depending on
+  its sign, so a development build and a release build of one program could differ
+  ([#718](https://github.com/pacolang/paco/issues/718)).
 - A function that a `methods` block gives a primitive can be generic or return a type with
   arguments, such as `Option<char>`. It crashed the compiler
   ([#700](https://github.com/pacolang/paco/issues/700)).
+- The gradient of a function that calls an operation with a `#[derivative]` works on a type
+  with `Dyn` extents; it crashed the compiler
+  ([#760](https://github.com/pacolang/paco/issues/760)).
+- The methods that a gradient calls by itself (`pullback`, `zero_tangent`, `add`) get the
+  value of a `dim` parameter of their type. They got `-1`
+  ([#771](https://github.com/pacolang/paco/issues/771)).
 - A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
   another iterator gives can be used again after it went into a tuple or an array
   ([#696](https://github.com/pacolang/paco/issues/696)).
 - A closure can build an empty collection for a generic function:
   `found.unwrap_or_else(|| Vec::new())`
   ([#697](https://github.com/pacolang/paco/issues/697)).
+- A `Map` or a `Set` that gains and loses entries stays the size that its entries need. It
+  doubled each time the slots of removed entries filled half of it
+  ([#713](https://github.com/pacolang/paco/issues/713)).
 - An unknown method in a chain is one error. The closures and fields that came after it
   were reported too ([#698](https://github.com/pacolang/paco/issues/698)).
 - The backtrace of a panic in code that `#[derive]` made names the line of the derive in the
   standard library, not a line of the program that has nothing to do with it
   ([#647](https://github.com/pacolang/paco/issues/647)).
+- Two projects can use two commits of the same tag or branch. The package cache has a
+  directory for each commit, so `paco get` no longer succeeds with a commit that the build
+  then rejects. Without a `paco.lock`, `paco get` asks the repository for the commit even if
+  it has the module ([#719](https://github.com/pacolang/paco/issues/719)).
 - An empty `Vec`, a `None` or an enum value kept in a variable first can be assigned to a
   field and passed to a generic function, as the same value written there can
   ([#686](https://github.com/pacolang/paco/issues/686)).

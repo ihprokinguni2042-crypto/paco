@@ -1,0 +1,20 @@
+panic at input.paco:14:5: dimension `N` = `B + 1` overflows i64 or divides by zero
+   at next::dyn (input.paco:14:5)
+   at next_of (input.paco:26:5)
+   at <spawned task> (input.paco:48:19)
+panic at input.paco:18:5: dimension `N` = `B - 1` overflows i64 or divides by zero
+   at previous::dyn (input.paco:18:5)
+   at previous_of (input.paco:30:5)
+   at <spawned task> (input.paco:49:19)
+panic at input.paco:22:5: dimension `N` = `B * C` overflows i64 or divides by zero
+   at product::dyn_dyn (input.paco:22:5)
+   at product_of (input.paco:34:5)
+   at <spawned task> (input.paco:50:19)
+panic at input.paco:22:5: dimension `N` = `B * C` overflows i64 or divides by zero
+   at product::dyn_dyn (input.paco:22:5)
+   at product_of (input.paco:34:5)
+   at <spawned task> (input.paco:51:19)
+panic at input.paco:22:5: dimension `N` = `B * C` overflows i64 or divides by zero
+   at product::dyn_dyn (input.paco:22:5)
+   at product_of (input.paco:34:5)
+   at <spawned task> (input.paco:52:19)

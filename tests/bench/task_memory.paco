@@ -14,7 +14,7 @@ fn resident() -> i64 {
     let status = io::read_file(&"/proc/self/status").unwrap();
     for line in status.lines() {
         if line.starts_with(&"VmRSS:") {
-            let kib = line.split(&":").get(1).unwrap().split(&"kB").get(0).unwrap().trim();
+            let kib = line.split(&":").skip(1).next().unwrap().split(&"kB").next().unwrap().trim();
             return kib.parse_int().unwrap() * 1024;
         }
     }

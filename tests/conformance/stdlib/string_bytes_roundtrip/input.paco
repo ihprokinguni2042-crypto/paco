@@ -30,7 +30,7 @@ fn write_into(at: i64) -> string {
 }
 
 fn same_hash() -> bool {
-    string_hash(&"key") == string_hash(&"key") && string_hash(&"key") != string_hash(&"kez")
+    string_hash(&"key", 7) == string_hash(&"key", 7) && string_hash(&"key", 7) != string_hash(&"kez", 7)
 }
 
 fn third_byte(text: string) -> i64 {

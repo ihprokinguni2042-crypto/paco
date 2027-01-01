@@ -8,7 +8,7 @@ use paco_codegen_cranelift::{group_count, group_of};
 use paco_diag::Reporter;
 use paco_mir::{Body, DEFAULT_MAX_INSTANTIATIONS_PER_METHOD, Fingerprint, Profile, name_outlined};
 use paco_span::{Definition, SourceMap};
-use paco_syntax::ast::{FnDecl, Module};
+use paco_syntax::ast::Module;
 use paco_types::Type;
 
 use crate::ModuleContext;
@@ -16,7 +16,7 @@ use crate::lowering::{
     ComptimeOutput, Declared, Lowered, Session, evaluate_sites, finish, report_instances, test_assert_source_text,
     type_decls,
 };
-use crate::plan::{self, Instance, Outline, Plan, Source};
+use crate::plan::{self, Instance, Outline, Plan, Source, Traced};
 
 /// Why the program can't be lowered with what was read of it: it needs the
 /// bodies of these too, or all of them when there are none.
@@ -74,6 +74,8 @@ struct Function {
     /// Its place in the plan.
     last: Option<usize>,
     definition: Definition,
+    is_root: bool,
+    /// Those that its code is in, if it has any.
     groups: Vec<u32>,
     requests: Vec<usize>,
     /// Its code isn't what it was.
@@ -84,10 +86,8 @@ struct Function {
 struct Part<'p, 's, 'm> {
     session: &'p Session<'s, 'm>,
     plan: &'p Plan,
-    /// The functions that aren't generic, by name.
-    named: HashMap<String, (&'m FnDecl, &'s ModuleContext<'m>)>,
     functions: Vec<Function>,
-    /// The place in `functions` of each instance of a generic function.
+    /// The place of each in `functions`.
     instances: HashMap<Instance, usize>,
     affected: BTreeSet<u32>,
     drops: HashMap<Type, Vec<Instance>>,
@@ -95,23 +95,22 @@ struct Part<'p, 's, 'm> {
 
 impl<'p, 's, 'm> Part<'p, 's, 'm> {
     fn lower(session: &'p Session<'s, 'm>, plan: &'p Plan, changed: &HashSet<Definition>) -> Result<Lowered, Missing> {
-        let named = session.functions().into_iter().map(|(name, function, context)| (name, (function, context)));
         let functions = plan.origins.iter().enumerate().map(|(last, origin)| Function {
             instance: origin.instance.clone(),
             last: Some(last),
             definition: origin.definition,
+            is_root: origin.is_root,
             groups: origin.symbols.iter().map(|symbol| group_of(&symbol.name, plan.count)).collect(),
             requests: origin.requests.clone(),
             is_changed: changed.contains(&origin.definition),
             bodies: None,
         });
         let functions: Vec<_> = functions.collect();
-        let generic = functions.iter().enumerate().filter(|(_, function)| !function.instance.1.is_empty());
+        let instances = functions.iter().enumerate().map(|(place, function)| (function.instance.clone(), place));
         let mut part = Self {
             session,
             plan,
-            named: named.collect(),
-            instances: generic.map(|(place, function)| (function.instance.clone(), place)).collect(),
+            instances: instances.collect(),
             affected: functions
                 .iter()
                 .filter(|function| function.is_changed)
@@ -125,7 +124,7 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
         let used =
             || part.functions.iter().zip(&is_used).filter(|(_, is_used)| **is_used).map(|(function, _)| function);
         if group_count(used().map(|function| function.groups.len()).sum()) != plan.count
-            || used().any(|function| !function.instance.1.iter().all(plan::can_encode))
+            || !part.functions.iter().all(|function| function.instance.1.iter().all(plan::can_encode))
         {
             return Err(Missing::new());
         }
@@ -133,17 +132,20 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
         Ok(part.finish(&is_used, declared))
     }
 
-    /// Lowers every function of the groups that change, and says which
-    /// functions the program still has.
+    /// Lowers every function of the groups that change, and the changed ones
+    /// without code for the errors in them. Says which functions have code.
     fn lower_affected(&mut self) -> Result<Vec<bool>, Missing> {
-        let mut is_used: Vec<bool> = vec![true; self.functions.len()];
+        let mut is_used = self.used();
         loop {
+            let is_kept = self.kept();
             let to_lower: Vec<usize> = (0..self.functions.len())
                 .filter(|place| {
                     let function = &self.functions[*place];
-                    is_used[*place]
-                        && function.bodies.is_none()
-                        && (function.is_changed || function.groups.iter().any(|group| self.affected.contains(group)))
+                    // One that had no code has no groups yet.
+                    let is_affected =
+                        function.groups.is_empty() || function.groups.iter().any(|group| self.affected.contains(group));
+                    function.bodies.is_none()
+                        && (is_used[*place] && is_affected || is_kept[*place] && function.is_changed)
                 })
                 .collect();
             if to_lower.is_empty() {
@@ -151,7 +153,7 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
             }
             let mut missing = Missing::new();
             for place in to_lower {
-                self.lower_function(place, &mut missing)?;
+                self.lower_function(place, is_used[place], &mut missing)?;
             }
             if !missing.is_empty() {
                 return Err(missing);
@@ -165,24 +167,30 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
         }
     }
 
-    /// Which functions the ones that aren't generic reach.
+    fn reached(&self, is_root: impl Fn(usize) -> bool) -> Vec<bool> {
+        let roots = (0..self.functions.len()).filter(|place| is_root(*place));
+        plan::reached(self.functions.len(), roots, |place| &self.functions[place].requests)
+    }
+
+    /// Which functions a build of the whole program lowers.
+    fn kept(&self) -> Vec<bool> {
+        self.reached(|place| {
+            let (name, args) = &self.functions[place].instance;
+            args.is_empty() && self.session.named().get(name).is_some_and(|(_, context)| !context.is_std)
+        })
+    }
+
+    /// Which functions have code.
     fn used(&self) -> Vec<bool> {
-        let mut used = vec![false; self.functions.len()];
-        let roots = self.functions.iter().enumerate().filter(|(_, function)| function.instance.1.is_empty());
-        let mut pending: Vec<usize> = roots.map(|(place, _)| place).collect();
-        while let Some(place) = pending.pop() {
-            if !std::mem::replace(&mut used[place], true) {
-                pending.extend(&self.functions[place].requests);
-            }
-        }
-        used
+        let is_kept = self.kept();
+        self.reached(|place| is_kept[place] && self.functions[place].is_root)
     }
 
     fn declaration(&self, (name, args): &Instance) -> Result<Declared<'s, 'm>, Missing> {
         if !args.is_empty() {
             return self.session.instance(name, args).ok_or_else(Missing::new);
         }
-        let (function, context) = self.named.get(name).ok_or_else(Missing::new)?;
+        let (function, context) = self.session.named().get(name).ok_or_else(Missing::new)?;
         Ok((function, context, HashMap::new(), Vec::new()))
     }
 
@@ -206,7 +214,7 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
 
     /// Lowers the function at `place`, or adds it to `missing` when its body
     /// wasn't read.
-    fn lower_function(&mut self, place: usize, missing: &mut Missing) -> Result<(), Missing> {
+    fn lower_function(&mut self, place: usize, is_used: bool, missing: &mut Missing) -> Result<(), Missing> {
         let instance = self.functions[place].instance.clone();
         if self.declaration(&instance)?.0.is_unread {
             missing.insert(self.functions[place].definition);
@@ -216,13 +224,14 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
         let bodies = self.bodies(&instance)?;
         if self.functions[place].is_changed {
             let mut requests = self.session.instantiations.take_requests();
-            self.session.request_drops(&bodies, &mut self.drops, &mut requests);
+            self.functions[place].is_root = self.session.complete(&bodies, &mut self.drops, &mut requests);
             let requests: Result<BTreeSet<usize>, Missing> =
                 requests.into_iter().map(|instance| self.place_of(instance)).collect();
-            let groups: Vec<u32> = bodies.iter().map(|(name, _)| group_of(name, self.plan.count)).collect();
-            self.affected.extend(&groups);
-            let function = &mut self.functions[place];
-            (function.requests, function.groups) = (requests?.into_iter().collect(), groups);
+            self.functions[place].requests = requests?.into_iter().collect();
+        }
+        self.functions[place].groups = bodies.iter().map(|(name, _)| group_of(name, self.plan.count)).collect();
+        if is_used {
+            self.affected.extend(&self.functions[place].groups);
         }
         self.functions[place].bodies = Some(bodies);
         Ok(())
@@ -242,6 +251,7 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
         let place = self.functions.len();
         self.functions.push(Function {
             definition: self.declaration(&instance)?.0.body.span.anchor(),
+            is_root: false,
             instance: instance.clone(),
             last: None,
             groups: Vec::new(),
@@ -272,23 +282,28 @@ impl<'p, 's, 'm> Part<'p, 's, 'm> {
     }
 
     fn finish(self, is_used: &[bool], declared: Vec<(String, Body)>) -> Lowered {
+        let is_kept = self.kept();
         let mut places = Vec::new();
         let mut next = 0;
-        for is_used in is_used {
+        for is_kept in &is_kept {
             places.push(next);
-            next += usize::from(*is_used);
+            next += usize::from(*is_kept);
         }
         let mut bodies = Vec::new();
         let mut origins = Vec::new();
-        for (function, _) in self.functions.into_iter().zip(is_used).filter(|(_, is_used)| **is_used) {
+        let functions = self.functions.into_iter().zip(is_used).zip(is_kept);
+        for ((function, is_used), _) in functions.filter(|(_, is_kept)| *is_kept) {
             let start = bodies.len();
-            bodies.extend(function.bodies.into_iter().flatten());
+            // `finish` checks a changed one before it leaves out its code.
+            let is_lowered = *is_used || function.is_changed;
+            bodies.extend(function.bodies.filter(|_| is_lowered).into_iter().flatten());
             let source = match function.last {
-                Some(last) if !function.is_changed => Source::Kept(last),
+                Some(last) if !function.is_changed && !self.plan.origins[last].symbols.is_empty() => Source::Kept(last),
                 _ => Source::Lowered(start..bodies.len()),
             };
             let requests = function.requests.iter().map(|place| places[*place]).collect();
-            origins.push((function.instance, function.definition, requests, source));
+            let Function { instance, definition, is_root, .. } = function;
+            origins.push(Traced { instance, definition, is_root, requests, source });
         }
         bodies.extend(declared);
         let outline = Outline { origins, affected: Some(self.affected) };

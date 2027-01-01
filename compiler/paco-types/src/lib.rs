@@ -12,6 +12,7 @@ mod c_values;
 mod captures;
 mod cells;
 mod channels;
+mod declared;
 mod deprecated;
 mod dims;
 mod fixes;
@@ -32,6 +33,8 @@ mod written;
 pub use boxes::{BOX, Coercion, CoercionKind, SeeThrough, dyn_owner};
 pub use captures::{CaptureMode, Captures};
 pub use cells::{cell_holds_borrow, is_mutable_cell, see_through};
+pub use declared::Lifetimes;
+use declared::{Declared, Spelling};
 pub use dims::{ConstExpr, Dim, DimOp, Factor, Verdict, dim_type, display_name, fresh_atom, is_atom, is_existential};
 pub use layout_queries::is_layout_query;
 pub use named::{AtomInfo, AtomSource, ShapeRow, record_shapes};
@@ -301,6 +304,7 @@ pub struct TypedModule<'a> {
     own_types: HashSet<String>,
     impls: Vec<ImplBlock<'a>>,
     own_methods: Vec<(Type, String)>,
+    inner_dimension_blocks: Vec<(Type, &'a MethodsBlock)>,
     assoc_types: Vec<AssocEntry>,
     type_projections: Vec<(String, Vec<Projection>)>,
     projections: NodeMap<Vec<Projection>>,
@@ -309,6 +313,7 @@ pub struct TypedModule<'a> {
     generic_calls: Vec<GenericCall>,
     instantiating: HashSet<Definition>,
     offered: Vec<offered::Offered>,
+    declared: Declared,
     _module: PhantomData<&'a Module>,
 }
 
@@ -351,8 +356,9 @@ impl<'a> TypedModule<'a> {
         self.call_generics.get(call).map(Vec::as_slice)
     }
 
-    /// The type an associated call written with explicit generic arguments
-    /// (`Tensor<f32, 2, 3>::zeros()`) was made on.
+    /// The type an associated call was made on, as its generic arguments
+    /// (`Tensor<f32, 2, 3>::zeros()`) or those of the call say. `None` when
+    /// only its result does.
     pub fn call_target(&self, call: &Expr) -> Option<&Type> {
         self.call_targets.get(call)
     }
@@ -399,13 +405,19 @@ impl<'a> TypedModule<'a> {
         &self.own_types
     }
 
-    /// The qualified blocks this module declares.
+    /// The blocks without a trait that [`MethodsBlock::has_inner_dimension`],
+    /// with the type of each.
+    pub fn inner_dimension_blocks(&self) -> &[(Type, &'a MethodsBlock)] {
+        &self.inner_dimension_blocks
+    }
+
     /// The methods the module's own types have outside qualified blocks, which
     /// take the place of a trait's default ones.
     pub fn own_methods(&self) -> &[(Type, String)] {
         &self.own_methods
     }
 
+    /// The qualified blocks this module declares.
     pub fn impls(&self) -> &[ImplBlock<'a>] {
         &self.impls
     }
@@ -516,6 +528,18 @@ impl<'a> TypedModule<'a> {
     /// A dimension name (`x.dim0`, a witness, an opened existential).
     pub fn atom(&self, name: &str) -> Option<&AtomInfo> {
         self.atoms.get(name)
+    }
+
+    /// The names that stand for a `dim` parameter in `ty`, a type of the body of
+    /// the item that declares it, each with that parameter.
+    pub fn dim_params_in(&self, ty: &Type) -> HashMap<String, Type> {
+        let mut atoms = Vec::new();
+        named::atoms_in(ty, &mut atoms);
+        let param = |atom: String| match &self.atom(&atom)?.source {
+            AtomSource::Param(param) => Some((atom, Type::Generic(param.clone()))),
+            _ => None,
+        };
+        atoms.into_iter().filter_map(param).collect()
     }
 
     /// The names whose value is read from the local `id` when it is bound.
@@ -647,6 +671,14 @@ pub fn infer_module_partially<'a>(
     let type_projections = program.own_type_projections();
     let impls = program.own_impls(module);
     let own_methods = program.own_methods();
+    let self_types = program.self_types.take();
+    let blocks = module.items.iter().filter_map(|item| match item {
+        Item::Methods(block) if block.trait_ref.is_none() && block.has_inner_dimension() => {
+            Some((self_types.get(block.methods.first()?)?.clone(), block))
+        }
+        _ => None,
+    });
+    let inner_dimension_blocks = blocks.collect();
     let own_types = std::mem::take(&mut program.own_types);
     let atoms = program.atoms.into_inner();
     let mut atoms_by_local: HashMap<LocalId, Vec<String>> = HashMap::new();
@@ -664,13 +696,30 @@ pub fn infer_module_partially<'a>(
     shapes.sort_by_key(|row| (row.span.anchor(), row.span.start()));
     let mut generic_calls: Vec<GenericCall> = program.generic_calls.into_inner().into_values().collect();
     generic_calls.sort_by_key(|call| (call.span.anchor(), call.span.start(), call.span.end()));
+    let dyn_traits = program.traits.iter().map(|(name, info)| (name.clone(), info.id.clone())).collect();
+    let dyn_methods = program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect();
+    let mut traits = program.trait_infos;
+    traits.extend(program.traits);
+    let declared = Declared {
+        copy_types: program.copy_types,
+        detached: program.detached,
+        lending: program.lending,
+        functions: program.functions,
+        methods: program.methods,
+        associated: program.associated,
+        traits,
+        enums: program.enums,
+        shape_methods: HashMap::new(),
+        locals: program.local_types.into_inner(),
+    };
     TypedModule {
         impls,
         own_methods,
+        inner_dimension_blocks,
         assoc_types,
         type_projections,
         projections: program.fn_projections.take(),
-        dyn_traits: program.traits.iter().map(|(name, info)| (name.clone(), info.id.clone())).collect(),
+        dyn_traits,
         own_types,
         trait_calls: program.trait_calls.take(),
         atoms,
@@ -685,8 +734,8 @@ pub fn infer_module_partially<'a>(
         const_types: program.const_types.into_inner(),
         coercions: program.coercions.into_inner(),
         see_through: program.see_through.into_inner(),
-        dyn_methods: program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect(),
-        self_types: program.self_types.into_inner(),
+        dyn_methods,
+        self_types,
         referent_matches: program.referent_matches.into_inner(),
         value_calls: program.value_calls.into_inner(),
         borrowed_matches: program.borrowed_matches.into_inner(),
@@ -699,6 +748,7 @@ pub fn infer_module_partially<'a>(
         generic_calls,
         instantiating: program.instantiations.into_inner().iter().map(|edge| edge.span.anchor()).collect(),
         offered: program.offered.into_inner(),
+        declared: declared.with_intrinsics(),
         _module: PhantomData,
     }
 }
@@ -988,9 +1038,9 @@ struct VariantInfo {
 }
 
 #[derive(Clone, Debug)]
-struct FunctionSig {
-    /// The names of `params`; empty for what the compiler declares itself.
-    param_names: Rc<[String]>,
+pub struct FunctionSig {
+    /// Empty for what the compiler declares itself.
+    written: Spelling,
     generics: Vec<String>,
     params: Vec<Type>,
     body_params: Vec<Type>,
@@ -1100,6 +1150,8 @@ struct Program {
     defaults: Vec<ImplInfo>,
     /// The type each method was declared on, over its block's own parameters.
     templates: HashMap<(String, String), Type>,
+    /// The parameters of that block, for a method whose block has dimensions.
+    block_params: HashMap<(String, String), Vec<(String, ParamKind)>>,
     /// The methods that never make their type satisfy a trait, and why.
     uncounted: HashMap<(String, String), &'static str>,
     trait_calls: RefCell<NodeMap<TraitCall>>,
@@ -1138,6 +1190,7 @@ struct Program {
     /// Where each operation is that needs an `unsafe` block.
     unsafe_operations: RefCell<Vec<Span>>,
     param_types: RefCell<NodeMap<Type>>,
+    local_types: RefCell<HashMap<LocalId, Type>>,
     return_types: RefCell<NodeMap<Type>>,
     call_generics: RefCell<NodeMap<Vec<Type>>>,
     call_targets: RefCell<NodeMap<Type>>,
@@ -1824,7 +1877,16 @@ impl Program {
         let key = format!("{type_name}::{}", method.name);
         let bounds = self.record_bounds(key, owner.params, method, Some(&owner.self_ty), &assoc);
         self.templates.insert((type_name.to_string(), method.name.clone()), owner.self_ty.clone());
+        self.record_block_params(type_name, method, owner.params);
         self.function_sig(method, Some(owner.self_ty.clone()), owner.params, &bounds, &assoc, reporter)
+    }
+
+    fn record_block_params(&mut self, type_name: &str, method: &FnDecl, params: &[ast::GenericParam]) {
+        let kinds = param_kinds(params);
+        if kinds.iter().any(|kind| *kind != ParamKind::Type) {
+            let params = ast::generic_names(params).into_iter().zip(kinds).collect();
+            self.block_params.insert((type_name.to_string(), method.name.clone()), params);
+        }
     }
 
     fn is_private_import(&self, qualified_name: &str) -> bool {
@@ -1853,7 +1915,7 @@ impl Program {
         self.associated.insert(
             ("Code".to_string(), "join".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Struct("Vec".to_string(), vec![Type::Code]), Type::String],
                 body_params: vec![Type::Struct("Vec".to_string(), vec![Type::Code]), Type::String],
@@ -1869,7 +1931,7 @@ impl Program {
         self.associated.insert(
             ("Code".to_string(), "ident".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::String],
                 body_params: vec![Type::String],
@@ -1901,7 +1963,7 @@ impl Program {
         self.functions.insert(
             "channel".to_string(),
             FunctionSig {
-                param_names: Rc::from(["capacity".to_string()]),
+                written: Spelling { names: Rc::from(["capacity".to_string()]), ..Spelling::default() },
                 generics: vec!["T".to_string()],
                 params: vec![Type::Int(IntWidth::I64)],
                 body_params: vec![Type::Int(IntWidth::I64)],
@@ -1923,21 +1985,6 @@ impl Program {
         // construct a `[]T` value to index into at all. Not a considered
         // general construction API — delete or supersede it, don't build
         // on it as if it were designed.
-        self.functions.insert(
-            "hash_of".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::Generic("T".to_string())) }],
-                body_params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::Generic("T".to_string())) }],
-                return_ty: Type::Int(IntWidth::U64),
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.bounds.insert("hash_of".to_string(), vec![("T".to_string(), vec![Bound::plain("Hash")])]);
         let element = vec![
             Type::Borrow { mutable: true, ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))) },
             Type::Int(IntWidth::I64),
@@ -1945,7 +1992,7 @@ impl Program {
         self.functions.insert(
             "slice_sort_native".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: element.clone(),
                 body_params: element.clone(),
@@ -1962,7 +2009,7 @@ impl Program {
         self.functions.insert(
             "slice_take".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: element.clone(),
                 body_params: element,
@@ -1981,7 +2028,7 @@ impl Program {
         self.functions.insert(
             "value_replace".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: replaced.clone(),
                 body_params: replaced,
@@ -1996,7 +2043,7 @@ impl Program {
         self.functions.insert(
             "slice_of_zeros".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: vec![Type::Int(IntWidth::I64)],
                 body_params: vec![Type::Int(IntWidth::I64)],
@@ -2018,7 +2065,7 @@ impl Program {
         self.functions.insert(
             "fields_of".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2032,7 +2079,7 @@ impl Program {
         self.functions.insert(
             "variants_of".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2046,7 +2093,7 @@ impl Program {
         self.functions.insert(
             "is_enum".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2060,7 +2107,7 @@ impl Program {
         self.functions.insert(
             "type_name".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::TypeValue(Box::new(Type::Unknown))],
                 body_params: vec![Type::TypeValue(Box::new(Type::Unknown))],
@@ -2078,7 +2125,7 @@ impl Program {
         self.functions.insert(
             "code_to_string".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Code],
                 body_params: vec![Type::Code],
@@ -2096,7 +2143,7 @@ impl Program {
         self.functions.insert(
             "string_concat".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![
                     Type::Borrow { mutable: false, ty: Box::new(Type::String) },
@@ -2124,7 +2171,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     body_params: params.clone(),
                     params,
@@ -2142,7 +2189,7 @@ impl Program {
         self.functions.insert(
             "arg_count".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: Vec::new(),
@@ -2156,7 +2203,7 @@ impl Program {
         self.functions.insert(
             "arg_at".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Int(IntWidth::I64)],
                 body_params: vec![Type::Int(IntWidth::I64)],
@@ -2173,7 +2220,7 @@ impl Program {
         self.functions.insert(
             "string_len_bytes".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }],
                 body_params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }],
@@ -2187,7 +2234,7 @@ impl Program {
         self.functions.insert(
             "string_char_at".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }, Type::Int(IntWidth::I64)],
                 body_params: vec![
@@ -2204,7 +2251,7 @@ impl Program {
         self.functions.insert(
             "string_next_char_boundary".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }, Type::Int(IntWidth::I64)],
                 body_params: vec![
@@ -2221,7 +2268,7 @@ impl Program {
         self.functions.insert(
             "string_byte_at".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::String) }, Type::Int(IntWidth::I64)],
                 body_params: vec![
@@ -2265,7 +2312,15 @@ impl Program {
                 ],
                 Type::String,
             ),
-            ("string_hash", vec![string_ref.clone()], Type::Int(IntWidth::U64)),
+            (
+                "string_join_borrowed",
+                vec![
+                    Type::Borrow { mutable: false, ty: Box::new(Type::Slice(Box::new(string_ref.clone()))) },
+                    string_ref.clone(),
+                ],
+                Type::String,
+            ),
+            ("string_hash", vec![string_ref.clone(), Type::Int(IntWidth::U64)], Type::Int(IntWidth::U64)),
             (
                 "string_parse_float",
                 vec![string_ref],
@@ -2276,7 +2331,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2293,7 +2348,7 @@ impl Program {
         self.functions.insert(
             "string_slice_utf8".to_string(),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: params.clone(),
                 body_params: params,
@@ -2317,6 +2372,7 @@ impl Program {
         let safe_builtins = [
             ("stderr_write", vec![Type::String], Type::Unit),
             ("rt_sleep_ns", vec![u64_ty.clone()], Type::Unit),
+            ("rt_hash_seed", Vec::new(), u64_ty.clone()),
             ("rt_monotonic_ns", Vec::new(), u64_ty.clone()),
             ("rt_wall_ns", Vec::new(), u64_ty.clone()),
             ("rt_scope_open", Vec::new(), u64_ty.clone()),
@@ -2340,7 +2396,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2362,7 +2418,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2377,74 +2433,9 @@ impl Program {
     }
 
     fn register_prelude_pointer_builtins(&mut self) {
-        self.functions.insert(
-            "slice_as_ptr".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: vec![Type::Borrow {
-                    mutable: false,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                body_params: vec![Type::Borrow {
-                    mutable: false,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                return_ty: Type::RawPointer { mutable: false, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "slice_as_mut_ptr".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: vec![Type::Borrow {
-                    mutable: true,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                body_params: vec![Type::Borrow {
-                    mutable: true,
-                    ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))),
-                }],
-                return_ty: Type::RawPointer { mutable: true, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "ptr_null".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: Vec::new(),
-                body_params: Vec::new(),
-                return_ty: Type::RawPointer { mutable: false, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.functions.insert(
-            "ptr_null_mut".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: Vec::new(),
-                body_params: Vec::new(),
-                return_ty: Type::RawPointer { mutable: true, ty: Box::new(Type::Generic("T".to_string())) },
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
+        for (name, mutable) in [("slice_as_ptr", false), ("slice_as_mut_ptr", true)] {
+            self.functions.insert(name.to_string(), declared::slice_pointer(mutable));
+        }
     }
 
     /// The TCP intrinsics `stdlib::net` wraps. A fallible one returns
@@ -2480,7 +2471,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2545,7 +2536,7 @@ impl Program {
             self.functions.insert(
                 name.to_string(),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: params.clone(),
                     body_params: params,
@@ -2566,7 +2557,7 @@ impl Program {
         self.methods.insert(
             ("Sender".to_string(), "send".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: vec![Type::Generic("T".to_string())],
                 body_params: vec![sender_self.clone(), Type::Generic("T".to_string())],
@@ -2584,7 +2575,7 @@ impl Program {
             self.methods.insert(
                 ("Sender".to_string(), name.to_string()),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: Vec::new(),
                     body_params: vec![sender_self.clone()],
@@ -2599,7 +2590,7 @@ impl Program {
         self.methods.insert(
             ("Receiver".to_string(), "recv".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: vec![receiver_self],
@@ -2619,7 +2610,7 @@ impl Program {
         self.methods.insert(
             ("Receiver".to_string(), "next".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: vec![Type::Struct("Receiver".to_string(), vec![Type::Generic("T".to_string())])],
@@ -2633,7 +2624,7 @@ impl Program {
         self.methods.insert(
             ("JoinHandle".to_string(), "join".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: Vec::new(),
                 params: Vec::new(),
                 body_params: vec![Type::Struct("JoinHandle".to_string(), vec![Type::Generic("T".to_string())])],
@@ -2651,7 +2642,7 @@ impl Program {
             self.methods.insert(
                 (name.to_string(), "next".to_string()),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: Vec::new(),
                     body_params: vec![Type::Struct(name.to_string(), vec![Type::Generic("T".to_string())])],
@@ -2671,7 +2662,7 @@ impl Program {
             self.methods.insert(
                 ("TaskPanic".to_string(), name.to_string()),
                 FunctionSig {
-                    param_names: Rc::from([]),
+                    written: Spelling::default(),
                     generics: Vec::new(),
                     params: Vec::new(),
                     body_params: vec![Type::Struct("TaskPanic".to_string(), Vec::new())],
@@ -2692,7 +2683,7 @@ impl Program {
         self.associated.insert(
             (BOX.to_string(), "new".to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: vec![value.clone()],
                 body_params: vec![value.clone()],
@@ -3111,7 +3102,7 @@ impl Program {
             if receiver.is_some() { body_params.iter().skip(1).cloned().collect() } else { body_params.clone() };
         let return_ty = method.return_ty.as_ref().map_or(Type::Unit, |ty| self.ty_from_ast(ty, &env, reporter));
         FunctionSig {
-            param_names: param_names(&method.params),
+            written: written(&method.params, method.return_ty.as_ref()),
             params,
             body_params,
             return_ty,
@@ -3202,6 +3193,9 @@ impl Program {
                 Item::Struct(decl) => {
                     let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
                     let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    for ty in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
+                        self.ty_from_ast(ty, &env, reporter);
+                    }
                     self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
                         self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
@@ -3210,6 +3204,9 @@ impl Program {
                 Item::Enum(decl) => {
                     let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
                     let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    for ty in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
+                        self.ty_from_ast(ty, &env, reporter);
+                    }
                     self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
                         self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
@@ -3342,7 +3339,7 @@ impl Program {
             self.functions.insert(
                 function.name.clone(),
                 FunctionSig {
-                    param_names: param_names(&function.params),
+                    written: written(&function.params, function.return_ty.as_ref()),
                     generics: ast::generic_names(&function.generics),
                     body_params: params.clone(),
                     params,
@@ -3802,7 +3799,7 @@ impl Program {
         }
 
         FunctionSig {
-            param_names: param_names(&function.params),
+            written: written(&function.params, function.return_ty.as_ref()),
             params,
             body_params,
             return_ty,
@@ -3838,20 +3835,7 @@ impl Program {
                 reporter.push(Diagnostic::error("PACO-E0328", *span, "`byte` is not a Paco type; use `u8`"));
                 Type::Error
             }
-            Ty::Path(path, _) if path.as_slice() == ["i8"] => Type::Int(IntWidth::I8),
-            Ty::Path(path, _) if path.as_slice() == ["i16"] => Type::Int(IntWidth::I16),
-            Ty::Path(path, _) if path.as_slice() == ["i32"] => Type::Int(IntWidth::I32),
-            Ty::Path(path, _) if path.as_slice() == ["i64"] => Type::Int(IntWidth::I64),
-            Ty::Path(path, _) if path.as_slice() == ["u8"] => Type::Int(IntWidth::U8),
-            Ty::Path(path, _) if path.as_slice() == ["u16"] => Type::Int(IntWidth::U16),
-            Ty::Path(path, _) if path.as_slice() == ["u32"] => Type::Int(IntWidth::U32),
-            Ty::Path(path, _) if path.as_slice() == ["u64"] => Type::Int(IntWidth::U64),
-            Ty::Path(path, _) if path.as_slice() == ["char"] => Type::Char,
-            Ty::Path(path, _) if path.len() == 1 && FloatWidth::from_name(&path[0]).is_some() => {
-                Type::Float(FloatWidth::from_name(&path[0]).expect("checked"))
-            }
-            Ty::Path(path, _) if path.as_slice() == ["bool"] => Type::Bool,
-            Ty::Path(path, _) if path.as_slice() == ["string"] => Type::String,
+            Ty::Path(path, _) if scalar_type(path).is_some() => scalar_type(path).expect("checked"),
             Ty::Path(path, _) if path.as_slice() == ["type"] => Type::TypeValue(Box::new(Type::Unknown)),
             // `Code` (`phase-9-comptime` Decision 7) is otherwise only
             // ever an *inferred* type (a `quote { .. }` expression's own
@@ -4691,7 +4675,7 @@ fn check_derivatives(module: &Module, program: &Program, reporter: &mut Reporter
         // `of` names either a free function (`program.functions`) or, when
         // `path`'s last segment is a method and the rest a type path, a
         // method (`program.methods`) — its receiver, if any, counts as its
-        // first parameter via `body_params`.
+        // first parameter, borrowed when the method borrows it.
         let of = program.functions.get(&key).or_else(|| {
             let (method_name, type_path) = path.split_last()?;
             if type_path.is_empty() {
@@ -4704,7 +4688,12 @@ fn check_derivatives(module: &Module, program: &Program, reporter: &mut Reporter
             fail(format!("`#[derivative(of = {key})]`: no function or method named `{key}` is in scope"));
             continue;
         };
-        let of_params: Vec<Type> = if of.receiver.is_some() { of.body_params.clone() } else { of.params.clone() };
+        let mut of_params = if of.receiver.is_some() { of.body_params.clone() } else { of.params.clone() };
+        if let Some(Receiver { mutable, by_value: false }) = of.receiver
+            && let Some(receiver) = of_params.first_mut()
+        {
+            *receiver = Type::Borrow { mutable, ty: Box::new(receiver.clone()) };
+        }
         if registered.insert(key.clone(), span).is_some() {
             fail(format!("`{key}` already has a `#[derivative]`; a function has at most one"));
             continue;
@@ -5162,15 +5151,8 @@ fn check_function_body(
                 }
                 _ => param_ty.clone(),
             };
-            context.scopes.last_mut().expect("a function body is checked inside its own scope").insert(
-                id,
-                Binding {
-                    ty,
-                    mutable: receiver_from_param(param).is_some_and(|receiver| receiver.mutable),
-                    closure: None,
-                    named_at: None,
-                },
-            );
+            let mutable = receiver_from_param(param).is_some_and(|receiver| receiver.mutable);
+            define_local(id, Binding { ty, mutable, closure: None, named_at: None }, program, &mut context);
         }
     }
     context.dims.return_ty = function.return_ty.clone();
@@ -5525,6 +5507,7 @@ fn leaves_open(expr: &Expr, program: &Program, context: &FunctionContext<'_>) ->
     let open = |part: &Expr| leaves_open(part, program, context);
     match expr {
         Expr::Block(block) | Expr::Unsafe(block, _) => block.tail.as_deref().is_some_and(open),
+        Expr::Comptime { expr, .. } => open(expr),
         Expr::If { then_branch, else_branch, .. } => {
             then_branch.tail.as_deref().is_some_and(open) || else_branch.as_deref().is_some_and(open)
         }
@@ -5818,11 +5801,12 @@ fn infer_expr_uncached(
         }
         Expr::Spawn { expr, .. } => infer_spawn(expr, program, context, reporter),
         Expr::Select { arms, default, span } => infer_select(arms, default.as_ref(), *span, program, context, reporter),
-        Expr::Comptime { expr, .. } => {
+        Expr::Comptime { expr: block, .. } => {
+            named::forward_hint(expr, block, context);
             let was_comptime = context.in_comptime;
             context.in_comptime = true;
             let loops = std::mem::take(&mut context.loops);
-            let ty = infer_expr(expr, program, context, reporter);
+            let ty = infer_expr(block, program, context, reporter);
             context.in_comptime = was_comptime;
             context.loops = loops;
             ty
@@ -7714,8 +7698,21 @@ fn lending_generator_as_iter(receiver_ty: &Type, method: &str, span: Span, progr
 }
 
 fn no_method_of(owner: &str, call: &Expr, ty: &Type, method: &str, span: Span, program: &Program) -> Diagnostic {
-    lending_generator_as_iter(ty, method, span, program)
-        .unwrap_or_else(|| method_not_found(call, ty, format!("method `{method}` not found for `{owner}`"), span))
+    if let Some(diagnostic) = lending_generator_as_iter(ty, method, span, program) {
+        return diagnostic;
+    }
+    let is_elsewhere = program.templates.contains_key(&(owner.to_string(), method.to_string()));
+    let name = if is_elsewhere { ty.name() } else { owner.to_string() };
+    let diagnostic = method_not_found(call, ty, format!("method `{method}` not found for `{name}`"), span);
+    with_declaring_instance(diagnostic, owner, method, program)
+}
+
+/// `diagnostic`, with the instance of `owner` that has the method, if one does.
+fn with_declaring_instance(diagnostic: Diagnostic, owner: &str, method: &str, program: &Program) -> Diagnostic {
+    match program.templates.get(&(owner.to_string(), method.to_string())) {
+        Some(other) => diagnostic.with_note(format!("only `{}` has the `{method}` of `{owner}`", other.name())),
+        None => diagnostic,
+    }
 }
 
 fn method_not_found(call: &Expr, receiver_ty: &Type, message: String, span: Span) -> Diagnostic {
@@ -8564,9 +8561,12 @@ fn infer_primitive_method(
         let bounds = [("Self".to_string(), vec![Bound::plain(id)])];
         let substitutions = HashMap::from([("Self".to_string(), receiver_ty.clone())]);
         check_bounds(&bounds, &substitutions, &format!("{id}::{method}"), span, program, Some(context), reporter);
-        let other = Type::Borrow { mutable: false, ty: Box::new(receiver_ty.clone()) };
-        let params = if matches!(method, "eq" | "cmp") { std::slice::from_ref(&other) } else { &[][..] };
-        check_args(args, params, span, program, context, reporter, &mut HashMap::new(), None);
+        let params = match method {
+            "eq" | "cmp" => vec![Type::Borrow { mutable: false, ty: Box::new(receiver_ty.clone()) }],
+            "hash" => vec![Type::Int(IntWidth::U64)],
+            _ => Vec::new(),
+        };
+        check_args(args, &params, span, program, context, reporter, &mut HashMap::new(), None);
         return Some(match method {
             "hash" => Type::Int(IntWidth::U64),
             "eq" => Type::Bool,
@@ -9216,6 +9216,13 @@ fn infer_associated_call(
         Member::Found(key, trait_call) => (key, trait_call),
         _ => (function.to_string(), None),
     };
+    let declared = (type_name.clone(), key.clone());
+    if trait_call.is_none() && matches!(ty, Ty::Generic { .. }) && !program.is_on_instance(&declared, &target_ty) {
+        let message = format!("associated function `{function}` not found for `{}`", target_ty.name());
+        let diagnostic = Diagnostic::error("PACO-E0314", span, message);
+        reporter.push(with_declaring_instance(diagnostic, &type_name, function, program));
+        return Type::Error;
+    }
     if let Some(trait_call) = trait_call {
         program.record_trait_call(call, trait_call);
     } else if !program.associated.contains_key(&(type_name.clone(), key.clone())) {
@@ -9340,6 +9347,12 @@ fn infer_keyed_call(
         program.call_targets.borrow_mut().insert(call, target_ty);
     } else if matches!(ty, Ty::Generic { .. }) {
         program.call_targets.borrow_mut().insert(call, target_ty.clone());
+    } else if let Some(template) = program.templates.get(&(type_name.to_string(), key.to_string())) {
+        // `Cells::size(&cells)`: only the arguments say which `Cells` it is.
+        let target = substitute_generics(template, &substitutions);
+        if !has_open_part(&target, &context.generics) {
+            program.call_targets.borrow_mut().insert(call, target);
+        }
     }
     boxes::check_sized(&substitutions, &callee, span, reporter);
     check_bounds(bounds, &substitutions, &callee, span, program, Some(context), reporter);
@@ -10058,7 +10071,7 @@ fn infer_assign(
     let target_ty = match target {
         Expr::Ident(name, _) => infer_assigned_name(target, name, span, program, context, reporter),
         Expr::Field { base, field, .. } => {
-            let field_ty = infer_field(base, field, span, program, context, reporter);
+            let field_ty = infer_field(base, field, expr_span(target), program, context, reporter);
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
@@ -10746,20 +10759,19 @@ impl FunctionSig {
     /// `params`, noting whose they are for `check_arg_names`.
     fn params_for(&self, args: &[Expr], program: &Program) -> &[Type] {
         if let Some(first) = args.first() {
-            program.param_names.borrow_mut().insert(first, Rc::clone(&self.param_names));
+            program.param_names.borrow_mut().insert(first, Rc::clone(&self.written.names));
         }
         &self.params
     }
 }
 
-/// The names of the parameters a call passes, without the receiver's.
-fn param_names(params: &[ast::Param]) -> Rc<[String]> {
+fn written(params: &[ast::Param], return_ty: Option<&Ty>) -> Spelling {
     let receiver = usize::from(params.first().and_then(receiver_from_param).is_some());
     let name = |param: &ast::Param| match &param.pattern {
         Pat::Ident(name, _) => name.clone(),
         _ => "_".to_string(),
     };
-    params[receiver..].iter().map(name).collect()
+    Spelling { names: params[receiver..].iter().map(name).collect(), lifetimes: Lifetimes::of(params, return_ty) }
 }
 
 /// Reports each named argument whose name is not its parameter's
@@ -11482,6 +11494,22 @@ fn type_has_foreign_generic(ty: &Type, known: &HashMap<String, Type>) -> bool {
     }
 }
 
+/// Whether a call left a part of `ty` for something else to say.
+fn has_open_part(ty: &Type, known: &HashMap<String, Type>) -> bool {
+    match ty {
+        Type::Unknown | Type::Error | Type::Spread(_) => true,
+        Type::Dim(Dim::Const(expr)) => {
+            expr.any_name(|name| type_has_foreign_generic(&Type::Generic(name.to_string()), known))
+        }
+        Type::Struct(_, items) | Type::Enum(_, items) | Type::Tuple(items) | Type::Array(items) | Type::Pack(items) => {
+            items.iter().any(|item| has_open_part(item, known))
+        }
+        Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } | Type::Slice(ty) => has_open_part(ty, known),
+        Type::Fn(params, result, ..) => params.iter().chain([&**result]).any(|ty| has_open_part(ty, known)),
+        other => type_has_foreign_generic(other, known),
+    }
+}
+
 /// The type parameters that make `type_has_foreign_generic` true of `ty`.
 fn foreign_generics(ty: &Type, known: &HashMap<String, Type>, out: &mut Vec<String>) {
     match ty {
@@ -11813,6 +11841,17 @@ pub fn substitute_generics(ty: &Type, substitutions: &HashMap<String, Type>) -> 
     }
 }
 
+/// The type `path` names when it is a number, `bool`, `char` or `string`.
+fn scalar_type(path: &[String]) -> Option<Type> {
+    let [name] = path else { return None };
+    match name.as_str() {
+        "bool" => Some(Type::Bool),
+        "char" => Some(Type::Char),
+        "string" => Some(Type::String),
+        name => IntWidth::from_name(name).map(Type::Int).or_else(|| FloatWidth::from_name(name).map(Type::Float)),
+    }
+}
+
 fn receiver_from_param(param: &Param) -> Option<Receiver> {
     let Pat::Ident(name, _) = &param.pattern else {
         return None;
@@ -12067,12 +12106,13 @@ fn bind_local(pattern: &Pat, ty: Type, mutable: bool, program: &Program, context
             Pat::Ident(name, span) if !mutable => named::open_binding(ty, name, id, *span, program, context),
             _ => ty,
         };
-        context
-            .scopes
-            .last_mut()
-            .expect("every construct that binds names pushes a scope first")
-            .insert(id, Binding { ty, mutable, closure: None, named_at: None });
+        define_local(id, Binding { ty, mutable, closure: None, named_at: None }, program, context);
     }
+}
+
+fn define_local(id: LocalId, binding: Binding, program: &Program, context: &mut FunctionContext<'_>) {
+    program.local_types.borrow_mut().insert(id, binding.ty.clone());
+    context.scopes.last_mut().expect("every construct that binds names pushes a scope first").insert(id, binding);
 }
 
 /// `actual` as `expected` asks for it, where one of the implicit conversions
@@ -12177,7 +12217,8 @@ fn coerce_to_dyn(
         );
         return expected.clone();
     }
-    if let Some(param) = hidden_extent(pointee, program) {
+    let hidden = hidden_extent(pointee, program).or_else(|| hidden_block_extent(pointee, trait_name, id, program));
+    if let Some(param) = hidden {
         reporter.push(
             Diagnostic::error(
                 "PACO-E0364",
@@ -12211,18 +12252,44 @@ fn hidden_extent(ty: &Type, program: &Program) -> Option<String> {
         (None, Some(info)) => (&info.generics, &info.kinds),
         (None, None) => return None,
     };
-    let literal = |arg: &Type| matches!(arg, Type::Dim(Dim::Const(expr)) if expr.as_lit().is_some());
     generics
         .iter()
         .zip(kinds)
         .zip(args)
-        .find(|((_, kind), arg)| match kind {
-            ParamKind::Type => false,
-            ParamKind::Dim => true,
-            ParamKind::Const => !literal(arg),
-            ParamKind::Pack => !matches!(arg, Type::Pack(items) if items.iter().all(literal)),
-        })
+        .find(|((_, kind), arg)| is_hidden(**kind, arg))
         .map(|((name, _), _)| name.clone())
+}
+
+/// Whether a parameter of `kind` bound to `arg` is a hidden argument.
+fn is_hidden(kind: ParamKind, arg: &Type) -> bool {
+    let literal = |arg: &Type| matches!(arg, Type::Dim(Dim::Const(expr)) if expr.as_lit().is_some());
+    match kind {
+        ParamKind::Type => false,
+        ParamKind::Dim => true,
+        ParamKind::Const => !literal(arg),
+        ParamKind::Pack => !matches!(arg, Type::Pack(items) if items.iter().all(literal)),
+    }
+}
+
+/// [`hidden_extent`] for the methods that `ty` has for a trait: `N` of a block
+/// on `Holder<(Cells<N>, f32)>` is no parameter of `Holder`.
+fn hidden_block_extent(ty: &Type, trait_name: &str, trait_id: &str, program: &Program) -> Option<String> {
+    let type_name = target_type_name(ty)?;
+    program.traits.get(trait_name)?.method_order.iter().find_map(|method| {
+        let name = match program.impl_for(ty, trait_id, &[]) {
+            // One that the block leaves out is the trait's default, which takes none.
+            Some((info, _)) => info.methods().find(|(name, _)| *name == method)?.1.clone(),
+            None => method.clone(),
+        };
+        let key = (type_name.clone(), name);
+        let params = program.block_params.get(&key)?;
+        let mut bound = HashMap::new();
+        if !traits::match_template(program.templates.get(&key)?, ty, &mut bound, program) {
+            return None;
+        }
+        let hidden = |(name, kind): &&(String, ParamKind)| bound.get(name).is_some_and(|arg| is_hidden(*kind, arg));
+        params.iter().find(hidden).map(|(name, _)| name.clone())
+    })
 }
 
 fn compatible(actual: &Type, expected: &Type) -> bool {
@@ -12302,6 +12369,7 @@ fn refine_branch(program: &Program, expr: &Expr, target: &Type) {
 
 fn refine_children(program: &Program, expr: &Expr, target: &Type) {
     match expr {
+        Expr::Comptime { expr, .. } => refine_branch(program, expr, target),
         Expr::Block(block) | Expr::Unsafe(block, _) => {
             if let Some(tail) = &block.tail {
                 refine_branch(program, tail, target);

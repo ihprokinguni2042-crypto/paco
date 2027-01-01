@@ -22,8 +22,21 @@ pub struct Body {
     /// For the resume function of an `iter fn`, how many parameters the
     /// `iter fn` takes (see [`crate::generator`]).
     pub generator_params: Option<usize>,
+    /// `None` when the function takes no hidden dimension: its types say it all.
+    pub signature: Option<Box<Signature>>,
     /// Parallel to `blocks`; empty for hand-built bodies.
     pub spans: Vec<BlockSpans>,
+}
+
+/// The types of a function's parameters and result with the name of each
+/// dimension that it takes hidden, which the types in MIR have as `Dyn`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    /// The names, in the order of the arguments that hold them.
+    pub hidden: Vec<String>,
+    /// Of every parameter, the hidden ones first.
+    pub params: Vec<Type>,
+    pub result: Type,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

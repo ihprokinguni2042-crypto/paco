@@ -30,7 +30,6 @@ const PRELUDE_VALUES: &[&str] = &[
     "spawn_blocking",
     "slice_of_zeros",
     "array_of_zeros",
-    "hash_of",
     "size_of",
     "align_of",
     "offset_of",
@@ -60,6 +59,7 @@ const PRELUDE_VALUES: &[&str] = &[
     // written) code called them.
     "string_concat",
     "string_join",
+    "string_join_borrowed",
     "int_to_string",
     "uint_to_string",
     "bool_to_string",
@@ -76,6 +76,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "string_from_bytes",
     "bytes_write_string",
     "string_hash",
+    "rt_hash_seed",
     "string_parse_float",
     "fs_read_to_string",
     "fs_write_string",

@@ -27,7 +27,7 @@ use paco_types::{ConstPath, FloatWidth, IntWidth, Type, TypedModule};
 
 use crate::body::{
     BasicBlock, BasicBlockId, BinOp, BlockSpans, Body, CallTarget, Constant, Local, LocalDecl, MathOp, Operand, Place,
-    Profile, QuoteTemplate, Rvalue, Statement, Terminator, UnOp,
+    Profile, QuoteTemplate, Rvalue, Signature, Statement, Terminator, UnOp,
 };
 use crate::comptime::{ComptimeKey, ComptimeValue, splice_sites};
 use crate::generator::RESUME_PARAMS;
@@ -113,7 +113,7 @@ pub struct TypeRegistry<'a> {
     array_generics: &'a [GenericParam],
     /// The program's qualified blocks; `None` outside the driver, where the
     /// module being lowered is the whole program.
-    impls: Option<std::rc::Rc<ImplTable<'a>>>,
+    impls: Option<std::sync::Arc<ImplTable<'a>>>,
     /// User types that derive `Copy`, by plain and qualified name. Kept empty
     /// for now: the shared predicate already reports them, but MIR treating a
     /// derived type as `Copy` exposes a drop-glue leak for `Vec<V>`
@@ -304,7 +304,7 @@ impl<'a> TypeRegistry<'a> {
         self
     }
 
-    pub fn set_impls(&mut self, impls: std::rc::Rc<ImplTable<'a>>) {
+    pub fn set_impls(&mut self, impls: std::sync::Arc<ImplTable<'a>>) {
         self.impls = Some(impls);
     }
 
@@ -312,7 +312,7 @@ impl<'a> TypeRegistry<'a> {
         self.impls.as_deref()
     }
 
-    pub fn shared_impls(&self) -> Option<std::rc::Rc<ImplTable<'a>>> {
+    pub fn shared_impls(&self) -> Option<std::sync::Arc<ImplTable<'a>>> {
         self.impls.clone()
     }
 
@@ -1355,6 +1355,7 @@ impl<'a> Lowerer<'a> {
             return_ty,
             extern_c: false,
             generator_params: None,
+            signature: None,
             span,
             spans: self.spans,
         };
@@ -2107,7 +2108,7 @@ impl<'a> Lowerer<'a> {
             Some(function) => {
                 !is_comptime_only(function) && !is_builtin_grad(function) && !is_builtin_test_assert(function)
             }
-            None => !matches!(name.as_str(), "hash_of" | "slice_sort_native") && !paco_types::is_layout_query(name),
+            None => name != "slice_sort_native" && !paco_types::is_layout_query(name),
         }
     }
 
@@ -2342,7 +2343,6 @@ impl<'a> Lowerer<'a> {
                 self.push(Statement::Assign(Place::Local(array), zeros));
                 Some(Operand::Move(Place::Local(array)))
             }
-            ("hash_of", [arg]) => Some(self.lower_hash_of(arg)),
             ("slice_sort_native", [xs, len]) => Some(self.lower_slice_sort_native(xs, len)),
             _ => self.layout_query(call).map(Operand::Constant),
         }
@@ -4574,14 +4574,23 @@ impl<'a> Lowerer<'a> {
             return self.lower_test_assert(function, args, call_expr);
         }
         let base_target = self.registry.symbol(&qualified);
+        let target = match self.typed.call_target(call_expr) {
+            Some(target) => self.symbolic(target),
+            None => self.symbolic_type_of(call_expr),
+        };
         let (owner, callee, symbolic) = match self.registry.function(&qualified) {
             Some(callee) => (&[][..], Some(callee), self.own_generic_args(call_expr)),
+            None if let Some(callee) = self.inner_dimension_callee(&target, function, &base_target) => {
+                let mut symbolic = callee.args;
+                symbolic.extend(self.own_generic_args(call_expr));
+                (callee.owner, callee.function, symbolic)
+            }
             None => {
-                let mut symbolic = match self.typed.call_target(call_expr) {
-                    Some(target) => nominal_type_args(&self.symbolic(target)).to_vec(),
-                    // `char::from_u32` gives an `Option<char>`, whose argument isn't one of `char`.
-                    None if self.registry.owner_generics(type_name).is_empty() => Vec::new(),
-                    None => nominal_type_args(&self.symbolic_type_of(call_expr)).to_vec(),
+                // `char::from_u32` gives an `Option<char>`, whose argument isn't one of `char`.
+                let mut symbolic = if self.registry.owner_generics(type_name).is_empty() {
+                    Vec::new()
+                } else {
+                    nominal_type_args(&target).to_vec()
                 };
                 symbolic.extend(self.own_generic_args(call_expr));
                 let callee = self.registry.find_method_decl(type_name, function).map(|(decl, _)| decl);
@@ -5582,7 +5591,8 @@ pub fn lower_instance(
     source_text: &HashMap<Span, String>,
 ) -> (Body, Vec<(String, Body)>) {
     let expected_return = typed.type_of_fn_return(function).cloned().unwrap_or(Type::Unknown);
-    let expected_return = paco_types::erase_symbolic(&paco_types::substitute_generics(&expected_return, substitutions));
+    let named_return = paco_types::substitute_generics(&expected_return, substitutions);
+    let expected_return = paco_types::erase_symbolic(&named_return);
     let mut lowerer = Lowerer::new(
         typed,
         registry,
@@ -5606,8 +5616,13 @@ pub fn lower_instance(
     }
 
     let mut bound = Vec::new();
+    let mut named_params = vec![Type::Int(IntWidth::I64); hidden.len()];
     for param in &function.params {
         let ty = typed.type_of_param(param).cloned().unwrap_or(Type::Unknown);
+        if !hidden.is_empty() {
+            let named = paco_types::substitute_generics(&ty, &typed.dim_params_in(&ty));
+            named_params.push(paco_types::substitute_generics(&named, substitutions));
+        }
         let ty = paco_types::erase_symbolic(&paco_types::substitute_generics(&ty, substitutions));
         let is_number_self = is_scalar(&ty) && matches!(&param.pattern, Pat::Ident(name, _) if name == "self");
         let ty = match &param.ty {
@@ -5650,6 +5665,10 @@ pub fn lower_instance(
     }
     let (mut body, outlined) = lowerer.into_body(profile, param_count, return_ty, function.span);
     body.extern_c = function.extern_abi.is_some();
+    if !hidden.is_empty() {
+        body.signature =
+            Some(Box::new(Signature { hidden: hidden.to_vec(), params: named_params, result: named_return }));
+    }
     (body, outlined)
 }
 
@@ -5763,6 +5782,7 @@ fn split_generator(name: &str, mut body: Body, ty: Type, outlined: &mut Vec<(Str
         return_ty: ty,
         extern_c: false,
         generator_params: None,
+        signature: None,
         span,
         spans: Vec::new(),
     }

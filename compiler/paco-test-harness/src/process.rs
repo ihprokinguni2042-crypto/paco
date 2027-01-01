@@ -82,6 +82,8 @@ pub fn run_with_timeout(command: &mut Command, stdin: &[u8], timeout: Duration) 
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        // SAFETY: between `fork` and `exec` it only makes two system calls.
+        unsafe { command.pre_exec(without_core_dump) };
     }
 
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
@@ -117,6 +119,22 @@ pub fn run_with_timeout(command: &mut Command, stdin: &[u8], timeout: Duration) 
     let stdout = stdout_reader.join().unwrap_or_default();
     let stderr = stderr_reader.join().unwrap_or_default();
     Ok(ProcessResult { stdout, stderr, status, timed_out })
+}
+
+/// A program that aborts would only end once the system has its core dump. When
+/// that goes to a program, Linux doesn't apply the limit of its size, except
+/// for 1, which means none.
+#[cfg(unix)]
+fn without_core_dump() -> io::Result<()> {
+    // SAFETY: both calls get a valid `rlimit`. If they fail, the dump is made.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max.min(1);
+            libc::setrlimit(libc::RLIMIT_CORE, &raw const limit);
+        }
+    }
+    Ok(())
 }
 
 fn read_all(reader: &mut impl Read) -> Vec<u8> {
@@ -210,6 +228,16 @@ mod tests {
         assert_eq!(result.stdout, b"hello\r\n");
         assert_eq!(result.code(), Some(3));
         assert!(!result.timed_out);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_starts_without_a_core_dump() {
+        let mut command = shell("grep 'Max core file size' /proc/self/limits");
+        let result = run_with_timeout(&mut command, b"", Duration::from_secs(10)).unwrap();
+        let line = String::from_utf8(result.stdout).unwrap();
+        let limits: Vec<_> = line.split_whitespace().skip(4).take(2).collect();
+        assert!(matches!(limits[..], ["1", _] | ["0", "0"]), "{line}");
     }
 
     #[cfg(unix)]

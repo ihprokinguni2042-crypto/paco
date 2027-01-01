@@ -22,11 +22,12 @@ mod uses;
 pub mod views;
 
 pub use backend::{
-    Backend, ENTRY_RETURNS_VALUE_SYMBOL, ENTRY_SYMBOL, LOCATION_SIZE, LocationTable, ObjectFile, SourceLocator, Target,
+    Backend, ENTRY_RETURNS_VALUE_SYMBOL, ENTRY_SYMBOL, LOCATION_SIZE, LocationTable, ObjectFile, PANIC_MESSAGES,
+    RUNTIME_INTRINSICS, SourceLocator, Target,
 };
 pub use body::{
     BasicBlock, BasicBlockId, BinOp, BlockSpans, Body, CallTarget, Constant, Local, LocalDecl, MathOp, Operand, Place,
-    Profile, QuoteTemplate, Rvalue, Statement, Terminator, UnOp,
+    Profile, QuoteTemplate, Rvalue, Signature, Statement, Terminator, UnOp,
 };
 pub use c_abi::{AbiReg, CAbi, PassMode, SigAbi, classify_signature, lower_c_abi, struct_signature};
 pub use comptime::{ComptimeKey, ComptimeValue, splice_sites};

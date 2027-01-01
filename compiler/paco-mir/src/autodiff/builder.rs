@@ -7,6 +7,8 @@ use crate::body::{
     BasicBlock, BasicBlockId, BinOp, BlockSpans, Body, CallTarget, Constant, Local, LocalDecl, Operand, Place, Rvalue,
     Statement, Terminator,
 };
+use crate::dims::Emit;
+use crate::lower::PANIC_SYMBOL;
 
 pub struct Builder {
     pub body: Body,
@@ -24,6 +26,17 @@ pub fn int(value: i64) -> Operand {
 
 pub fn copy(local: Local) -> Operand {
     Operand::Copy(Place::Local(local))
+}
+
+impl Emit for Builder {
+    fn binary(&mut self, op: BinOp, left: Operand, right: Operand, ty: Type) -> Operand {
+        copy(Builder::binary(self, op, left, right, ty))
+    }
+
+    fn panic_if(&mut self, condition: Operand, message: &str) {
+        let message = Operand::Constant(Constant::Str(message.to_string()));
+        self.when(condition, |builder| builder.call(PANIC_SYMBOL, vec![message], None));
+    }
 }
 
 impl Builder {
@@ -60,10 +73,6 @@ impl Builder {
         let statements = std::mem::take(&mut self.body.blocks[index].statements);
         let spans = (0..statements.len()).map(|statement| self.body.statement_span(index, statement)).collect();
         self.current = Some((block, statements, spans));
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.current.is_some()
     }
 
     pub fn push(&mut self, statement: Statement) {

@@ -1395,8 +1395,10 @@ and the floats, `Hash` on the same types except the floats, and `Display` and `C
 on all of them. A tuple satisfies `Eq`, `Ord`, `Hash`, `Clone` or `Display` when each of
 its elements does: `cmp` is that of the first elements that differ, and `clone` clones
 the elements in order. The methods of `Eq`, `Ord`, `Hash` and `Display` can be called on
-them directly (`a.cmp(&b)`) or through a bound; `cmp` on a primitive is -1, 0 or 1, and on floats it
-follows the IEEE total order, as `sort()` does. Calling a method through a reference looks through to the referent
+them directly (`a.cmp(&b)`) or through a bound; `cmp` on a primitive is -1, 0 or 1. On floats
+it orders the numbers as the IEEE total order does (`-inf`, the negative numbers, `-0.0`,
+`0.0`, the positive numbers, `inf`) and puts every NaN after `inf`, whatever its sign and
+payload; two NaNs give 0. `==` and `<` are not affected. Calling a method through a reference looks through to the referent
 (`r.clone()` on a `&User` gives a `User`). A bound is stricter, and a reference type
 satisfies only these:
 
@@ -1504,8 +1506,8 @@ for s in &shapes { total += s.area() }
 A `T` that does not satisfy the trait is `PACO-E0363`: a call through `dyn` passes
 exactly the arguments the trait declares. For the same reason a type whose methods take
 a dimension as a hidden argument (§9: a `dim` parameter, or a `const` one bound
-to `Dyn`) does not coerce (`PACO-E0364`), and neither does a slice, whose borrow
-carries its length. `dyn Trait` has no size of its own, so it is written only
+to `Dyn`, of the type or of the methods' block) does not coerce (`PACO-E0364`), and
+neither does a slice, whose borrow carries its length. `dyn Trait` has no size of its own, so it is written only
 behind `&`, `&mut`, `Box`, `Rc` or `Arc` (`PACO-E0361`). A trait can be used as
 `dyn` when a vtable can hold each of its methods: a `&self` or `&mut self`
 receiver, no type parameters, and no `Self` outside the receiver. A trait that has
@@ -1736,6 +1738,12 @@ blocking call, the scheduler simply runs another task in the meantime. Tasks are
 cheap, so spawning thousands is normal: an idle task takes about 6 KB of resident
 memory with 10 000 of them and 4.7 KB with 100 000 (`tests/bench/task_memory.paco`,
 x86-64 Linux 6.18, 2026-12-30).
+
+A task leaves its worker only where it waits, at the points that rule 5 of
+[Scopes, limits and cancellation](#scopes-limits-and-cancellation) lists. Nothing
+interrupts a task that computes: when there are as many of those as workers, one for
+each core, no other task runs until one of them waits or ends. A long computation goes
+in `spawn_blocking`, which has threads of its own, when other tasks have to go on.
 
 **Decision: a task's stack has a fixed size.** It never grows or moves, because
 borrows point into it.
@@ -2337,8 +2345,8 @@ fn norm_derivative(v: &Vec2) -> (f64, NormPullback) {
 }
 ```
 
-The derivative takes the original function's parameters and returns its result
-together with a value satisfying `stdlib::autodiff::Pullback`, whose
+The derivative takes the original function's parameters, with the receiver of a
+method first (`&self` on `V` is `&V`), and returns its result together with a value satisfying `stdlib::autodiff::Pullback`, whose
 `pullback(self, seed)` maps the gradient of the result (`Seed`) to the
 gradients of the differentiable parameters (`Gradients`, a tuple when there are
 several). It may be declared in any module, including a fetched library, which
@@ -2745,7 +2753,7 @@ problem the language creates.
 | Group | Names |
 |---|---|
 | Desugaring targets | `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Range`, `RangeInclusive` |
-| Traits the compiler resolves | `From`, `Into`, `Display`, `Clone`, `Copy`, `Drop`, `Eq`, `Ord`, `Hash`, `Default`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Index`, `IndexMut`, `Iter`, `FromIter`, `Call`, `Numeric` |
+| Traits the compiler resolves | `From`, `Into`, `Display`, `Clone`, `Copy`, `Drop`, `Eq`, `Ord`, `Hash`, `Default`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Index`, `IndexMut`, `Iter`, `FromIter`, `Join`, `Call`, `Numeric` |
 | Collections | `Vec`, `Map`, `Set`, `StringBuf` |
 | Ownership escape hatches | `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `RwLock` |
 | Concurrency | `channel`, `Sender`, `Receiver`, `scope`, `Scope`, `ScopedHandle`, `spawn_blocking`, `TaskPanic` |
@@ -2865,8 +2873,21 @@ the way a parameter would.
 `Map<K, V>` and `Set<K>` are hash tables: their keys satisfy `Hash + Eq`, which
 every integer type, `bool`, `char` and `string` do natively (floats do not), as does
 a tuple of such types. A user type does with `#[derive(Eq, Hash)]`, which hashes the
-fields `eq` compares, or by declaring `fn hash(&self) -> u64`, which can combine
-its fields as `(self.a.hash(), self.b.hash()).hash()`. Equal keys must hash equally.
+fields `eq` compares, or by declaring `fn hash(&self, seed: u64) -> u64`, which can
+combine its fields as `(self.a.hash(seed), self.b.hash(seed)).hash(seed)`.
+
+A hash depends only on the value and the seed, and is the same at compile time, in
+every build and on every target. Equal keys must hash equally for the same seed. The
+hash of a `string` is SipHash-1-3 of its bytes, with a key made from the seed; that of
+an integer, a `bool` or a `char` mixes the value with the seed. A tuple, an array, an
+`Option`, a `Vec` and a derived `hash` pass the seed to each element or field.
+
+`Map` and `Set` use one seed for the whole process, from the system's random source,
+so nobody can work out keys that land in the same slots. Their iteration order may
+then be different in each run. In `comptime` the seed is fixed, so that a build gives
+the same result each time; a value computed there that depends on the order may differ
+from the one the program computes.
+
 `Option<T>` and `Vec<T>` satisfy `Eq`, `Ord` and `Hash` when `T` does. `insert`, `get`,
 `get_or_insert`, `remove` and `contains_key` take expected constant time.
 `Map::remove(&mut self, key: &K) -> Option<V>` returns the value it took out
@@ -2878,7 +2899,7 @@ stays usable; `insert` and `get_or_insert` take it by value because they store
 it, and `k.clone()` keeps a copy when the key is needed again. `Vec<T>` and `[]T`
 have `sort()` for `T: Ord` and `sort_by(compare)`, both stable and O(n log n);
 `Vec<T>` also has `sort_by_key(key)`, which is stable too, and `retain(keep)`.
-`sort()` orders floats by the IEEE total order.
+`sort()` orders floats as `cmp` does, so every NaN goes to the end.
 
 `Vec<T>` also has `pop() -> Option<T>`, `remove(i) -> T`, `insert(i, value)`,
 `truncate(len)`, `clear()`, `is_empty()`, `last() -> Option<&T>` (a borrow, like

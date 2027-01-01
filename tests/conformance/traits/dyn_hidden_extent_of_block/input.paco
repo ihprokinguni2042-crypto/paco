@@ -1,0 +1,44 @@
+module main;
+
+trait Show {
+    fn show(&self);
+}
+
+trait Name {
+    fn name(&self);
+}
+
+struct Cells<dim N> {
+    data: []f32,
+}
+
+struct Holder<T> {
+    other: Vec<T>,
+}
+
+// `N` is no parameter of `Holder`, but these methods take its value.
+methods<dim N> Holder<(Cells<N>, f32)> {
+    fn show(&self) {
+        print(N);
+    }
+}
+
+methods<dim N> Holder<(Cells<N>, f32)>: Name {
+    fn name(&self) {
+        print(N);
+    }
+}
+
+methods Holder<bool>: Name {
+    fn name(&self) {
+        print("bool");
+    }
+}
+
+fn main() {
+    let holder: Holder<(Cells<4>, f32)> = Holder { other: Vec::new() };
+    let shown: &dyn Show = &holder;
+    let named: &dyn Name = &holder;
+    let plain: Holder<bool> = Holder { other: Vec::new() };
+    let named: &dyn Name = &plain;
+}

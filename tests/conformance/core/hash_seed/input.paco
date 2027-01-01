@@ -1,0 +1,115 @@
+#[derive(Eq, Hash)]
+struct Position {
+    file: string,
+    line: i64,
+}
+
+#[derive(Eq, Hash)]
+enum Shape {
+    Dot,
+    Line(i32, char),
+}
+
+struct Name {
+    text: string,
+    length: i64,
+
+    fn hash(&self, seed: u64) -> u64 {
+        (self.text.hash(seed), self.length.hash(seed)).hash(seed)
+    }
+}
+
+/// The hashes with `seed` of a value of each kind.
+fn hashes(seed: u64) -> [u64; 7] {
+    let text = "a longer string than eight bytes";
+    let some: Option<i64> = Some(4);
+    [
+        text.hash(seed),
+        42.hash(seed),
+        true.hash(seed),
+        (1, "b").hash(seed),
+        Name { text: "main", length: 4 }.hash(seed),
+        some.hash(seed),
+        [1, 2, 3].hash(seed),
+    ]
+}
+
+/// A lookup in `comptime` finds what was inserted, with the fixed seed.
+comptime fn in_a_map() -> i64 {
+    let mut m: Map<string, i64> = Map::new();
+    for i in 0..40 {
+        m.insert(i.to_string(), i);
+    }
+    let mut sum = 0;
+    for i in 0..40 {
+        sum = sum + *m.get(&i.to_string()).unwrap_or(&1000);
+    }
+    sum
+}
+
+/// The numbers from 0 to `n`.
+comptime fn numbers(n: i64) -> Map<i64, i64> {
+    let mut m: Map<i64, i64> = Map::new();
+    for i in 0..n {
+        m.insert(i, i);
+    }
+    m
+}
+
+fn order(m: &Map<i64, i64>) -> string {
+    let mut text = "";
+    for key in m.keys() {
+        text = text + key.to_string() + " ";
+    }
+    text
+}
+
+const ORDER: string = comptime { order(&numbers(40)) };
+const SEVEN: [u64; 7] = comptime { hashes(7) };
+const SUM: i64 = in_a_map();
+
+/// Whether the keys that share the last 8 bits of their hash with `seed` also
+/// do with `other`.
+fn collide_with_both(seed: u64, other: u64) -> bool {
+    let mut keys: Vec<i64> = Vec::new();
+    let mut key = 0;
+    while keys.len() < 8 {
+        if key.hash(seed) & 255 == 0 {
+            keys.push(key);
+        }
+        key = key + 1;
+    }
+    let first = keys[0].hash(other) & 255;
+    for key in &keys {
+        if key.hash(other) & 255 != first {
+            return false;
+        }
+    }
+    true
+}
+
+fn main() {
+    print(hashes(7) == SEVEN);
+    print(hashes(8) == SEVEN);
+    for hash in &SEVEN {
+        print(*hash);
+    }
+    print(Position { file: "main", line: 3 }.hash(7));
+    print(Shape::Line(1, 'x').hash(7));
+    print(Shape::Dot.hash(1) == Shape::Dot.hash(2));
+    print(SUM);
+    print(collide_with_both(1, 1));
+    print(collide_with_both(1, 2));
+    // The receiver keeps the value it had before the argument ran.
+    let mut changed = 1;
+    print(changed.hash({ changed = 2; 7 }) == 1.hash(7));
+    let mut pair = (1, 2);
+    print(pair.hash({ pair = (3, 4); 7 }) == (1, 2).hash(7));
+    // A map made in `comptime` takes the seed of the process when it grows.
+    let mut grown = comptime { numbers(3) };
+    for i in 3..40 {
+        grown.insert(i, i);
+    }
+    print(order(&grown) == ORDER);
+    print(*grown.get(&1).unwrap_or(&1000) + *grown.get(&39).unwrap_or(&1000));
+}

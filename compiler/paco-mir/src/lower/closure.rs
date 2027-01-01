@@ -284,6 +284,7 @@ fn outline_env_drop(owned: &[&Slot], profile: Profile, span: Span) -> Body {
         param_count: 1,
         extern_c: false,
         generator_params: None,
+        signature: None,
         return_ty: Type::Unit,
         span,
         spans: Vec::new(),

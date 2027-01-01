@@ -9,6 +9,8 @@ mod codegen;
 mod generator;
 #[cfg(feature = "llvm")]
 mod glue;
+#[cfg(feature = "llvm")]
+mod unwind;
 
 #[cfg(feature = "llvm")]
 pub use codegen::LlvmBackend;

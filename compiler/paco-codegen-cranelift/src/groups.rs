@@ -111,6 +111,14 @@ struct Needs<'a> {
     user_drops: HashMap<Type, &'a str>,
 }
 
+/// What the names in the program stand for.
+struct Names<'a> {
+    /// The index of each body.
+    functions: HashMap<&'a str, usize>,
+    externs: HashMap<&'a str, &'a Extern>,
+    user_drops: HashMap<Type, &'a str>,
+}
+
 /// A function in the object of positions: its symbol, its [`paco_mir::Positions`] and
 /// its code.
 pub type Placed<'p> = (&'p str, &'p [Span], &'p FunctionCode);
@@ -118,8 +126,7 @@ pub type Placed<'p> = (&'p str, &'p [Span], &'p FunctionCode);
 /// A program, ready to generate group by group.
 pub struct Groups<'a> {
     bodies: &'a [(String, Body)],
-    layouts: &'a TypeLayouts<'a>,
-    locator: SourceLocator<'a>,
+    sources: &'a paco_span::SourceMap,
     isa: Arc<dyn TargetIsa>,
     debug: bool,
     groups: Vec<(u32, Members, Needs<'a>)>,
@@ -131,7 +138,7 @@ impl<'a> Groups<'a> {
     pub fn new(
         bodies: &'a [(String, Body)],
         externs: &'a [Extern],
-        layouts: &'a TypeLayouts<'a>,
+        layouts: &TypeLayouts<'_>,
         sources: &'a paco_span::SourceMap,
         target: &Target,
         compiler: &str,
@@ -139,8 +146,8 @@ impl<'a> Groups<'a> {
     ) -> Result<Self, String> {
         let debug = target.profile == Profile::Debug;
         let isa = target_isa_with(target.triple.as_deref(), debug, if debug { "none" } else { "speed" })?;
-        let mut program =
-            Self { bodies, layouts, locator: SourceLocator::new(sources), isa, debug, groups: Vec::new() };
+        let mut program = Self { bodies, sources, isa, debug, groups: Vec::new() };
+        let locator = SourceLocator::new(sources);
         let settings = format!(
             "{compiler}\n{}\n{}\n{:?}\n{debug}",
             program.isa.triple(),
@@ -155,8 +162,9 @@ impl<'a> Groups<'a> {
                 .into_iter()
                 .map(|(ty, name)| (ty, bodies[functions[name.as_str()]].0.as_str()))
                 .collect();
+        let names = Names { functions, externs, user_drops };
         for (number, members) in members(bodies, part) {
-            let needs = program.needs(&settings, &members, &functions, &externs, &user_drops);
+            let needs = program.needs(&settings, &members, &names, layouts, &locator);
             program.groups.push((number, members, needs));
         }
         Ok(program)
@@ -189,16 +197,17 @@ impl<'a> Groups<'a> {
         &self,
         settings: &str,
         members: &Members,
-        functions: &HashMap<&'a str, usize>,
-        externs: &HashMap<&'a str, &'a Extern>,
-        user_drops: &HashMap<Type, &'a str>,
+        names: &Names<'a>,
+        layouts: &TypeLayouts<'_>,
+        locator: &SourceLocator<'_>,
     ) -> Needs<'a> {
+        let Names { functions, externs, user_drops } = names;
         let mut key = Fingerprint::new();
         key.text(settings);
         for index in members {
             let (name, body) = &self.bodies[*index];
             key.text(name);
-            key.body(body, |span| self.locator.locate(span).is_some());
+            key.body(body, |span| locator.locate(span).is_some());
         }
         let mut imports = BTreeMap::new();
         let mut used_externs = Vec::new();
@@ -238,9 +247,9 @@ impl<'a> Groups<'a> {
             if unresolved(&ty) {
                 continue;
             }
-            self.layouts.fingerprint(&ty, &mut key);
-            next_types(&ty, self.layouts).iter().for_each(|ty| key.ty(ty));
-            let canonical = self.layouts.canonical(&ty);
+            layouts.fingerprint(&ty, &mut key);
+            next_types(&ty, layouts).iter().for_each(|ty| key.ty(ty));
+            let canonical = layouts.canonical(&ty);
             let Some(&name) = user_drops.get(&canonical) else { continue };
             key.text(name);
             let (name, body) = &self.bodies[functions[name]];
@@ -263,19 +272,25 @@ impl<'a> Groups<'a> {
         Ok(ObjectModule::new(builder))
     }
 
-    /// Generates the code of `group`.
-    pub fn generate(&self, group: usize) -> Result<Code, String> {
+    /// Generates the code of `group`. `layouts` and `locator` keep what they
+    /// have worked out, so each thread needs its own.
+    pub fn generate(
+        &self,
+        group: usize,
+        layouts: &TypeLayouts<'_>,
+        locator: &SourceLocator<'_>,
+    ) -> Result<Code, String> {
         let (_, members, needs) = &self.groups[group];
         let mut module = self.module()?;
         let bodies: Vec<_> =
             members.iter().map(|index| (self.bodies[*index].0.as_str(), &self.bodies[*index].1)).collect();
-        let mut panics = PanicData { locator: Some(&self.locator), debug: self.debug, ..PanicData::default() };
+        let mut panics = PanicData { locator: Some(locator), debug: self.debug, ..PanicData::default() };
         define_all(
             &mut module,
             &bodies,
             &needs.imports,
             &needs.externs,
-            self.layouts,
+            layouts,
             Some(&needs.user_drops),
             &mut panics,
         )?;
@@ -289,16 +304,16 @@ impl<'a> Groups<'a> {
     }
 
     /// Where the code of `function` comes from.
-    fn lines_of(&self, (_, spans, code): &Placed<'_>) -> debug::FunctionLines<'a> {
-        let place =
-            |(offset, position): &(u32, u32)| Some((*offset, self.locator.locate(*spans.get(*position as usize)?)?));
+    fn lines_of(locator: &SourceLocator<'a>, (_, spans, code): &Placed<'_>) -> debug::FunctionLines<'a> {
+        let place = |(offset, position): &(u32, u32)| Some((*offset, locator.locate(*spans.get(*position as usize)?)?));
         debug::FunctionLines { size: code.size, rows: code.rows.iter().filter_map(place).collect() }
     }
 
     /// The debug information of a program that the object of
     /// [`Groups::positions`] has none for, to write after the link.
     pub fn lines(&self, functions: &[Placed<'_>]) -> Option<Lines<'a>> {
-        let line = |placed: &Placed<'_>| (placed.0.to_string(), self.lines_of(placed));
+        let locator = SourceLocator::new(self.sources);
+        let line = |placed: &Placed<'_>| (placed.0.to_string(), Self::lines_of(&locator, placed));
         (self.debug && self.is_macho()).then(|| Lines { functions: functions.iter().map(line).collect() })
     }
 
@@ -307,6 +322,7 @@ impl<'a> Groups<'a> {
     /// by group and each in the order of [`Groups::functions`].
     pub fn positions(&self, functions: &[Placed<'_>]) -> Result<Vec<u8>, String> {
         let failed = |error: cranelift_module::ModuleError| format!("failed to write the positions: {error}");
+        let locator = SourceLocator::new(self.sources);
         let mut module = self.module()?;
         let mut files = HashMap::new();
         for (name, spans, code) in functions {
@@ -317,7 +333,7 @@ impl<'a> Groups<'a> {
             let mut bytes = Vec::with_capacity(code.panics.len() * LOCATION_SIZE);
             for position in &code.panics {
                 let span = spans.get(*position as usize).or(spans.first());
-                let place = span.and_then(|span| self.locator.locate(*span));
+                let place = span.and_then(|span| locator.locate(*span));
                 let (file, line, column) = place.ok_or_else(|| format!("`{name}` panics at an unknown place"))?;
                 let file = match files.get(file) {
                     Some(id) => *id,
@@ -343,7 +359,7 @@ impl<'a> Groups<'a> {
         }
         let mut product = module.finish();
         if !ids.is_empty() {
-            let lines = functions.iter().map(|placed| self.lines_of(placed));
+            let lines = functions.iter().map(|placed| Self::lines_of(&locator, placed));
             debug::emit(&mut product, &ids.into_iter().zip(lines).collect::<Vec<_>>())?;
         }
         product.emit().map_err(|error| error.to_string())

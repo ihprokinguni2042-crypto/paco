@@ -1,0 +1,47 @@
+struct Noisy {
+    n: i64,
+
+    fn drop(&mut self) { print("drop " + self.n.to_string()); }
+}
+
+fn main() {
+    let mut ages: Map<string, i64> = Map::new();
+    ages.clear();
+    for i in 0..20 {
+        ages.insert("key " + i.to_string(), i);
+    }
+    let _ = ages.remove(&"key 3");
+    ages.clear();
+    print(ages.len());
+    print(ages.is_empty());
+    print(ages.contains_key(&"key 3"));
+    print(ages.contains_key(&"key 7"));
+    print(ages.iter().count());
+
+    // Full of new keys, it still finds each one, and stops at one it hasn't.
+    for round in 0..3 {
+        for i in 0..40 {
+            ages.insert("new " + i.to_string(), i * 10);
+        }
+        print(ages.len());
+        print(*ages.get(&"new 39").unwrap());
+        print(ages.contains_key(&"key 7"));
+        ages.clear();
+    }
+
+    let mut values: Map<i64, Noisy> = Map::new();
+    values.insert(1, Noisy { n: 1 });
+    values.clear();
+    print("cleared");
+    values.insert(2, Noisy { n: 2 });
+
+    let mut seen: Set<string> = Set::new();
+    seen.insert("a");
+    seen.insert("b");
+    let _ = seen.remove(&"a");
+    seen.clear();
+    print(seen.is_empty());
+    print(seen.contains(&"b"));
+    seen.insert("a");
+    print(seen.len());
+}

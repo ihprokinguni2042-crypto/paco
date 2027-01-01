@@ -76,7 +76,7 @@ fn f(t: type) -> type {
 }
 
 fn main() {
-    comptime { f(User) }
+    comptime { let _ = f(User); }
 }
 "#,
     );
