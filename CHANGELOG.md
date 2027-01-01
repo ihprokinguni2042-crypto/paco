@@ -88,6 +88,9 @@ prints it.
 - A release build asks whether a task unwinds only after a call that can panic or wait.
   `fib(42)` takes 454 ms in place of 791
   ([#721](https://github.com/pacolang/paco/issues/721)).
+- `paco run` starts a program that it has just built without waiting for the disk, and the
+  program goes into the build cache while it runs. Hello world takes 78 ms in place of 121
+  the first time ([#753](https://github.com/pacolang/paco/issues/753)).
 
 ### Added
 

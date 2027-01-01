@@ -796,8 +796,8 @@ pub fn output_with_stdin(command: &mut std::process::Command, stdin: &[u8]) -> s
 /// Returns the exit status when it could not do that.
 pub fn exec_program(file: &std::path::Path, args: &[String]) -> i32 {
     let cache = run_cache();
-    match build_cached(file, &cache, &compiler_identity()) {
-        Ok(entry) => exec_entry(&cache, entry, args),
+    match build_unlisted(file, &cache, &compiler_identity()) {
+        Ok((entry, unlisted)) => exec_entry(&cache, entry, unlisted, args),
         Err(error) => {
             eprintln!("{error}");
             1
@@ -810,10 +810,12 @@ pub fn exec_program(file: &std::path::Path, args: &[String]) -> i32 {
 pub fn exec_cached(file: &std::path::Path, args: &[String]) -> Option<i32> {
     let cache = run_cache();
     let entry = cache.lookup(file, &debug_key(&compiler_identity(), BackendChoice::Cranelift))?;
-    Some(exec_entry(&cache, entry, args))
+    Some(exec_entry(&cache, entry, None, args))
 }
 
-fn exec_entry(cache: &cache::Cache, entry: cache::Entry, args: &[String]) -> i32 {
+/// Runs the program of `entry`. When it is `unlisted`, its manifest is written
+/// while it runs; if that fails, the next `paco run` builds it again.
+fn exec_entry(cache: &cache::Cache, entry: cache::Entry, unlisted: Option<cache::Unlisted>, args: &[String]) -> i32 {
     use std::io::Write;
     print!("{}", entry.stdout);
     eprint!("{}", entry.stderr);
@@ -825,11 +827,18 @@ fn exec_entry(cache: &cache::Cache, entry: cache::Entry, args: &[String]) -> i32
     #[cfg(unix)]
     if !cache.is_temporary() {
         use std::os::unix::process::CommandExt;
+        let _ = unlisted.map(|unlisted| unlisted.list_apart());
         let error = command.exec();
         eprintln!("failed to run `{}`: {error}", entry.binary.display());
         return 1;
     }
-    match command.status() {
+    let status = std::thread::scope(|scope| {
+        if let Some(unlisted) = unlisted {
+            scope.spawn(move || unlisted.list());
+        }
+        command.status()
+    });
+    match status {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!("failed to run `{}`: {error}", entry.binary.display());
@@ -2272,6 +2281,21 @@ fn debug_key(compiler: &str, backend: BackendChoice) -> cache::Key {
 /// The binary `paco run` executes for `file`: from `cache` when nothing it
 /// was built from changed, otherwise built (Cranelift, debug) and cached.
 pub fn build_cached(file: &std::path::Path, cache: &cache::Cache, compiler: &str) -> Result<cache::Entry, String> {
+    listed(build_unlisted(file, cache, compiler)?)
+}
+
+fn listed((entry, unlisted): (cache::Entry, Option<cache::Unlisted>)) -> Result<cache::Entry, String> {
+    unlisted.map_or(Ok(()), |unlisted| unlisted.list())?;
+    Ok(entry)
+}
+
+/// [`build_cached`], with what is left to do for other commands to find a
+/// program built now.
+fn build_unlisted(
+    file: &std::path::Path,
+    cache: &cache::Cache,
+    compiler: &str,
+) -> Result<(cache::Entry, Option<cache::Unlisted>), String> {
     let backend = BackendChoice::Cranelift;
     cached(file, cache, &debug_key(compiler, backend), |output| {
         deep_stack::with_deep_stack(|| {
@@ -2300,17 +2324,17 @@ fn cached(
     cache: &cache::Cache,
     key: &cache::Key,
     build: impl FnOnce(&std::path::Path) -> Result<Compilation, String>,
-) -> Result<cache::Entry, String> {
+) -> Result<(cache::Entry, Option<cache::Unlisted>), String> {
     if let Some(entry) = cache.lookup(file, key) {
-        return Ok(entry);
+        return Ok((entry, None));
     }
     let scratch = cache.scratch()?;
     let output = scratch.join("program").with_extension(std::env::consts::EXE_EXTENSION);
     let entry = build(&output).and_then(|compilation| {
-        cache.publish(file, key, &output, compilation.inputs, &compilation.stdout, &compilation.stderr)
+        cache.place(file, key, &output, compilation.inputs, &compilation.stdout, &compilation.stderr)
     });
     let _ = fs::remove_dir_all(&scratch);
-    entry
+    entry.map(|(entry, unlisted)| (entry, Some(unlisted)))
 }
 
 /// What a successful build printed at compile time and every source and
@@ -4695,11 +4719,11 @@ pub fn build_test_binary(
     key.settings.push(format!("{} colocated={colocated}", if bench { "bench" } else { "test" }));
     key.settings.push(format!("uses={} project={project:?}", uses.display()));
 
-    let entry = cached(test_file, cache, &key, |output| {
+    let entry = listed(cached(test_file, cache, &key, |output| {
         let tested = colocated.then_some(project.is_some());
         let test = ParsedTest { module, heads, names: &names, bench };
         compile_test_binary(test_file, test, tested, sources, reporter, uses, debug_options(backend), output)
-    })?;
+    })?)?;
     Ok((entry.binary, names))
 }
 

@@ -1250,10 +1250,15 @@ cache directory is `PACO_CACHE`, else `$XDG_CACHE_HOME/paco`, else
 entry path, profile, backend, target, link mode, sysroot, sanitizer, runtime
 archive); it names a manifest listing every source file the last build read
 (entry, imported modules, `stdlib`) with its content hash. If every listed file
-still hashes the same, the manifest's output key names the cached binary,
-which is executed without lexing, compiling or linking. Otherwise the program
-is built, and binary and manifest are published by write-to-temp and rename,
-so concurrent runs never see partial files. Entries unused for 30 days, then
+still hashes the same, the manifest names the cached binary, which is executed
+without lexing, compiling or linking. Otherwise the program is built, and binary
+and manifest are published by write-to-temp and rename, so concurrent runs never
+see partial files. The manifest gets its name once both files are on the disk, so
+a program that a power failure cut is never found. `paco run` doesn't wait for
+that. On Unix another process does it, which isn't a child of the program and is
+out of the reach of its Ctrl-C; elsewhere a thread does, while `paco` waits for
+the program. Each binary has a name of its own, and the ones that no manifest
+names are pruned. Entries unused for 30 days, then
 the least recently used beyond 1 GiB, are pruned: once a day, and sooner when 256 MiB
 of binaries were published since the last time. `paco clean --cache` empties
 the cache. Hashes are XXH3-128.

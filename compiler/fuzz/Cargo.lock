@@ -699,6 +699,7 @@ name = "paco-driver"
 version = "0.1.0-rc.1"
 dependencies = [
  "clap",
+ "libc",
  "mimalloc",
  "paco-borrow",
  "paco-codegen-cranelift",

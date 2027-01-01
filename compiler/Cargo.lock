@@ -814,6 +814,7 @@ name = "paco-driver"
 version = "0.1.0-rc.1"
 dependencies = [
  "clap",
+ "libc",
  "mimalloc",
  "object 0.39.1",
  "paco-borrow",
