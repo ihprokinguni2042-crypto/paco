@@ -1,0 +1,6 @@
+fn main() {
+    let mut list: Vec<i64> = Vec::new();
+    count += 1;
+    list[at] += 1;
+    *slot() += 1;
+}

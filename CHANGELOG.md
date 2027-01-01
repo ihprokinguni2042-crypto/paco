@@ -162,6 +162,9 @@ prints it.
 - When a program and a module it imports have a type of the same name, a method of the
   imported one can't return a borrow unseen: the program compiled and read freed memory
   ([#812](https://github.com/pacolang/paco/issues/812)).
+- An error in the place of `place += value` is reported once, not twice, and when the name
+  isn't there the compiler no longer stops with an internal error
+  ([#816](https://github.com/pacolang/paco/issues/816)).
 - A `comptime` block has the type that its context expects: `const B: u64 = comptime { 3 + 4 };`
   was a type mismatch ([#805](https://github.com/pacolang/paco/issues/805)).
 - A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of
