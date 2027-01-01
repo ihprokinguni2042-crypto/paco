@@ -106,6 +106,9 @@ impl<'a> LlvmBackend<'a> {
         }
         generator.add_function_attributes();
         generator.finish_debug_info();
+        if target.profile == Profile::Release {
+            crate::unwind::remove_checks(&module, &generator.builder, &generator.checks.take());
+        }
         if let Some((_, entry)) = self.bodies.iter().find(|(name, _)| name == paco_mir::ENTRY_SYMBOL) {
             let flag = module.add_global(context.i8_type(), None, paco_mir::ENTRY_RETURNS_VALUE_SYMBOL);
             flag.set_initializer(&context.i8_type().const_int((entry.return_ty != Type::Unit) as u64, false));
@@ -218,6 +221,7 @@ pub(crate) struct Generator<'ctx, 'm, 'a> {
     unwind: std::cell::Cell<Option<BasicBlock<'ctx>>>,
     /// Set while the unwind block is emitted: its drops check nothing.
     cleaning: std::cell::Cell<bool>,
+    checks: std::cell::RefCell<crate::unwind::Checks<'ctx>>,
 }
 
 struct DebugInfo<'ctx> {
@@ -274,6 +278,7 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
             debug_info: None,
             unwind: std::cell::Cell::new(None),
             cleaning: std::cell::Cell::new(false),
+            checks: std::cell::RefCell::default(),
         };
         if frame_pointers && locator.is_some() {
             let (builder, unit) = module.create_debug_info_builder(
@@ -492,6 +497,15 @@ impl<'ctx, 'm, 'a> Generator<'ctx, 'm, 'a> {
         instruction.set_alignment(4).expect("alignment");
         instruction.set_atomic_ordering(AtomicOrdering::Monotonic).expect("atomic");
         self.branch_if(load.into_int_value(), ask, otherwise);
+        let block = self.builder.get_insert_block().expect("inside a block");
+        let (one, many) = (self.context.i32_type().const_int(1, false), self.context.i32_type().const_int(2000, false));
+        let weights = [self.context.metadata_string("branch_weights").into(), one.into(), many.into()];
+        block
+            .get_terminator()
+            .expect("the branch was just built")
+            .set_metadata(self.context.metadata_node(&weights), self.context.get_kind_id("prof"))
+            .expect("metadata");
+        self.checks.borrow_mut().insert(block, otherwise);
         self.builder.position_at_end(ask);
         let unwinding_fn = self.module.get_function("paco_rt_unwinding").expect("declared");
         let answer = self.call(unwinding_fn, &[]).expect("returns whether the task unwinds");

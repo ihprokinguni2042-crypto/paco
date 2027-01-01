@@ -829,6 +829,15 @@ built for (x86-64 and AArch64 are initialized). The Paco compiler does *not* dup
 does. The MIR is the only place where Paco-specific optimizations (e.g.
 collapsing `Result<T, !>` into `T`) may live.
 
+The one thing it does to the LLVM IR, before the pipeline runs, is in
+`unwind.rs`. The code asks after a call whether the task unwinds, and a release
+build takes the question out after a call that can't start that. A function can
+unwind when it calls one that can. The ones it starts from are the functions of
+the runtime, except for a list of those that neither panic nor wait, the ones of
+C, and every call through a `fn` value or through `dyn`. It works on the IR
+because drops, operators and the glue of the backend are calls there like any
+other.
+
 ### 15.3 Semantic parity
 
 The two backends MUST produce programs with identical observable semantics. The
