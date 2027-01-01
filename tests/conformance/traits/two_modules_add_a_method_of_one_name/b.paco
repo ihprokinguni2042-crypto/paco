@@ -1,0 +1,14 @@
+module b;
+
+use shared;
+
+methods<const N: i64> shared::Holder<shared::Cells<N>> {
+    fn label(&self) -> i64 {
+        print("b");
+        N
+    }
+}
+
+pub fn run(h: &shared::Holder<shared::Cells<4>>) -> i64 {
+    h.label()
+}

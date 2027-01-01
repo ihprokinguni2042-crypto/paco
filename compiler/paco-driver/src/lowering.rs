@@ -505,14 +505,14 @@ impl<'s, 'm> Session<'s, 'm> {
         Some((function, context, with_projections(context, function, substitutions), hidden))
     }
 
-    /// An instance of a qualified block's method: the block's own parameters
-    /// come first in its type arguments, then the method's.
+    /// An instance of a method that is keyed by its block: the block's own
+    /// parameters come first in its type arguments, then the method's.
     fn block_instance(&self, symbol: &str, type_args: &[Type]) -> Option<Declared<'s, 'm>> {
         self.contexts.iter().find_map(|context| {
             context.module.items.iter().find_map(|item| {
                 let Item::Methods(block) = item else { return None };
                 let function = block.methods.iter().find(|method| {
-                    paco_mir::impls::is_qualified(method)
+                    paco_mir::impls::is_keyed_by_block(block, method)
                         && paco_mir::impls::method_symbol(&context.symbol_prefix, block, method).as_deref()
                             == Some(symbol)
                 })?;
@@ -926,6 +926,8 @@ impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
                 })?;
             Some(resolve_key(prefix, &format!("{local}::{method}")))
         })?;
+        let impls = self.session.contexts.first().and_then(|context| context.registry.impls());
+        let args = impls.and_then(|impls| impls.inner_dimension_args(owner, method, &declared)).unwrap_or(args);
         Some(self.ensure_method(&declared, &args, named))
     }
 

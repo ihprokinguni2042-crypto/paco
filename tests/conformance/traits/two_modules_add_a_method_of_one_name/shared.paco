@@ -1,0 +1,9 @@
+module shared;
+
+pub struct Cells<dim N> {
+    pub data: []f32,
+}
+
+pub struct Holder<T> {
+    pub value: T,
+}

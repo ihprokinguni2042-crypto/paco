@@ -959,6 +959,7 @@ impl Program {
             let bounds = self.record_bounds(key, &block.generics, method, Some(target), assoc);
             let signature = self.function_sig(method, Some(target.clone()), &block.generics, &bounds, assoc, reporter);
             self.templates.insert((type_name.clone(), method.name.clone()), target.clone());
+            self.record_block_params(&type_name, method, &block.generics);
             if ast::base_method_name(&method.name) == method.name {
                 let reason = "is of a qualified block, not the type's own";
                 self.uncounted.insert((type_name.clone(), method.name.clone()), reason);

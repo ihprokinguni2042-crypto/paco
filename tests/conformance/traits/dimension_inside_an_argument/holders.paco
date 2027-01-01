@@ -1,0 +1,27 @@
+module holders;
+
+pub struct Cells<dim N> {
+    data: []f32,
+
+    pub fn extent(&self, axis: i64) -> i64 {
+        self.data.len()
+    }
+}
+
+pub struct Holder<T> {
+    other: Vec<T>,
+}
+
+methods<dim N> Holder<Cells<N>> {
+    pub fn show(&self) {
+        print(N);
+    }
+}
+
+pub fn cells(size: i64) -> Cells<Dyn> {
+    Cells { data: slice_of_zeros<f32>(size) }
+}
+
+pub fn of<dim N>(cells: &Cells<N>) -> Holder<Cells<N>> {
+    Holder { other: Vec::new() }
+}

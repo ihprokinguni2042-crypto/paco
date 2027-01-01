@@ -301,6 +301,7 @@ pub struct TypedModule<'a> {
     own_types: HashSet<String>,
     impls: Vec<ImplBlock<'a>>,
     own_methods: Vec<(Type, String)>,
+    inner_dimension_blocks: Vec<(Type, &'a MethodsBlock)>,
     assoc_types: Vec<AssocEntry>,
     type_projections: Vec<(String, Vec<Projection>)>,
     projections: NodeMap<Vec<Projection>>,
@@ -351,8 +352,9 @@ impl<'a> TypedModule<'a> {
         self.call_generics.get(call).map(Vec::as_slice)
     }
 
-    /// The type an associated call written with explicit generic arguments
-    /// (`Tensor<f32, 2, 3>::zeros()`) was made on.
+    /// The type an associated call was made on, as its generic arguments
+    /// (`Tensor<f32, 2, 3>::zeros()`) or those of the call say. `None` when
+    /// only its result does.
     pub fn call_target(&self, call: &Expr) -> Option<&Type> {
         self.call_targets.get(call)
     }
@@ -399,13 +401,19 @@ impl<'a> TypedModule<'a> {
         &self.own_types
     }
 
-    /// The qualified blocks this module declares.
+    /// The blocks without a trait that [`MethodsBlock::has_inner_dimension`],
+    /// with the type of each.
+    pub fn inner_dimension_blocks(&self) -> &[(Type, &'a MethodsBlock)] {
+        &self.inner_dimension_blocks
+    }
+
     /// The methods the module's own types have outside qualified blocks, which
     /// take the place of a trait's default ones.
     pub fn own_methods(&self) -> &[(Type, String)] {
         &self.own_methods
     }
 
+    /// The qualified blocks this module declares.
     pub fn impls(&self) -> &[ImplBlock<'a>] {
         &self.impls
     }
@@ -659,6 +667,14 @@ pub fn infer_module_partially<'a>(
     let type_projections = program.own_type_projections();
     let impls = program.own_impls(module);
     let own_methods = program.own_methods();
+    let self_types = program.self_types.take();
+    let blocks = module.items.iter().filter_map(|item| match item {
+        Item::Methods(block) if block.trait_ref.is_none() && block.has_inner_dimension() => {
+            Some((self_types.get(block.methods.first()?)?.clone(), block))
+        }
+        _ => None,
+    });
+    let inner_dimension_blocks = blocks.collect();
     let own_types = std::mem::take(&mut program.own_types);
     let atoms = program.atoms.into_inner();
     let mut atoms_by_local: HashMap<LocalId, Vec<String>> = HashMap::new();
@@ -679,6 +695,7 @@ pub fn infer_module_partially<'a>(
     TypedModule {
         impls,
         own_methods,
+        inner_dimension_blocks,
         assoc_types,
         type_projections,
         projections: program.fn_projections.take(),
@@ -698,7 +715,7 @@ pub fn infer_module_partially<'a>(
         coercions: program.coercions.into_inner(),
         see_through: program.see_through.into_inner(),
         dyn_methods: program.traits.iter().map(|(name, info)| (name.clone(), info.method_order.clone())).collect(),
-        self_types: program.self_types.into_inner(),
+        self_types,
         referent_matches: program.referent_matches.into_inner(),
         value_calls: program.value_calls.into_inner(),
         borrowed_matches: program.borrowed_matches.into_inner(),
@@ -1112,6 +1129,8 @@ struct Program {
     defaults: Vec<ImplInfo>,
     /// The type each method was declared on, over its block's own parameters.
     templates: HashMap<(String, String), Type>,
+    /// The parameters of that block, for a method whose block has dimensions.
+    block_params: HashMap<(String, String), Vec<(String, ParamKind)>>,
     /// The methods that never make their type satisfy a trait, and why.
     uncounted: HashMap<(String, String), &'static str>,
     trait_calls: RefCell<NodeMap<TraitCall>>,
@@ -1836,7 +1855,16 @@ impl Program {
         let key = format!("{type_name}::{}", method.name);
         let bounds = self.record_bounds(key, owner.params, method, Some(&owner.self_ty), &assoc);
         self.templates.insert((type_name.to_string(), method.name.clone()), owner.self_ty.clone());
+        self.record_block_params(type_name, method, owner.params);
         self.function_sig(method, Some(owner.self_ty.clone()), owner.params, &bounds, &assoc, reporter)
+    }
+
+    fn record_block_params(&mut self, type_name: &str, method: &FnDecl, params: &[ast::GenericParam]) {
+        let kinds = param_kinds(params);
+        if kinds.iter().any(|kind| *kind != ParamKind::Type) {
+            let params = ast::generic_names(params).into_iter().zip(kinds).collect();
+            self.block_params.insert((type_name.to_string(), method.name.clone()), params);
+        }
     }
 
     fn is_private_import(&self, qualified_name: &str) -> bool {
@@ -9357,6 +9385,12 @@ fn infer_keyed_call(
         program.call_targets.borrow_mut().insert(call, target_ty);
     } else if matches!(ty, Ty::Generic { .. }) {
         program.call_targets.borrow_mut().insert(call, target_ty.clone());
+    } else if let Some(template) = program.templates.get(&(type_name.to_string(), key.to_string())) {
+        // `Cells::size(&cells)`: only the arguments say which `Cells` it is.
+        let target = substitute_generics(template, &substitutions);
+        if !has_open_part(&target, &context.generics) {
+            program.call_targets.borrow_mut().insert(call, target);
+        }
     }
     boxes::check_sized(&substitutions, &callee, span, reporter);
     check_bounds(bounds, &substitutions, &callee, span, program, Some(context), reporter);
@@ -11499,6 +11533,22 @@ fn type_has_foreign_generic(ty: &Type, known: &HashMap<String, Type>) -> bool {
     }
 }
 
+/// Whether a call left a part of `ty` for something else to say.
+fn has_open_part(ty: &Type, known: &HashMap<String, Type>) -> bool {
+    match ty {
+        Type::Unknown | Type::Error | Type::Spread(_) => true,
+        Type::Dim(Dim::Const(expr)) => {
+            expr.any_name(|name| type_has_foreign_generic(&Type::Generic(name.to_string()), known))
+        }
+        Type::Struct(_, items) | Type::Enum(_, items) | Type::Tuple(items) | Type::Array(items) | Type::Pack(items) => {
+            items.iter().any(|item| has_open_part(item, known))
+        }
+        Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } | Type::Slice(ty) => has_open_part(ty, known),
+        Type::Fn(params, result, ..) => params.iter().chain([&**result]).any(|ty| has_open_part(ty, known)),
+        other => type_has_foreign_generic(other, known),
+    }
+}
+
 /// The type parameters that make `type_has_foreign_generic` true of `ty`.
 fn foreign_generics(ty: &Type, known: &HashMap<String, Type>, out: &mut Vec<String>) {
     match ty {
@@ -12194,7 +12244,8 @@ fn coerce_to_dyn(
         );
         return expected.clone();
     }
-    if let Some(param) = hidden_extent(pointee, program) {
+    let hidden = hidden_extent(pointee, program).or_else(|| hidden_block_extent(pointee, trait_name, id, program));
+    if let Some(param) = hidden {
         reporter.push(
             Diagnostic::error(
                 "PACO-E0364",
@@ -12228,18 +12279,44 @@ fn hidden_extent(ty: &Type, program: &Program) -> Option<String> {
         (None, Some(info)) => (&info.generics, &info.kinds),
         (None, None) => return None,
     };
-    let literal = |arg: &Type| matches!(arg, Type::Dim(Dim::Const(expr)) if expr.as_lit().is_some());
     generics
         .iter()
         .zip(kinds)
         .zip(args)
-        .find(|((_, kind), arg)| match kind {
-            ParamKind::Type => false,
-            ParamKind::Dim => true,
-            ParamKind::Const => !literal(arg),
-            ParamKind::Pack => !matches!(arg, Type::Pack(items) if items.iter().all(literal)),
-        })
+        .find(|((_, kind), arg)| is_hidden(**kind, arg))
         .map(|((name, _), _)| name.clone())
+}
+
+/// Whether a parameter of `kind` bound to `arg` is a hidden argument.
+fn is_hidden(kind: ParamKind, arg: &Type) -> bool {
+    let literal = |arg: &Type| matches!(arg, Type::Dim(Dim::Const(expr)) if expr.as_lit().is_some());
+    match kind {
+        ParamKind::Type => false,
+        ParamKind::Dim => true,
+        ParamKind::Const => !literal(arg),
+        ParamKind::Pack => !matches!(arg, Type::Pack(items) if items.iter().all(literal)),
+    }
+}
+
+/// [`hidden_extent`] for the methods that `ty` has for a trait: `N` of a block
+/// on `Holder<(Cells<N>, f32)>` is no parameter of `Holder`.
+fn hidden_block_extent(ty: &Type, trait_name: &str, trait_id: &str, program: &Program) -> Option<String> {
+    let type_name = target_type_name(ty)?;
+    program.traits.get(trait_name)?.method_order.iter().find_map(|method| {
+        let name = match program.impl_for(ty, trait_id, &[]) {
+            // One that the block leaves out is the trait's default, which takes none.
+            Some((info, _)) => info.methods().find(|(name, _)| *name == method)?.1.clone(),
+            None => method.clone(),
+        };
+        let key = (type_name.clone(), name);
+        let params = program.block_params.get(&key)?;
+        let mut bound = HashMap::new();
+        if !traits::match_template(program.templates.get(&key)?, ty, &mut bound, program) {
+            return None;
+        }
+        let hidden = |(name, kind): &&(String, ParamKind)| bound.get(name).is_some_and(|arg| is_hidden(*kind, arg));
+        params.iter().find(hidden).map(|(name, _)| name.clone())
+    })
 }
 
 fn compatible(actual: &Type, expected: &Type) -> bool {

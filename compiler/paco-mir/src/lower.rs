@@ -4575,14 +4575,23 @@ impl<'a> Lowerer<'a> {
             return self.lower_test_assert(function, args, call_expr);
         }
         let base_target = self.registry.symbol(&qualified);
+        let target = match self.typed.call_target(call_expr) {
+            Some(target) => self.symbolic(target),
+            None => self.symbolic_type_of(call_expr),
+        };
         let (owner, callee, symbolic) = match self.registry.function(&qualified) {
             Some(callee) => (&[][..], Some(callee), self.own_generic_args(call_expr)),
+            None if let Some(callee) = self.inner_dimension_callee(&target, function, &base_target) => {
+                let mut symbolic = callee.args;
+                symbolic.extend(self.own_generic_args(call_expr));
+                (callee.owner, callee.function, symbolic)
+            }
             None => {
-                let mut symbolic = match self.typed.call_target(call_expr) {
-                    Some(target) => nominal_type_args(&self.symbolic(target)).to_vec(),
-                    // `char::from_u32` gives an `Option<char>`, whose argument isn't one of `char`.
-                    None if self.registry.owner_generics(type_name).is_empty() => Vec::new(),
-                    None => nominal_type_args(&self.symbolic_type_of(call_expr)).to_vec(),
+                // `char::from_u32` gives an `Option<char>`, whose argument isn't one of `char`.
+                let mut symbolic = if self.registry.owner_generics(type_name).is_empty() {
+                    Vec::new()
+                } else {
+                    nominal_type_args(&target).to_vec()
                 };
                 symbolic.extend(self.own_generic_args(call_expr));
                 let callee = self.registry.find_method_decl(type_name, function).map(|(decl, _)| decl);

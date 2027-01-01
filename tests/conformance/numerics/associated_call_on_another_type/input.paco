@@ -1,0 +1,76 @@
+module main;
+
+use stdlib::dims;
+
+struct Cells<dim N> {
+    data: []f32,
+
+    fn extent(&self, axis: i64) -> i64 {
+        self.data.len()
+    }
+
+    // The result doesn't say which `Cells` the call is on.
+    fn size(cells: &Cells<N>) -> i64 {
+        N
+    }
+}
+
+struct Pair<dim A, dim B> {
+    data: []f32,
+
+    // The result says something else.
+    fn flip(a: &Cells<A>, b: &Cells<B>) -> Pair<B, A> {
+        print(A);
+        print(B);
+        Pair { data: slice_of_zeros<f32>(1) }
+    }
+
+    fn show(&self) {
+        print(A);
+        print(B);
+    }
+}
+
+struct Tagged<T> {
+    value: T,
+
+    fn count(values: &Vec<T>) -> i64 {
+        values.len()
+    }
+
+    fn new(value: T) -> Tagged<T> {
+        Tagged { value: value }
+    }
+}
+
+fn cells(size: i64) -> Cells<Dyn> {
+    Cells { data: slice_of_zeros<f32>(size) }
+}
+
+fn size_of<dim N>(cells: &Cells<N>) -> i64 {
+    Cells::size(cells)
+}
+
+fn run() -> Result<(), dims::DimError> {
+    let c = cells(4);
+    let n = c.dim(0);
+    let a: Cells<n> = cells(4).with_dims()?;
+    let b: Cells<5> = Cells { data: slice_of_zeros<f32>(5) };
+    print(Cells::size(&a));
+    print(Cells::size(&b));
+    print(size_of(&a));
+    Pair::flip(&a, &b).show();
+    let mut names: Vec<string> = Vec::new();
+    names.push("a");
+    names.push("b");
+    print(Tagged::count(&names));
+    print(Tagged::new(8).value);
+    Ok(())
+}
+
+fn main() {
+    match run() {
+        Ok(value) => print("ok"),
+        Err(error) => print(error.display()),
+    }
+}
