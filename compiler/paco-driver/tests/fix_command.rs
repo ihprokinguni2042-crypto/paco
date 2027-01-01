@@ -73,6 +73,15 @@ fn a_missing_import_is_added_and_a_second_run_changes_nothing() {
 }
 
 #[test]
+fn a_missing_import_is_added_after_a_byte_order_mark() {
+    let dir = program("\u{feff}fn main() {\n    let _ = io::write(&\"hi\");\n}\n");
+    let (stdout, stderr, succeeded) = run(dir.path(), &["fix"]);
+    assert!(succeeded, "{stdout}{stderr}");
+    let text = std::fs::read_to_string(dir.path().join("main.paco")).expect("it is there");
+    assert!(text.starts_with("\u{feff}use stdlib::io;\n\nfn main"), "{text:?}");
+}
+
+#[test]
 fn a_dry_run_says_the_same_and_changes_no_file() {
     let source = "fn main() {\n    let x = 1\n    let _ = x;\n}\n";
     let dir = program(source);

@@ -111,3 +111,50 @@ fn a_doc_comment_between_statements_is_paco_e0116() {
     assert!(!output.status.success());
     assert!(text(&output.stderr).contains("PACO-E0116"), "{}", text(&output.stderr));
 }
+
+#[test]
+fn fmt_refuses_a_second_byte_order_mark() {
+    let root = tempfile::tempdir().expect("temp dir should be creatable");
+    let cache = root.path().join("cache");
+    let file = root.path().join("main.paco");
+    let source = "\u{feff}\u{feff}fn main() {}\n";
+    fs::write(&file, source).unwrap();
+
+    let output = paco(root.path(), &cache, &["fmt", "main.paco", "--write"]);
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("PACO-E0100"), "{}", text(&output.stderr));
+    assert_eq!(fs::read_to_string(&file).unwrap(), source);
+}
+
+#[test]
+fn fmt_writes_a_file_without_its_byte_order_mark() {
+    let root = tempfile::tempdir().expect("temp dir should be creatable");
+    let cache = root.path().join("cache");
+    let file = root.path().join("main.paco");
+    fs::write(&file, "\u{feff}// first line\nfn main() {\n    print(1);\n}\n").unwrap();
+
+    let written = paco(root.path(), &cache, &["fmt", "main.paco", "--write"]);
+    assert!(written.status.success(), "{}", text(&written.stderr));
+    let once = fs::read_to_string(&file).unwrap();
+    assert_eq!(once, "// first line\nfn main() {\n    print(1);\n}\n");
+
+    let again = paco(root.path(), &cache, &["fmt", "main.paco", "--write"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(fs::read_to_string(&file).unwrap(), once);
+}
+
+#[test]
+fn fmt_says_a_syntax_error_once_for_a_file_with_a_byte_order_mark() {
+    let root = tempfile::tempdir().expect("temp dir should be creatable");
+    let cache = root.path().join("cache");
+    let source = "\u{feff}fn main( {}\n";
+    fs::write(root.path().join("main.paco"), source).unwrap();
+
+    let output = paco(root.path(), &cache, &["fmt", "main.paco", "--json"]);
+    assert!(!output.status.success());
+    let stdout = text(&output.stdout);
+    let found: Vec<&str> = stdout.lines().filter(|line| line.contains("\"diagnostic\"")).collect();
+    assert_eq!(found.len(), 1, "{stdout}");
+    let start = source.find('{').unwrap();
+    assert!(found[0].contains(&format!("\"start\":{start},")), "{stdout}");
+}

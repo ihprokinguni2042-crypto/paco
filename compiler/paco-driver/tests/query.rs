@@ -110,6 +110,23 @@ fn the_documentation_comes_with_its_examples() {
 }
 
 #[test]
+fn a_documentation_comment_after_a_byte_order_mark_is_read() {
+    let geo = Geo::new();
+    geo.write("shape/shape.paco", "\u{feff}/// Area of a rectangle.\npub fn area(w: i64, h: i64) -> i64 { w * h }\n");
+    let found = answer(&geo, &["query", "doc", "geo/shape::area"]);
+    assert_eq!(found["doc"], "Area of a rectangle.");
+
+    // Anywhere else the mark is a character like any other, and this one keeps a
+    // line of a block comment from being read as documentation.
+    geo.write(
+        "shape/shape.paco",
+        "/*\n\u{feff}/// Not documentation.\n*/ pub fn area(w: i64, h: i64) -> i64 { w * h }\n",
+    );
+    let found = answer(&geo, &["query", "doc", "geo/shape::area"]);
+    assert_eq!(found["doc"], "");
+}
+
+#[test]
 fn references_include_the_tests_and_what_the_project_uses_of_a_library() {
     let geo = Geo::new();
     geo.write(

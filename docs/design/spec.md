@@ -2524,6 +2524,11 @@ at compile time (`comptime`) and at run time, on every backend:
 Strings are **always valid UTF-8**, not raw bytes. This eliminates a whole class
 of encoding bugs, at the cost of slicing needing to be char/byte aware.
 
+A source file is UTF-8. A byte order mark (`U+FEFF`) that starts the file is skipped:
+lines and columns count as if it weren't there, and `paco fmt` writes the file without
+it. Anywhere else outside a string, a character literal or a comment it is
+`PACO-E0100`.
+
 A literal's escapes are `\n`, `\t`, `\r`, `\0`, `\\`, the quote that delimits it and
 `\u{...}`, a Unicode scalar value in hexadecimal; any other is `PACO-E0105`
 ([`tokens.md`](../grammar/tokens.md#escapes)).
