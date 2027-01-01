@@ -99,6 +99,8 @@ prints it.
 
 ### Added
 
+- `string`, `Map`, `Set` and `StringBuf` have `is_empty`, and `Map` and `Set` have `clear`
+  ([#622](https://github.com/pacolang/paco/issues/622)).
 - Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
   `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
   `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
