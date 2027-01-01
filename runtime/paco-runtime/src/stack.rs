@@ -3,7 +3,7 @@
 //! moves: compiled code holds borrows into it.
 
 use std::ffi::OsStr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use corosensei::stack::Stack as _;
 
@@ -48,9 +48,64 @@ fn stack_size() -> usize {
     *SIZE.get_or_init(|| DEFAULT_SIZE.next_multiple_of(crate::overflow::page_size()))
 }
 
-/// Creates a stack, or ends the process when the system has no memory or no
-/// memory mapping left for one.
+/// How much memory the stacks of finished tasks hold at most, while they wait
+/// for the next ones.
+const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
+
+/// How much of a kept stack stays in memory, from the end where tasks start.
+#[cfg(target_os = "linux")]
+fn kept_bytes() -> usize {
+    64 * 1024
+}
+
+/// All of it: a stack doesn't give its memory back here.
+#[cfg(not(target_os = "linux"))]
+fn kept_bytes() -> usize {
+    stack_size()
+}
+
+/// How many stacks are kept.
+fn max_kept() -> usize {
+    MAX_KEPT_BYTES / kept_bytes()
+}
+
+static KEPT: Kept = Kept(Mutex::new(Vec::new()));
+
+struct Kept(Mutex<Vec<Stack>>);
+
+impl Kept {
+    fn stacks(&self) -> std::sync::MutexGuard<'_, Vec<Stack>> {
+        self.0.lock().expect("nothing panics with the kept stacks locked")
+    }
+
+    fn take(&self) -> Option<Stack> {
+        self.stacks().pop()
+    }
+
+    /// Keeps `stack`, or gives it back when there are enough.
+    fn put(&self, stack: Stack) -> Option<Stack> {
+        let mut stacks = self.stacks();
+        if stacks.len() >= max_kept() {
+            return Some(stack);
+        }
+        stacks.push(stack);
+        None
+    }
+}
+
+/// Takes the stack of a finished task, for a later one or to free it.
+pub fn recycle_stack(stack: Stack) {
+    #[cfg(target_os = "linux")]
+    stack.trim(kept_bytes());
+    drop(KEPT.put(stack));
+}
+
+/// The stack of a finished task or a new one. Ends the process when the system
+/// has no memory or no memory mapping left for one.
 pub fn new_stack() -> Stack {
+    if let Some(stack) = KEPT.take() {
+        return stack;
+    }
     let size = stack_size();
     crate::overflow::reserve_handler_stack();
     Stack::new(size).unwrap_or_else(|error| {
@@ -121,6 +176,17 @@ mod linux {
                 Ok(stack)
             }
         }
+
+        /// Gives the memory of the stack back to the system, except the
+        /// `keep` bytes at its base. The stack must not be in use.
+        pub(super) fn trim(&self, keep: usize) {
+            let page = crate::overflow::page_size();
+            let Some(len) = self.len.checked_sub(page + keep.next_multiple_of(page)) else { return };
+            // SAFETY: the range starts above the guard page and ends inside the
+            // mapping, and no task runs on it, so nothing needs what it holds.
+            // A failure only leaves the pages where they are.
+            unsafe { libc::madvise(self.limit.byte_add(page), len, libc::MADV_DONTNEED) };
+        }
     }
 
     impl Drop for Stack {
@@ -175,6 +241,19 @@ mod tests {
             assert_eq!(parse(invalid), Err(InvalidStackSize), "{invalid:?}");
         }
         assert!(parse(&usize::MAX.to_string()).is_ok(), "rounding does not overflow");
+    }
+
+    #[test]
+    fn a_kept_stack_is_the_next_one_and_there_is_a_limit() {
+        let kept = Kept(Mutex::new(Vec::new()));
+        assert!(kept.take().is_none());
+        let max = max_kept();
+        assert!((1..=256).contains(&max));
+        let stacks: Vec<Stack> = (0..=max).map(|_| new_stack()).collect();
+        let limits: Vec<_> = stacks.iter().map(|stack| stack.limit()).collect();
+        let rejected: Vec<_> = stacks.into_iter().filter_map(|stack| kept.put(stack)).collect();
+        assert_eq!(rejected.iter().map(|stack| stack.limit()).collect::<Vec<_>>(), limits[max..]);
+        assert_eq!(kept.take().map(|stack| stack.limit()), Some(limits[max - 1]));
     }
 
     /// `main` is not a worker: it has no `ThreadGuard`, and it creates stacks.

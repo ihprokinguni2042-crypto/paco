@@ -57,6 +57,9 @@ prints it.
   `memcpy` and `memmove`, seven times as fast as musl's below 100 bytes. The parser in
   `selfhost/` takes a third less time
   ([#538](https://github.com/pacolang/paco/issues/538)).
+- A task that ends leaves its stack for the next one, so starting a task no longer asks
+  the system for memory each time. 100,000 tasks in rounds of 10,000 take about 0.4 s in
+  place of 3.7 s ([#715](https://github.com/pacolang/paco/issues/715)).
 - A `StringBuf` grows, and memory is freed, with less work
   ([#539](https://github.com/pacolang/paco/issues/539)).
 - Reading a file needs its size in memory once, not twice. One read of a socket returns at

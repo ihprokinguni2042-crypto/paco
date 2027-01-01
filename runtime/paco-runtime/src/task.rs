@@ -9,7 +9,7 @@ use crate::join::Finish;
 use crate::locals::Locals;
 use crate::scheduler::SchedulerShared;
 use crate::scope::{Cancelled, Scope};
-use crate::stack::{Stack, StackFrame, new_stack};
+use crate::stack::{Stack, StackFrame, new_stack, recycle_stack};
 
 // Thread-local accessors stay out of line: a task can resume on another
 // worker, and an inlined access could reuse the previous thread's slot.
@@ -197,7 +197,7 @@ pub(crate) fn resume(task: &TaskRef, scheduler: &Arc<SchedulerShared>) -> TaskPo
             let finished = guard.take();
             drop(guard);
             if let Some(Unfinished { coroutine, completion, .. }) = finished {
-                drop(coroutine);
+                recycle_stack(coroutine.into_stack());
                 completion.finish();
             }
             TaskPoll::Finished
