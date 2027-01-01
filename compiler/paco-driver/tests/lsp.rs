@@ -643,3 +643,29 @@ fn completion_in_a_program_of_4000_functions_is_fast() {
     assert!(is_fast, "{completion:?} against {whole:?}");
     client.finish();
 }
+
+#[test]
+fn a_byte_order_mark_counts_only_in_the_text_the_client_sent() {
+    let geo = Geo::new();
+    let main = geo.file("main.paco");
+    fs::create_dir(geo.file("one")).expect("the project should be writable");
+    let one = geo.write("one/one.paco", "\u{feff}module one; pub fn f() {}\n");
+    let text = "\u{feff}module geo; use geo/one; fn main() { one::f() }\n";
+    let mut client = Client::start(geo.root.path());
+    client.open(&main, text);
+
+    // The client's own text has the mark, so the columns of line 0 count it. The
+    // file it never opened is shown without it.
+    // The BOM is three bytes and one unit of UTF-16.
+    let column = u32::try_from(text.find("f() }").unwrap()).unwrap() - 2;
+    let definition = client.at("textDocument/definition", &main, (0, column));
+    assert_eq!(definition, json!([{"uri": uri(&one), "range": range(0, 19, 20)}]));
+    let hover = client.at("textDocument/hover", &main, (0, column));
+    assert_eq!(hover["range"], range(0, column, column + 1));
+
+    // A new `use` goes after the mark, not before it.
+    let items = offered(&mut client, &main, "\u{feff}fn main() {\n    let a = sh|\n}\n");
+    let item = items.iter().find(|item| item["label"] == "shape").expect("it is offered");
+    assert_eq!(item["additionalTextEdits"][0]["range"], range(0, 1, 1));
+    client.finish();
+}

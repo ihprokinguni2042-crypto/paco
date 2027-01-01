@@ -3214,8 +3214,24 @@ fn format_file(file: PathBuf, write: bool) -> Result<DriverOutput, String> {
     }
 }
 
-/// `source`, the text of `file`, in the canonical format.
+/// `source`, the text of `file`, in the canonical format, which has no byte
+/// order mark.
 fn format_source(file: &std::path::Path, source: &str) -> Result<String, String> {
+    match source.strip_prefix('\u{feff}') {
+        // The errors are those of the file as it is, with the mark. A second
+        // mark is one of them.
+        Some(rest) if !rest.starts_with('\u{feff}') => {
+            let said = json::mark();
+            format_text(file, rest).or_else(|_| {
+                json::rewind(said);
+                format_text(file, source)
+            })
+        }
+        _ => format_text(file, source),
+    }
+}
+
+fn format_text(file: &std::path::Path, source: &str) -> Result<String, String> {
     let mut sources = SourceMap::new();
     let file_id = sources.add_file(file.display().to_string(), source);
     let source_ref = sources.source(file_id).unwrap_or("");

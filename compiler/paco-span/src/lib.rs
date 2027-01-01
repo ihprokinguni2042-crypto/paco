@@ -260,11 +260,17 @@ impl SourceMap {
     }
 }
 
+/// The bytes of the byte order mark that `source` starts with, if it has one.
+/// Lines and columns count as if the mark weren't there.
+pub fn mark_len(source: &str) -> usize {
+    if source.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 }
+}
+
 fn line_column(source: &str, offset: usize) -> LineColumn {
     let mut line = 1;
     let mut column = 1;
 
-    for (index, ch) in source.char_indices() {
+    for (index, ch) in source.char_indices().skip(usize::from(mark_len(source) > 0)) {
         if index >= offset {
             break;
         }

@@ -86,7 +86,7 @@ fn line_and_column(workspace: &Workspace, changed: &Changed, file: &Path, mut at
             &now
         }
     };
-    let above = &text[..at.min(text.len())];
+    let above = text.get(paco_span::mark_len(text)..at.min(text.len())).unwrap_or("");
     (above.matches('\n').count() + 1, above.len() - above.rfind('\n').map_or(0, |line| line + 1) + 1)
 }
 

@@ -40,6 +40,10 @@ pub fn lex_with_comments(
         comments: Vec::new(),
         offset: 0
     };
+    // A byte order mark that some editors write isn't part of the program.
+    if lexer.peek() == Some('\u{feff}') {
+        lexer.advance();
+    }
     lexer.run();
     let Lexer { tokens, comments, .. } = lexer;
     (tokens, comments)
@@ -149,7 +153,9 @@ struct Lexer {
             _ if is_identifier_start(ch) => self.identifier(start),
             _ => {
                 self.push(TokenKind::Error, start);
-                self.error("PACO-E0100", start, self.offset, "invalid character `" + ch.to_string() + "`");
+                // A byte order mark can't be seen, so it is named.
+                let shown = if ch == '\u{feff}' { "U+FEFF" } else { ch.to_string() };
+                self.error("PACO-E0100", start, self.offset, "invalid character `" + shown + "`");
             }
         }
     }

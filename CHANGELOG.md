@@ -193,6 +193,10 @@ prints it.
 - A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
   of the value it was called on, and no longer that of a copy that is gone
   ([#734](https://github.com/pacolang/paco/issues/734)).
+- A source file that starts with a UTF-8 byte order mark, as some editors on Windows save
+  it, compiles. `paco fmt` removes the mark. Anywhere else outside a string, a character
+  literal or a comment it is still `PACO-E0100`, which now names it `U+FEFF`
+  ([#839](https://github.com/pacolang/paco/issues/839)).
 - `type Tangent = Gradient;` in a `struct` or an `enum` is an error when there is no type
   `Gradient`. The compiler stopped with an internal error, or said nothing
   ([#728](https://github.com/pacolang/paco/issues/728)).

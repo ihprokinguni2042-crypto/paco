@@ -148,7 +148,7 @@ fn locate(workspace: &mut Workspace, text: &str) -> Result<(Loaded, FileId, usiz
     let source = program(&loaded)?.text(id);
     let start = match line {
         0 => None,
-        1 => Some(0),
+        1 => Some(paco_span::mark_len(source)),
         _ => source.match_indices('\n').nth(line - 2).map(|(at, _)| at + 1),
     };
     let offset = start.and_then(|start| {
@@ -248,9 +248,9 @@ pub(crate) fn shown(path: &Path) -> String {
 
 fn location(workspace_text: &str, range: &FileRange) -> Value {
     let point = |at: usize| {
-        let before = workspace_text.get(..at).unwrap_or("");
+        let before = workspace_text.get(paco_span::mark_len(workspace_text)..at).unwrap_or("");
         let start = before.rfind('\n').map_or(0, |end| end + 1);
-        (before.matches('\n').count() + 1, at - start + 1)
+        (before.matches('\n').count() + 1, before.len() - start + 1)
     };
     let ((line, column), (end_line, end_column)) = (point(range.start), point(range.end));
     json!({

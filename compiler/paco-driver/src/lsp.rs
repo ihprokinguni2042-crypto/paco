@@ -171,7 +171,7 @@ impl<W: Write> Server<W> {
                 let uses = program.uses_at(file, offset);
                 let used = uses.last().filter(|used| program.def(used.def).kind != Kind::Module);
                 Ok(used.map_or(Value::Null, |used| {
-                    server.encoding.range(program.text(file), used.place.start, used.place.end)
+                    server.range(&program.files[file.index()], program.text(file), used.place.start, used.place.end)
                 }))
             }),
             "textDocument/rename" => self.rename(params),
@@ -266,10 +266,27 @@ impl<W: Write> Server<W> {
         answer: impl FnOnce(&mut Self, &Program, FileId, usize) -> Result<Value, Failure>,
     ) -> Result<Value, Failure> {
         self.in_document(params, |server, program, file| {
-            let offset = server.encoding.offset(program.text(file), &params["position"]);
+            let offset = server.offset(&program.files[file.index()], program.text(file), &params["position"]);
             let offset = offset.ok_or_else(|| (INVALID_PARAMS, "`position` is not valid".to_string()))?;
             answer(server, program, file, offset)
         })
+    }
+
+    /// The byte order mark of `path` that the client doesn't count: an editor may
+    /// take it out of a file it opens, so only a text the client sent has one.
+    fn unseen<'a>(&self, path: &Path, text: &'a str) -> (&'a str, usize) {
+        let unseen = if self.open.contains_key(path) { 0 } else { paco_span::mark_len(text) };
+        (&text[unseen..], unseen)
+    }
+
+    fn range(&self, path: &Path, text: &str, start: usize, end: usize) -> Value {
+        let (text, unseen) = self.unseen(path, text);
+        self.encoding.range(text, start.saturating_sub(unseen), end.saturating_sub(unseen))
+    }
+
+    fn offset(&self, path: &Path, text: &str, position: &Value) -> Option<usize> {
+        let (text, unseen) = self.unseen(path, text);
+        Some(self.encoding.offset(text, position)? + unseen)
     }
 
     fn uri(&self, path: &Path) -> String {
@@ -283,7 +300,7 @@ impl<W: Write> Server<W> {
         if !self.open.contains_key(&range.path) && !range.path.is_file() {
             return None;
         }
-        let place = self.encoding.range(program.text(file), range.start, range.end);
+        let place = self.range(&range.path, program.text(file), range.start, range.end);
         Some(json!({"uri": self.uri(&range.path), "range": place}))
     }
 
@@ -297,7 +314,7 @@ impl<W: Write> Server<W> {
             let def = program.def(used.def);
             return json!({
                 "contents": markdown(&described(def), &def.doc),
-                "range": self.encoding.range(text, used.place.start, used.place.end),
+                "range": self.range(&program.files[file.index()], text, used.place.start, used.place.end),
             });
         }
         let index = &program.analysis.index;
@@ -307,7 +324,7 @@ impl<W: Write> Server<W> {
         }
         json!({
             "contents": markdown(&type_text(ty), ""),
-            "range": self.encoding.range(text, place.start, place.end),
+            "range": self.range(&program.files[file.index()], text, place.start, place.end),
         })
     }
 
@@ -330,7 +347,7 @@ impl<W: Write> Server<W> {
 
     fn file_range(&self, range: &FileRange) -> Value {
         let text = self.workspace.current_text(&range.path);
-        self.encoding.range(&text, range.start, range.end)
+        self.range(&range.path, &text, range.start, range.end)
     }
 
     fn highlights(&self, program: &Program, file: FileId, offset: usize) -> Value {
@@ -339,7 +356,7 @@ impl<W: Write> Server<W> {
         let same = program.analysis.index.uses_of(used.def).filter(|found| found.place.file == file);
         same.map(|found| {
             let kind = if matches!(found.kind, UseKind::Write | UseKind::Declaration) { 3 } else { 2 };
-            json!({"range": self.encoding.range(program.text(file), found.place.start, found.place.end), "kind": kind})
+            json!({"range": self.range(&program.files[file.index()], program.text(file), found.place.start, found.place.end), "kind": kind})
         })
         .collect()
     }
@@ -368,14 +385,14 @@ impl<W: Write> Server<W> {
     }
 
     fn symbols(&self, program: &Program, file: FileId) -> Value {
-        let text = program.text(file);
+        let (path, text) = (&program.files[file.index()], program.text(file));
         let symbol = |def: &Def, children: Vec<Value>| {
             json!({
                 "name": def.name,
                 "detail": def.signature.lines().next().unwrap_or("").trim_end_matches(" {"),
                 "kind": symbol_kind(def.kind),
-                "range": self.encoding.range(text, def.whole.start, def.whole.end),
-                "selectionRange": self.encoding.range(text, def.place.start, def.place.end),
+                "range": self.range(path, text, def.whole.start, def.whole.end),
+                "selectionRange": self.range(path, text, def.place.start, def.place.end),
                 "children": children,
             })
         };
@@ -388,10 +405,10 @@ impl<W: Write> Server<W> {
     fn completion(&mut self, params: &Value) -> Result<Value, Failure> {
         let path = self.document(params)?;
         let text = self.workspace.current_text(&path);
-        let offset = self.encoding.offset(&text, &params["position"]);
+        let offset = self.offset(&path, &text, &params["position"]);
         let offset = offset.ok_or_else(|| (INVALID_PARAMS, "`position` is not valid".to_string()))?;
         let Some(found) = complete(self.workspace.open(), &path, offset) else { return Ok(json!([])) };
-        let word = self.encoding.range(&text, found.word.0, found.word.1);
+        let word = self.range(&path, &text, found.word.0, found.word.1);
         self.offered_docs = found.candidates.iter().map(|candidate| candidate.doc.clone()).collect();
         let items = found.candidates.iter().enumerate().map(|(at, candidate)| {
             let mut item = json!({
@@ -406,7 +423,7 @@ impl<W: Write> Server<W> {
             }
             if let Some((place, import)) = &candidate.import {
                 item["additionalTextEdits"] =
-                    json!([{"range": self.encoding.range(&text, *place, *place), "newText": import}]);
+                    json!([{"range": self.range(&path, &text, *place, *place), "newText": import}]);
             }
             item
         });
@@ -430,13 +447,14 @@ impl<W: Write> Server<W> {
         if formatted == text {
             return Ok(json!([]));
         }
-        Ok(json!([{"range": self.encoding.range(&text, 0, text.len()), "newText": formatted}]))
+        Ok(json!([{"range": self.range(&path, &text, 0, text.len()), "newText": formatted}]))
     }
 
     fn code_actions(&mut self, params: &Value) -> Result<Value, Failure> {
         self.in_document(params, |server, program, file| {
             let text = program.text(file);
-            let offset = |position: &Value| server.encoding.offset(text, position).unwrap_or(0);
+            let path = &program.files[file.index()];
+            let offset = |position: &Value| server.offset(path, text, position).unwrap_or(0);
             let (from, to) = (offset(&params["range"]["start"]), offset(&params["range"]["end"]));
             let mut actions = Vec::new();
             let is_here = |found: &&Diagnostic| {
@@ -470,7 +488,7 @@ impl<W: Write> Server<W> {
     fn diagnostic(&self, program: &Program, found: &Diagnostic) -> Value {
         let place = |span: Span| {
             let place = program.span(span);
-            self.encoding.range(program.text(place.file), place.start, place.end)
+            self.range(&program.files[place.file.index()], program.text(place.file), place.start, place.end)
         };
         let mut message = found.primary().message.clone();
         for note in found.notes() {

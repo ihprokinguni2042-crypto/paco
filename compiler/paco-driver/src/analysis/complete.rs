@@ -488,7 +488,7 @@ fn import_place(source: &str) -> (usize, &'static str, &'static str) {
     match (end_after(TokenKind::Use), end_after(TokenKind::Module)) {
         (Some(end), _) => (end, "\n", ""),
         (None, Some(end)) => (end, "\n\n", ""),
-        (None, None) => (0, "", "\n\n"),
+        (None, None) => (paco_span::mark_len(source), "", "\n\n"),
     }
 }
 

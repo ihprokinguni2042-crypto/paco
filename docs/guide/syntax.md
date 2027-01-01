@@ -1,7 +1,8 @@
 # Syntax
 
 A file is a `module` line, then `use` lines, then items, in that order. A lone
-script may leave out the `module` line.
+script may leave out the `module` line. A byte order mark at the start of a file is
+skipped, and `paco fmt` removes it.
 
 ```paco
 module main;

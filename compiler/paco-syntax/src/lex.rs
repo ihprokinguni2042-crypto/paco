@@ -159,7 +159,8 @@ pub fn lex_around(
         reporter,
         tokens: Vec::new(),
         comments: Vec::new(),
-        offset: 0,
+        // A byte order mark that some editors write isn't part of the program.
+        offset: paco_span::mark_len(source),
         known,
         bodies: Vec::new(),
         in_header: false,
@@ -278,7 +279,9 @@ impl Lexer<'_, '_, '_> {
             _ => {
                 let span = Span::new(self.file_id, start, self.offset);
                 self.tokens.push(Token::new(TokenKind::Error, &self.source[start..self.offset], span));
-                self.reporter.push(Diagnostic::error("PACO-E0100", span, format!("invalid character `{ch}`")));
+                // A byte order mark can't be seen, so it is named.
+                let shown = if ch == '\u{feff}' { "U+FEFF".to_string() } else { ch.to_string() };
+                self.reporter.push(Diagnostic::error("PACO-E0100", span, format!("invalid character `{shown}`")));
             }
         }
     }

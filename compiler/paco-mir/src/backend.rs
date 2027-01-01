@@ -150,11 +150,14 @@ impl<'a> SourceLocator<'a> {
             .entry(file)
             .or_insert_with(|| {
                 std::rc::Rc::new(
-                    std::iter::once(0).chain(text.match_indices('\n').map(|(index, _)| index + 1)).collect(),
+                    std::iter::once(paco_span::mark_len(text))
+                        .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+                        .collect(),
                 )
             })
             .clone();
-        let offset = span.start().min(text.len());
+        // A span of the compiler's own can start before the first line does.
+        let offset = span.start().min(text.len()).max(starts[0]);
         let line = starts.partition_point(|start| *start <= offset);
         let column = text.get(starts[line - 1]..offset)?.chars().count() + 1;
         Some((name, line as u32, column as u32))

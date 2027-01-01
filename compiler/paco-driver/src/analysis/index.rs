@@ -369,7 +369,8 @@ impl<'a> Builder<'a> {
         let mut lines = Vec::new();
         for line in (1..self.line(place)).rev() {
             let end = file.lines.get(line).copied().unwrap_or(text.len());
-            let written = text[file.lines[line - 1]..end].trim();
+            let start = if line == 1 { paco_span::mark_len(text) } else { file.lines[line - 1] };
+            let written = text[start..end].trim();
             if let Some(doc) = written.strip_prefix("///") {
                 lines.push(doc.strip_prefix(' ').unwrap_or(doc));
             } else if !(lines.is_empty() && written.starts_with("#[")) {

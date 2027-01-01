@@ -53,7 +53,7 @@ impl Encoding {
         while !text.is_char_boundary(offset) {
             offset -= 1;
         }
-        let before = &text[..offset];
+        let before = text.get(..offset).unwrap_or("");
         let start = before.rfind('\n').map_or(0, |end| end + 1);
         let line = before.bytes().filter(|byte| *byte == b'\n').count();
         let character: usize = before[start..].chars().map(|c| self.units(c)).sum();
