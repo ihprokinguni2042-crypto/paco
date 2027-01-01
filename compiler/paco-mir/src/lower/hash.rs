@@ -1,6 +1,6 @@
-//! Lowering of the per-type builtins behind the collections: `hash_of`,
-//! a 64-bit hash, and `slice_sort_native`, which sorts primitive slices in
-//! the runtime.
+//! Lowering of the per-type operations behind the collections: `hash`, a
+//! 64-bit hash, and `slice_sort_native`, which sorts primitive slices in the
+//! runtime.
 
 use super::equality::tuple_field;
 use super::*;
@@ -12,28 +12,30 @@ fn word(value: u64) -> Operand {
 }
 
 impl Lowerer<'_> {
-    pub(super) fn lower_hash_of(&mut self, arg: &Expr) -> Operand {
-        let (place, ty) = self.lower_read_place(arg, false);
-        self.hash_place(place, &ty)
+    /// `expr.hash(seed)` on a primitive or a tuple.
+    pub(super) fn lower_native_hash(&mut self, expr: &Expr, seed: &Expr) -> Operand {
+        let (place, ty) = self.lower_read_place(expr, has_effects(seed));
+        let seed = self.lower_operand(seed);
+        self.hash_place(place, &ty, &seed)
     }
 
     /// The hash of the value at `place`, read through its borrows. A tuple's
     /// folds its elements' hashes in order, so `(a, b)` and `(b, a)` differ.
-    pub(super) fn hash_place(&mut self, place: Place, ty: &Type) -> Operand {
+    fn hash_place(&mut self, place: Place, ty: &Type, seed: &Operand) -> Operand {
         let (place, ty, _) = follow_borrows(place, ty.clone(), None);
         match &ty {
             Type::String => {
                 let (text, _) = self.borrow_of(place, &ty);
-                self.emit_call(CallTarget("string_hash".to_string()), vec![text], Type::Int(U64))
+                self.emit_call(CallTarget("string_hash".to_string()), vec![text, seed.clone()], Type::Int(U64))
             }
             Type::Struct(..) | Type::Enum(..) | Type::Array(..) => {
-                let value = self.borrow_of(place, &ty);
-                self.call_operator_method(&ty, "hash", vec![value], Type::Int(U64))
+                let operands = vec![self.borrow_of(place, &ty), (seed.clone(), Type::Int(U64))];
+                self.call_operator_method(&ty, "hash", operands, Type::Int(U64))
             }
             Type::Tuple(items) => {
                 let mut hash = word(0);
                 for (index, item) in items.iter().enumerate() {
-                    let element = self.hash_place(tuple_field(&place, index), item);
+                    let element = self.hash_place(tuple_field(&place, index), item, seed);
                     let folded = self.binary(BinOp::BitXor, hash, element, Type::Int(U64));
                     hash = self.mix(folded);
                 }
@@ -45,7 +47,9 @@ impl Lowerer<'_> {
                     Place::Local(bits),
                     Rvalue::Cast { operand: Operand::Copy(place), target: Type::Int(U64) },
                 ));
-                self.mix(Operand::Copy(Place::Local(bits)))
+                let seeded =
+                    self.binary(BinOp::BitXor, Operand::Copy(Place::Local(bits)), seed.clone(), Type::Int(U64));
+                self.mix(seeded)
             }
         }
     }

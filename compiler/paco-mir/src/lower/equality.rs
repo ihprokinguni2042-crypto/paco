@@ -56,7 +56,7 @@ impl Lowerer<'_> {
             return None;
         }
         match (method, args) {
-            ("hash", []) => Some(self.lower_hash_of(receiver)),
+            ("hash", [seed]) => Some(self.lower_native_hash(receiver, seed)),
             ("eq", [other]) => Some(self.lower_native_eq(false, receiver, other)),
             ("clone", []) if matches!(ty, Type::Tuple(_)) => {
                 let (place, ty) = self.lower_read_place(receiver, false);

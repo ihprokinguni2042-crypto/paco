@@ -2108,7 +2108,7 @@ impl<'a> Lowerer<'a> {
             Some(function) => {
                 !is_comptime_only(function) && !is_builtin_grad(function) && !is_builtin_test_assert(function)
             }
-            None => !matches!(name.as_str(), "hash_of" | "slice_sort_native") && !paco_types::is_layout_query(name),
+            None => name != "slice_sort_native" && !paco_types::is_layout_query(name),
         }
     }
 
@@ -2343,7 +2343,6 @@ impl<'a> Lowerer<'a> {
                 self.push(Statement::Assign(Place::Local(array), zeros));
                 Some(Operand::Move(Place::Local(array)))
             }
-            ("hash_of", [arg]) => Some(self.lower_hash_of(arg)),
             ("slice_sort_native", [xs, len]) => Some(self.lower_slice_sort_native(xs, len)),
             _ => self.layout_query(call).map(Operand::Constant),
         }

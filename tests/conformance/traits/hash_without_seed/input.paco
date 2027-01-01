@@ -1,0 +1,17 @@
+struct Key {
+    id: i64,
+
+    fn hash(&self) -> u64 {
+        7
+    }
+
+    fn eq(&self, other: &Key) -> bool {
+        self.id == other.id
+    }
+}
+
+fn main() {
+    let mut m: Map<Key, i64> = Map::new();
+    m.insert(Key { id: 1 }, 1);
+    print("a".hash());
+}

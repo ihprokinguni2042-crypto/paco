@@ -554,9 +554,14 @@ pub unsafe extern "C" fn paco_slice_sort(slice: *const PacoStr, len: i64, kind: 
 /// # Safety
 /// `s` must point to a valid `PacoStr`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn paco_string_hash(s: *const PacoStr) -> u64 {
+pub unsafe extern "C" fn paco_string_hash(s: *const PacoStr, seed: u64) -> u64 {
     // SAFETY: the caller guarantees `s` points to a valid `PacoStr`.
-    text::hash_bytes(unsafe { (*s).bytes() })
+    text::hash_string(unsafe { (*s).bytes() }, seed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn paco_rt_hash_seed() -> u64 {
+    text::hash_seed()
 }
 
 /// The path in `bytes`, or `INVALID_PATH` when no file can have that name.

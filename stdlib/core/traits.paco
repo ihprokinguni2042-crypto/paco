@@ -41,10 +41,13 @@ pub trait Ord {
 }
 
 /// Satisfied natively by every integer type, `bool`, `char` and `string`, and
-/// by a tuple whose elements satisfy it. Equal values must hash equally.
+/// by a tuple whose elements satisfy it. Equal values must hash equally for the
+/// same `seed`, and a type passes the one it gets to each of its fields: `Map`
+/// and `Set` use one that is different in each run, so that nobody can work
+/// out keys that collide.
 #[derivable(derive_hash)]
 pub trait Hash {
-    fn hash(&self) -> u64;
+    fn hash(&self, seed: u64) -> u64;
 }
 
 /// A value to start from: zero, `false`, an empty string or collection, `None`.

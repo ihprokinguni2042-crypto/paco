@@ -377,7 +377,7 @@ fn byte_helpers_copy_write_and_validate() {
         assert_eq!(std::slice::from_raw_parts(bytes.ptr, 6), "héLLo".as_bytes());
         assert_eq!(paco_bytes_write_string(&bytes, 5, &str_of(b"xy")), 0);
         assert_eq!(paco_bytes_write_string(&bytes, -1, &str_of(b"x")), 0);
-        assert_eq!(paco_string_hash(&str_of(b"a")), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(paco_string_hash(&str_of(b"a"), 7), paco_runtime::text::hash_string(b"a", 7));
         paco_free(bytes.ptr.cast_mut().cast());
     }
 }

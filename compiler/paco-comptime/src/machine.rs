@@ -1667,6 +1667,8 @@ impl<'p, 'b> Machine<'p, 'b> {
             "slice_take" => self.slice_take(args)?,
             "value_replace" => Some(self.value_replace(args)?),
             "string_hash" => self.string_hash(args)?,
+            // Not the one of this process: a build gives the same result each time.
+            "rt_hash_seed" => Some(0u64.to_le_bytes().to_vec()),
             "uint_to_string" => {
                 let value = self.int_operand(&args[0], &Type::Int(IntWidth::U64))? as u64;
                 Some(self.new_string(paco_runtime::text::uint_to_string(value).as_bytes())?)
@@ -1859,7 +1861,8 @@ impl<'p, 'b> Machine<'p, 'b> {
 
     fn string_hash(&mut self, args: &[Operand]) -> Result<Option<Vec<u8>>, Error> {
         let text = self.string(&args[0])?;
-        Ok(Some(paco_runtime::text::hash_bytes(&text).to_le_bytes().to_vec()))
+        let seed = self.int_operand(&args[1], &Type::Int(IntWidth::U64))? as u64;
+        Ok(Some(paco_runtime::text::hash_string(&text, seed).to_le_bytes().to_vec()))
     }
 
     /// Moves `xs[i]` out and zeroes its slot, as the backends do.

@@ -348,6 +348,8 @@ pub struct Map<K, V> {
     /// Removed slots still on probe paths; `len + holes` is the table's real
     /// occupancy, which drives growth so a table of tombstones cannot fill.
     holes: i64,
+    /// What the keys are hashed with, chosen with the first table.
+    seed: u64,
 
     pub fn new() -> Self {
         Map {
@@ -356,7 +358,8 @@ pub struct Map<K, V> {
             used: slice_of_zeros<bool>(0),
             deleted: slice_of_zeros<bool>(0),
             len: 0,
-            holes: 0
+            holes: 0,
+            seed: 0
         }
     }
 
@@ -600,12 +603,14 @@ pub methods<K: Hash + Eq, V> Map<K, V> {
     }
 
     fn slot_of(&self, key: &K) -> i64 {
-        slot_in(&self.keys, &self.used, &self.deleted, key)
+        slot_in(&self.keys, &self.used, &self.deleted, key, self.seed)
     }
 
     /// Moves the entries to a table without tombstones, twice the size unless
     /// the tombstones are what filled this one.
     fn grow(&mut self) {
+        // A table made in `comptime` has the fixed seed until it grows here.
+        self.seed = rt_hash_seed();
         let slots = self.keys.len();
         let capacity = if slots == 0 {
             8
@@ -620,7 +625,7 @@ pub methods<K: Hash + Eq, V> Map<K, V> {
         let mut deleted: []bool = slice_of_zeros<bool>(capacity);
         for i in 0..self.used.len() {
             if self.used[i] {
-                let slot = slot_in(&keys, &used, &deleted, &self.keys[i]);
+                let slot = slot_in(&keys, &used, &deleted, &self.keys[i], self.seed);
                 used[slot] = true;
                 keys[slot] = slice_take(&mut self.keys, i);
                 values[slot] = slice_take(&mut self.values, i);
@@ -651,16 +656,16 @@ pub methods<K: Clone, V: Clone> Map<K, V> {
             }
             deleted[i] = self.deleted[i];
         }
-        Map { keys: keys, values: values, used: used, deleted: deleted, len: self.len, holes: self.holes }
+        Map { keys: keys, values: values, used: used, deleted: deleted, len: self.len, holes: self.holes, seed: self.seed }
     }
 }
 
 /// The slot of a power-of-two table holding `key`, or the slot where an
 /// insertion belongs: the first tombstone on the probe path, else the first
 /// empty slot.
-fn slot_in<K: Hash + Eq>(keys: &[]K, used: &[]bool, deleted: &[]bool, key: &K) -> i64 {
+fn slot_in<K: Hash + Eq>(keys: &[]K, used: &[]bool, deleted: &[]bool, key: &K, seed: u64) -> i64 {
     let mask = keys.len() - 1;
-    let mut slot = (hash_of(key) & (mask as u64)) as i64;
+    let mut slot = (key.hash(seed) & (mask as u64)) as i64;
     let mut first_deleted: i64 = -1;
     while used[slot] || deleted[slot] {
         if used[slot] && keys[slot] == *key {
@@ -850,10 +855,10 @@ pub methods<T: Eq> Vec<T> {
 
 pub methods<T: Hash> Vec<T> {
     /// A hash of the length and of every element in order.
-    pub fn hash(&self) -> u64 {
-        let mut hash = self.len.hash();
+    pub fn hash(&self, seed: u64) -> u64 {
+        let mut hash = self.len.hash(seed);
         for i in 0..self.len {
-            hash = (hash, self.data[i].hash()).hash();
+            hash = (hash, self.data[i].hash(seed)).hash(seed);
         }
         hash
     }
