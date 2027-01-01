@@ -1,0 +1,119 @@
+module main;
+
+use stdlib::autodiff;
+use stdlib::dims;
+
+struct Cells<dim N> {
+    data: []f32,
+
+    fn extent(&self, axis: i64) -> i64 {
+        self.data.len()
+    }
+}
+
+// The dimension is inside a tuple that is a type argument.
+struct Samples<T> {
+    data: []f32,
+    other: Vec<T>,
+    type Tangent = Slope<T>;
+
+    fn zero_tangent(&self) -> Slope<T> {
+        Slope { data: slice_of_zeros<f32>(self.data.len()), other: Vec::new() }
+    }
+
+    fn move_by(&mut self, offset: &Slope<T>) {}
+}
+
+struct Slope<T> {
+    data: []f32,
+    other: Vec<T>,
+    type Tangent = Slope<T>;
+
+    fn zero_tangent(&self) -> Slope<T> {
+        Slope { data: slice_of_zeros<f32>(self.data.len()), other: Vec::new() }
+    }
+
+    fn move_by(&mut self, offset: &Slope<T>) {}
+}
+
+methods<dim N> Slope<(Cells<N>, f32)>: Add {
+    fn add(&self, other: Slope<(Cells<N>, f32)>) -> Slope<(Cells<N>, f32)> {
+        print("add");
+        print(N);
+        Slope { data: slice_of_zeros<f32>(self.data.len()), other: Vec::new() }
+    }
+}
+
+struct FirstPullback<T> {
+    size: i64,
+    other: Vec<T>,
+}
+
+methods<dim N> FirstPullback<(Cells<N>, f32)>: autodiff::Pullback {
+    type Seed = f32;
+    type Gradients = Slope<(Cells<N>, f32)>;
+
+    fn pullback(self, seed: f32) -> Slope<(Cells<N>, f32)> {
+        print("pullback");
+        print(N);
+        let mut data = slice_of_zeros<f32>(self.size);
+        data[0] = seed;
+        Slope { data: data, other: Vec::new() }
+    }
+}
+
+fn first_of<dim N>(s: &Samples<(Cells<N>, f32)>) -> f32 {
+    s.data[0]
+}
+
+#[derivative(of = first_of)]
+fn first_derivative<dim N>(s: &Samples<(Cells<N>, f32)>) -> (f32, FirstPullback<(Cells<N>, f32)>) {
+    (s.data[0], FirstPullback { size: s.data.len(), other: Vec::new() })
+}
+
+#[differentiable]
+fn two_uses<dim N>(s: Samples<(Cells<N>, f32)>) -> f32 {
+    first_of(&s) * 3.0 + first_of(&s)
+}
+
+#[differentiable]
+fn helper<dim N>(s: &Samples<(Cells<N>, f32)>) -> f32 {
+    first_of(s)
+}
+
+// The caller knows the dimension and the helper doesn't.
+#[differentiable]
+fn fixed(s: Samples<(Cells<3>, f32)>) -> f32 {
+    helper(&s) + helper(&s)
+}
+
+fn samples_for<dim N>(cells: &Cells<N>) -> Samples<(Cells<N>, f32)> {
+    Samples { data: slice_of_zeros<f32>(cells.data.len()), other: Vec::new() }
+}
+
+fn cells() -> Cells<Dyn> {
+    Cells { data: slice_of_zeros<f32>(3) }
+}
+
+fn run() -> Result<(), dims::DimError> {
+    let c = cells();
+    let n = c.dim(0);
+    let named: Cells<n> = cells().with_dims()?;
+
+    print("-- two_uses");
+    let (value, gradient) = autodiff::grad(two_uses, samples_for(&named));
+    print(gradient.data.len());
+
+    print("-- fixed");
+    let three: Cells<3> = Cells { data: slice_of_zeros<f32>(3) };
+    let (value, gradient) = autodiff::grad(fixed, samples_for(&three));
+    print(gradient.data.len());
+    Ok(())
+}
+
+fn main() {
+    match run() {
+        Ok(value) => print("ok"),
+        Err(error) => print(error.display()),
+    }
+}

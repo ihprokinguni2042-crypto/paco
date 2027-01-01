@@ -294,6 +294,7 @@ mod tests {
             extern_c: false,
             span: Span::new(FileId::ROOT, 0, 0),
             generator_params: None,
+            signature: None,
             spans: Vec::new(),
         };
 

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::dims::{Slot, hidden_slots, instance_args, slot_name, slot_type};
-use paco_types::{AtomSource, ConstExpr, Dim, DimOp, Factor};
+use paco_types::{AtomSource, ConstExpr, Dim};
 
 pub(super) const INTRINSICS: [&str; 5] = ["dim", "with_dims", "as_dims", "assume_dims", "erase_dims"];
 
@@ -33,6 +33,16 @@ fn is_static(ty: &Type) -> Option<i64> {
     match ty {
         Type::Dim(Dim::Const(expr)) => expr.as_lit(),
         _ => None,
+    }
+}
+
+impl crate::dims::Emit for Lowerer<'_> {
+    fn binary(&mut self, op: BinOp, left: Operand, right: Operand, ty: Type) -> Operand {
+        Lowerer::binary(self, op, left, right, ty)
+    }
+
+    fn panic_if(&mut self, condition: Operand, message: &str) {
+        Lowerer::panic_if(self, condition, message)
     }
 }
 
@@ -167,28 +177,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn eval_dim(&mut self, expr: &ConstExpr, what: &str) -> Operand {
-        let message = format!("dimension `{what}` = `{expr}` overflows i64 or divides by zero");
-        let mut total = int(0);
-        for (coefficient, factors) in expr.terms() {
-            let mut term = int(coefficient);
-            for (factor, exponent) in factors {
-                let value = match factor {
-                    Factor::Name(name) => self.name_value(name),
-                    Factor::Opaque(op, left, right) => {
-                        let left = self.eval_dim(&left, what);
-                        let right = self.eval_dim(&right, what);
-                        self.checked(op, left, right, &message)
-                    }
-                };
-                for _ in 0..exponent {
-                    term = self.checked(DimOp::Mul, term, value.clone(), &message);
-                }
-            }
-            total = self.checked(DimOp::Add, total, term, &message);
-        }
-        let negative = self.compare(BinOp::Lt, total.clone(), int(0));
-        self.panic_if(negative, &format!("dimension `{what}` = `{expr}` is negative"));
-        total
+        crate::dims::eval_dim(self, expr, what, &mut |this, name| this.name_value(name))
     }
 
     pub(super) fn binary(&mut self, op: BinOp, left: Operand, right: Operand, ty: Type) -> Operand {
@@ -213,32 +202,6 @@ impl<'a> Lowerer<'a> {
         self.lower_panic(Operand::Constant(Constant::Str(message.to_string())));
         self.finish_current(Terminator::Goto(next));
         self.switch_to(next);
-    }
-
-    /// `left op right` on `i64`, panicking with `message` instead of
-    /// overflowing or dividing by zero, in every profile.
-    fn checked(&mut self, op: DimOp, left: Operand, right: Operand, message: &str) -> Operand {
-        let overflow = match op {
-            DimOp::Add => self.compare(BinOp::AddOverflows, left.clone(), right.clone()),
-            DimOp::Sub => self.compare(BinOp::SubOverflows, left.clone(), right.clone()),
-            DimOp::Mul => self.compare(BinOp::MulOverflows, left.clone(), right.clone()),
-            DimOp::Div | DimOp::Rem => {
-                let zero = self.compare(BinOp::Eq, right.clone(), int(0));
-                let is_min = self.compare(BinOp::Eq, left.clone(), int(i64::MIN));
-                let minus_one = self.compare(BinOp::Eq, right.clone(), int(-1));
-                let wraps = self.compare(BinOp::And, is_min, minus_one);
-                self.compare(BinOp::Or, zero, wraps)
-            }
-        };
-        self.panic_if(overflow, message);
-        let op = match op {
-            DimOp::Add => BinOp::Add,
-            DimOp::Sub => BinOp::Sub,
-            DimOp::Mul => BinOp::Mul,
-            DimOp::Div => BinOp::Div,
-            DimOp::Rem => BinOp::Rem,
-        };
-        self.binary(op, left, right, Type::Int(I64))
     }
 
     /// `receiver.extent(axis)` through the type's `Shaped` method, with

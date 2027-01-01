@@ -21,6 +21,7 @@ fn body(params: &[Type], locals: &[Type], blocks: Vec<BasicBlock>, return_ty: Ty
         param_count: params.len(),
         extern_c: false,
         generator_params: None,
+        signature: None,
         return_ty,
         span: Span::new_root(0, 0),
         spans: Vec::new(),

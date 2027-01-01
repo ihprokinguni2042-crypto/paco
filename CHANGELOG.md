@@ -166,6 +166,9 @@ prints it.
 - The gradient of a function that calls an operation with a `#[derivative]` works on a type
   with `Dyn` extents; it crashed the compiler
   ([#760](https://github.com/pacolang/paco/issues/760)).
+- The methods that a gradient calls by itself (`pullback`, `zero_tangent`, `add`) get the
+  value of a `dim` parameter of their type. They got `-1`
+  ([#771](https://github.com/pacolang/paco/issues/771)).
 - A number, or anything else that copies, that a loop over `1..=n`, `rev`, `enumerate` or
   another iterator gives can be used again after it went into a tuple or an array
   ([#696](https://github.com/pacolang/paco/issues/696)).

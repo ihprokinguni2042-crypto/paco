@@ -1,0 +1,53 @@
+-- two_uses
+first pullback
+3
+first pullback
+3
+add
+3
+4
+-- unused
+zero_tangent
+3
+0
+-- of_twice
+first pullback
+6
+first pullback
+6
+add
+6
+twice pullback
+3
+2
+-- twice_unused
+first pullback
+3
+zero_tangent
+6
+twice pullback
+3
+add
+3
+1
+-- through_helper
+first pullback
+3
+first pullback
+3
+add
+3
+2
+-- fixed_through_helper
+first pullback
+3
+first pullback
+3
+add
+3
+2
+-- anonymous
+zero_tangent
+-1
+0
+ok
