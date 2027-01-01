@@ -90,6 +90,10 @@ literal. `Code::ident(name)` is an expression that names a variable, and
 `Code::join(pieces, separator)` joins expressions. The generated code is type-checked
 like the rest, and errors in it are reported at the `#[derive(..)]`.
 
+A derive runs before what the module's derives write exists, so its function, and what
+it calls, can only call methods written by hand. Any other compile-time code can call
+the derived ones: `comptime { a == b }` works on a type with `#[derive(Eq)]`.
+
 For an enum, build one arm for each variant:
 
 ```paco

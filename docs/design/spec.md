@@ -1644,6 +1644,11 @@ declares `fn default() -> Self`. The numbers give 0, `bool` gives `false`, `stri
 empty, and so are `Vec`, `Map` and `Set`; `Option` is `None`, and a `Box` holds the
 default of its type.
 
+The derives of a module run before what they write exists. The code that a derive runs,
+its function and what that calls, can't call what the module's derives write, only
+methods written by hand. Other compile-time code, such as a `comptime` block or a
+`comptime fn` that a constant calls, sees what the derives wrote.
+
 Typical uses are generated parsers and serializers: the generation runs at
 compile time, so it costs nothing at run time.
 

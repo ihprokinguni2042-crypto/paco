@@ -7,7 +7,8 @@ use paco_mir::autodiff::Method;
 use paco_mir::{Body, ComptimeKey, ComptimeSite, ComptimeValue, Fingerprint, InstantiationRegistry, Profile};
 use paco_span::{Definition, SourceMap, Span};
 use paco_syntax::ast::{
-    BinaryOp, CALL_METHOD, Expr, FOR_ITER_METHOD, FnDecl, Item, MethodsBlock, Module, Visit, base_method_name,
+    BinaryOp, CALL_METHOD, ConstDecl, Expr, FOR_ITER_METHOD, FnDecl, Item, MethodsBlock, Module, Visit,
+    base_method_name,
 };
 
 use paco_types::{Dim, Type};
@@ -1165,42 +1166,48 @@ pub(crate) fn type_decls(modules: &[&Module]) -> (paco_comptime::StructFields, p
     (structs, enums)
 }
 
-/// The part of `module` compile-time code in it can reach from `roots`:
-/// every type, trait, const, import and extern declaration, the functions
-/// `roots` reach by name, and only the methods they call — so code that
-/// uses what a derive is about to generate does not have to check yet.
-pub(crate) fn comptime_slice(module: &Module, roots: &HashSet<String>) -> Module {
-    #[derive(Default)]
-    struct Names(HashSet<String>);
-    impl Visit for Names {
-        fn visit_expr(&mut self, expr: &Expr) {
-            match expr {
-                Expr::Ident(name, _) => {
-                    self.0.insert(name.clone());
-                }
-                Expr::MethodCall { method, .. } => {
-                    // A `for` over a collection calls one of these.
-                    if method == FOR_ITER_METHOD {
-                        self.0.extend(["iter", "iter_mut", "into_iter"].map(String::from));
-                    }
-                    self.0.insert(method.clone());
-                }
-                Expr::AssociatedCall { function, .. } => {
-                    self.0.insert(function.clone());
-                }
-                // The value called may be one with a `call` method.
-                Expr::Call { .. } => {
-                    self.0.insert(CALL_METHOD.to_string());
-                }
-                Expr::Try { .. } => {
-                    self.0.insert("from".to_string());
-                }
-                Expr::Index { .. } => self.0.extend(["index", "index_mut"].map(String::from)),
-                _ => {}
+/// The names that what is compiled of a `comptime_slice` refers to.
+#[derive(Default)]
+struct Names(HashSet<String>);
+
+impl Visit for Names {
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Ident(name, _) => {
+                self.0.insert(name.clone());
             }
-            paco_syntax::ast::walk_expr(self, expr);
+            Expr::MethodCall { method, .. } => {
+                // A `for` over a collection calls one of these.
+                if method == FOR_ITER_METHOD {
+                    self.0.extend(["iter", "iter_mut", "into_iter"].map(String::from));
+                }
+                self.0.insert(method.clone());
+            }
+            Expr::AssociatedCall { function, .. } => {
+                self.0.insert(function.clone());
+            }
+            // The value called may be one with a `call` method.
+            Expr::Call { .. } => {
+                self.0.insert(CALL_METHOD.to_string());
+            }
+            Expr::Try { .. } => {
+                self.0.insert("from".to_string());
+            }
+            Expr::Index { .. } => self.0.extend(["index", "index_mut"].map(String::from)),
+            _ => {}
         }
+        paco_syntax::ast::walk_expr(self, expr);
     }
+}
+
+// A qualified block defines its whole trait or nothing.
+fn reaches(block: &MethodsBlock, reached: &HashSet<String>) -> bool {
+    block.methods.is_empty() || block.methods.iter().any(|method| reached.contains(base_method_name(&method.name)))
+}
+
+/// The names of the functions, methods and constants that `roots` and the
+/// declarations of `module` lead to.
+fn reached_from(module: &Module, roots: &HashSet<String>) -> HashSet<String> {
     let functions: Vec<&FnDecl> = module
         .items
         .iter()
@@ -1212,19 +1219,27 @@ pub(crate) fn comptime_slice(module: &Module, roots: &HashSet<String>) -> Module
             _ => Vec::new(),
         })
         .collect();
-    // A qualified block defines its whole trait or nothing.
-    let reaches = |block: &MethodsBlock, reached: &HashSet<String>| {
-        block.methods.is_empty() || block.methods.iter().any(|method| reached.contains(base_method_name(&method.name)))
-    };
+    // What the declarations read: the values of variants and of a trait's constants.
+    let mut declared = Names::default();
+    for item in &module.items {
+        match item {
+            Item::Enum(decl) => {
+                let values = decl.variants.iter().filter_map(|variant| variant.discriminant.as_ref());
+                values.for_each(|value| declared.visit_expr(value));
+            }
+            Item::Trait(decl) => decl.consts.iter().for_each(|decl| declared.visit_expr(&decl.value)),
+            _ => {}
+        }
+    }
     let mut reached = roots.clone();
-    // The slice keeps every constant, so also what their initializers use.
-    let mut names = Names::default();
-    paco_mir::module_constants(module).for_each(|(_, decl)| names.visit_expr(&decl.value));
-    reached.extend(names.0);
+    reached.extend(declared.0);
     loop {
         let mut names = Names::default();
         for function in functions.iter().filter(|function| reached.contains(base_method_name(&function.name))) {
             names.visit_fn_decl(function);
+        }
+        for (_, decl) in paco_mir::module_constants(module).filter(|(_, decl)| reached.contains(&decl.name)) {
+            names.visit_expr(&decl.value);
         }
         for item in &module.items {
             if let Item::Methods(block) = item
@@ -1232,36 +1247,53 @@ pub(crate) fn comptime_slice(module: &Module, roots: &HashSet<String>) -> Module
                 && reaches(block, &reached)
             {
                 names.0.extend(block.methods.iter().map(|method| base_method_name(&method.name).to_string()));
+                block.consts.iter().for_each(|decl| names.visit_expr(&decl.value));
             }
         }
         let before = reached.len();
         reached.extend(names.0);
         if reached.len() == before {
-            break;
+            return reached;
         }
     }
+}
+
+/// The part of `module` compile-time code in it can reach from `roots`:
+/// every type, trait, import and extern declaration, the functions `roots`
+/// reach by name, and only the methods they call and the constants they read
+/// — so code that uses what a derive is about to generate does not have to
+/// check yet.
+pub(crate) fn comptime_slice(module: &Module, roots: &HashSet<String>) -> Module {
+    let reached = reached_from(module, roots);
     let keep = |methods: &[FnDecl]| -> Vec<FnDecl> {
         methods.iter().filter(|method| reached.contains(&method.name)).cloned().collect()
+    };
+    let keep_consts = |consts: &[ConstDecl]| -> Vec<ConstDecl> {
+        consts.iter().filter(|decl| reached.contains(&decl.name)).cloned().collect()
     };
     let items = module
         .items
         .iter()
         .filter_map(|item| match item {
             Item::Fn(function) => reached.contains(&function.name).then(|| item.clone()),
+            Item::Const(decl) => reached.contains(&decl.name).then(|| item.clone()),
             Item::Struct(decl) => {
                 let mut decl = decl.clone();
                 decl.methods = keep(&decl.methods);
+                decl.consts = keep_consts(&decl.consts);
                 Some(Item::Struct(decl))
             }
             Item::Enum(decl) => {
                 let mut decl = decl.clone();
                 decl.methods = keep(&decl.methods);
+                decl.consts = keep_consts(&decl.consts);
                 Some(Item::Enum(decl))
             }
             Item::Methods(block) if block.trait_ref.is_some() => reaches(block, &reached).then(|| item.clone()),
             Item::Methods(block) => {
                 let mut block = block.clone();
                 block.methods = keep(&block.methods);
+                block.consts = keep_consts(&block.consts);
                 (!block.methods.is_empty() || !block.consts.is_empty()).then_some(Item::Methods(block))
             }
             other => Some(other.clone()),

@@ -1,0 +1,22 @@
+module main;
+
+#[derive(Eq, Hash, Clone)]
+struct Position {
+    line: i64,
+
+    const FIRST: bool = comptime { Position { line: 1 } == Position { line: 1 } };
+}
+
+comptime fn same() -> bool {
+    Position { line: 1 } == Position { line: 1 }.clone()
+}
+
+const SAME: bool = same();
+const HASH: u64 = comptime { Position { line: 1 }.hash(7) };
+
+fn main() {
+    print(SAME);
+    print(Position::FIRST);
+    print(HASH == Position { line: 1 }.hash(7));
+    print(comptime { Position { line: 1 } == Position { line: 2 } });
+}

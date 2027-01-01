@@ -163,6 +163,9 @@ prints it.
 - A `#[test]` or `#[bench]` function with the wrong signature is reported at the function, in
   its own file. The error pointed into `<paco test main>`, a file the compiler makes
   ([#625](https://github.com/pacolang/paco/issues/625)).
+- A `comptime fn` that a constant calls can use what `#[derive]` writes, such as `==` or
+  `clone`: it was `PACO-E0334` or `PACO-E0314`
+  ([#799](https://github.com/pacolang/paco/issues/799)).
 - An argument of `eq`, `cmp` or `hash` on a `string`, or on a tuple that owns one, can't change or move the
   value any more: `s.eq(&{ let t = s; t })` read freed memory. It is an error now, as for
   any other method ([#804](https://github.com/pacolang/paco/issues/804)).

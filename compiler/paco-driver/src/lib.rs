@@ -3548,6 +3548,8 @@ pub fn expand_derives(
 
 struct DeriveRequest<'m> {
     function: String,
+    /// The type that has the `#[derive(..)]`.
+    type_name: &'m str,
     /// The derived trait, as the module being expanded names it.
     trait_path: Vec<String>,
     ty: paco_types::Type,
@@ -3679,6 +3681,7 @@ fn derived_items(
                 match derivable.get(trait_name) {
                     Some((function, trait_path)) => requests.push(DeriveRequest {
                         function: function.clone(),
+                        type_name: name,
                         trait_path: trait_path.clone(),
                         ty: ty.clone(),
                         generics,
@@ -3712,6 +3715,30 @@ fn derived_items(
     if reporter.has_errors() { Err(GeneratedItemError) } else { Ok(items) }
 }
 
+/// A derive runs before what the module's derives generate exists. Says so on
+/// each error about a type that has one, since that code is right elsewhere.
+fn note_missing_derives(requests: &[DeriveRequest], reporter: &mut Reporter) -> GeneratedItemError {
+    // A method that isn't found, and an operator without the one it requires.
+    const MISSING_METHOD: [&str; 2] = ["PACO-E0314", "PACO-E0334"];
+    for diagnostic in reporter.diagnostics_mut() {
+        if !MISSING_METHOD.contains(&diagnostic.code()) {
+            continue;
+        }
+        // The type may be part of the one the message names, as in `(Position, i64)`.
+        let words: Vec<&str> = diagnostic.primary().message.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+        let Some(request) = requests.iter().find(|request| words.contains(&request.type_name)) else {
+            continue;
+        };
+        let note = format!(
+            "a derive runs this code, before what `#[derive(..)]` writes for `{}` exists: \
+             it can only call methods written by hand",
+            request.type_name
+        );
+        *diagnostic = diagnostic.clone().with_note(note);
+    }
+    GeneratedItemError
+}
+
 /// Whether every derive is one of the prelude's. Those run no code of another
 /// module, and there may be many.
 fn runs_only_prelude(requests: &[DeriveRequest], imports: &[(String, &Module)]) -> bool {
@@ -3736,7 +3763,8 @@ fn derive_items(
     let slice = lowering::comptime_slice(module, &roots);
     paco_resolve::resolve_module_with_imports(&slice, &resolve_names_from_imports(imports), reporter)
         .map_err(|_| GeneratedItemError)?;
-    let typed = paco_types::infer_module_with_imports(&slice, imports, reporter).map_err(|_| GeneratedItemError)?;
+    let typed = paco_types::infer_module_with_imports(&slice, imports, reporter)
+        .map_err(|_| note_missing_derives(requests, reporter))?;
     let drops = paco_borrow::analyze_typed_module(&slice, imports, &typed, reporter).map_err(|_| GeneratedItemError)?;
     let registry = paco_mir::TypeRegistry::from_module_with_imports(&slice, imports);
     let mut contexts = vec![ModuleContext {
