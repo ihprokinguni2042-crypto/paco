@@ -1,0 +1,4 @@
+error[PACO-E0306] input.paco:8:20: type is not supported yet: Gradient
+error[PACO-E0306] input.paco:15:21: type is not supported yet: Radius
+error[PACO-E0306] input.paco:21:17: type is not supported yet: Entry
+
