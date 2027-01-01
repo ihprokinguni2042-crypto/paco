@@ -2807,6 +2807,7 @@ fn compile_builtin_call<M: Module>(
         "stderr_write"
         | "slice_sort"
         | "rt_sleep_ns"
+        | "rt_next_stack"
         | "rt_scope_select"
         | "rt_scope_limit"
         | "rt_scope_deadline"

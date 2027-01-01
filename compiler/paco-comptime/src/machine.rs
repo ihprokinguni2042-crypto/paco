@@ -1622,6 +1622,7 @@ impl<'p, 'b> Machine<'p, 'b> {
             _ if name.starts_with("rt_tcp_") || name.starts_with("rt_net_") => return Err(not_allowed("network I/O")),
             _ if name.starts_with("rt_scope_") => return Err(not_allowed("opening a task scope")),
             "rt_cancelled" => return Err(not_allowed("asking whether the task is cancelled")),
+            "rt_next_stack" => return Err(not_allowed("spawning a task")),
             "paco_rt_spawn" | "paco_rt_spawn_blocking" | "paco_rt_join" => return Err(not_allowed("spawning a task")),
             "paco_rt_channel"
             | "paco_rt_send"

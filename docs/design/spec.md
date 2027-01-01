@@ -1759,8 +1759,17 @@ borrows point into it.
   The program prints `fatal: stack overflow in a task (stack size 1048576 bytes);
   raise it with PACO_TASK_STACK` on stderr and ends with `SIGABRT`, or with status
   `0xC00000FD` on Windows. Running out of memory for a new stack is fatal too.
-- `main` runs on the process's main thread, with the stack the system gives it, and
-  its overflow is whatever the system does.
+- `task::with_stack(bytes, move || work())`, of `stdlib::task`, starts a task with a
+  stack of `bytes`, rounded up to the page size, for work that recurses deeper than
+  the others. It returns the task's handle, as `spawn` does, and panics when `bytes`
+  is below 65536. An overflow of it names that size and ends the message with
+  `raise the size given to task::with_stack`, since `PACO_TASK_STACK` doesn't
+  change it.
+- `main` runs on the process's main thread, with the stack the system gives it. Its
+  overflow prints `fatal: stack overflow in main (stack size 8388608 bytes); recurse
+  in a task, with a stack chosen by task::with_stack` and ends the same way. Without a
+  limit on the stack (`ulimit -s unlimited`), and on systems other than Linux, macOS
+  and Windows, it is whatever the system does.
 - On Linux before 6.13 each stack takes two of the memory mappings a process may
   have (`vm.max_map_count`, 65530 by default), which limits it to about 32 000 tasks
   at a time. Later kernels keep the stacks in one mapping.

@@ -2382,6 +2382,7 @@ impl Program {
             ("rt_scope_cancel", vec![scope.clone()], Type::Unit),
             ("rt_scope_wait", vec![scope], Type::Enum("Option".to_string(), vec![Type::String])),
             ("rt_cancelled", Vec::new(), Type::Bool),
+            ("rt_next_stack", vec![u64_ty.clone()], Type::Unit),
             ("rt_exit", vec![i32_ty.clone()], Type::Unit),
             ("fs_read_to_string", vec![string_ref.clone(), string_mut.clone()], i32_ty.clone()),
             ("fs_write_string", vec![string_ref.clone(), string_ref.clone()], i32_ty.clone()),

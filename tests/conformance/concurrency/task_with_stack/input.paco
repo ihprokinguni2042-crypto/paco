@@ -1,0 +1,21 @@
+module main;
+
+// A task with a stack of its own recurses deeper than the 1 MiB of the others.
+
+use stdlib::task;
+
+fn deep(n: i64) -> i64 {
+    let kept = [n, n + 1];
+    if n == 0 {
+        return 0;
+    }
+    let below = deep(n - 1);
+    below + kept[1] - kept[0]
+}
+
+fn main() {
+    let found = task::with_stack(268435456, move || deep(100000)).join();
+    print(found.unwrap_or(0));
+    let small = task::with_stack(65536, move || deep(10)).join();
+    print(small.unwrap_or(0));
+}

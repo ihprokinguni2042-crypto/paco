@@ -18,7 +18,7 @@ fn is_prelude_value(name: &string) -> bool {
         "stdout_write_bytes" | "stdout_flush" | "stderr_write_string" | "arg_count" | "arg_at" => true,
         "rt_sleep_ns" | "rt_monotonic_ns" | "rt_wall_ns" | "rt_scope_open" | "rt_scope_select" => true,
         "rt_scope_limit" | "rt_scope_deadline" | "rt_scope_cancel" | "rt_scope_wait" | "rt_scope_close" => true,
-        "rt_cancelled" | "rt_wait_fd" | "rt_exit" | "rt_tcp_listen" | "rt_tcp_port" => true,
+        "rt_cancelled" | "rt_next_stack" | "rt_wait_fd" | "rt_exit" | "rt_tcp_listen" | "rt_tcp_port" => true,
         "rt_tcp_stop_listening" | "rt_tcp_connect" | "rt_tcp_accept" | "rt_tcp_read" => true,
         "rt_tcp_read_string" | "rt_tcp_write" | "rt_tcp_set_deadline" | "rt_tcp_close" | "rt_tls_start" => true,
         "rt_fs_read" | "rt_fs_write" | "rt_fs_list" | "rt_fs_create_dir" | "rt_fs_create_new_dir" => true,

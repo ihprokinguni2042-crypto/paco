@@ -100,6 +100,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "rt_scope_wait",
     "rt_scope_close",
     "rt_cancelled",
+    "rt_next_stack",
     "rt_wait_fd",
     "rt_exit",
     "rt_tcp_listen",

@@ -40,6 +40,8 @@ pub(crate) struct Locals {
     pub(crate) scopes: Vec<Arc<Scope>>,
     /// The scope the next task goes into, when it isn't the current one.
     pub(crate) selected: Option<Arc<Scope>>,
+    /// The stack size of the next task, when it isn't the process's.
+    pub(crate) next_stack: Option<usize>,
 }
 
 impl Locals {
@@ -53,6 +55,7 @@ impl Locals {
             is_job: false,
             scopes: Vec::new(),
             selected: None,
+            next_stack: None,
         }
     }
 

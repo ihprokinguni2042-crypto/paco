@@ -10,6 +10,7 @@ use pacoc/span;
 use pacoc/types;
 use stdlib::env;
 use stdlib::io;
+use stdlib::task;
 
 /// `pacoc tokens|ast|locals|matches <file>`: the dump on stdout, or the
 /// diagnostics on stderr and exit status 1. `pacoc resolve <file>` only
@@ -18,15 +19,10 @@ use stdlib::io;
 /// files of the prelude, since it can't look for them.
 ///
 /// The deepest tree the parser accepts needs more stack than the main thread
-/// has, and only a task's can be made larger: with `PACO_TASK_STACK` set, the
-/// work is done in a task.
+/// has, so the work is done in a task with its own.
 fn main() {
-    if env::var(&"PACO_TASK_STACK").is_some() {
-        if (spawn run()).join().is_err() {
-            env::exit(101);
-        }
-    } else {
-        run();
+    if task::with_stack(268435456, move || run()).join().is_err() {
+        env::exit(101);
     }
 }
 

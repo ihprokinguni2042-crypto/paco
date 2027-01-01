@@ -1,4 +1,4 @@
-//! Reports a stack overflow in a task, which would otherwise
+//! Reports a stack overflow in a task or in `main`, which would otherwise
 //! end the process with a bare signal, and ends the process.
 
 use std::cell::Cell;
@@ -50,12 +50,27 @@ fn running_stack(matches: impl Fn(&StackFrame) -> bool) -> Option<StackFrame> {
     unsafe { stack.as_ref() }.copied().filter(matches)
 }
 
+/// Whose stack overflowed.
+#[derive(Clone, Copy)]
+enum Overflowed {
+    /// A task, whose size the program chose or not.
+    Task {
+        chosen: bool,
+    },
+    Main,
+}
+
 /// The message, built without allocating: the thread that overflowed may hold
 /// the allocator's lock.
-fn with_message(size: usize, write: impl FnOnce(&[u8])) {
-    let mut buffer = [0u8; 128];
+fn with_message(overflowed: Overflowed, size: usize, write: impl FnOnce(&[u8])) {
+    let mut buffer = [0u8; 160];
     let mut rest = &mut buffer[..];
-    let _ = writeln!(rest, "fatal: stack overflow in a task (stack size {size} bytes); raise it with PACO_TASK_STACK");
+    let (place, remedy) = match overflowed {
+        Overflowed::Task { chosen: false } => ("a task", "raise it with PACO_TASK_STACK"),
+        Overflowed::Task { chosen: true } => ("a task", "raise the size given to task::with_stack"),
+        Overflowed::Main => ("main", "recurse in a task, with a stack chosen by task::with_stack"),
+    };
+    let _ = writeln!(rest, "fatal: stack overflow in {place} (stack size {size} bytes); {remedy}");
     let unused = rest.len();
     write(&buffer[..buffer.len() - unused]);
 }
@@ -63,6 +78,12 @@ fn with_message(size: usize, write: impl FnOnce(&[u8])) {
 #[cfg(all(test, windows))]
 pub(crate) use platform::HANDLER_STACK;
 pub(crate) use platform::{page_size, reserve_handler_stack};
+
+/// Has the calling thread, the process's main one, report an overflow of its
+/// stack as a task does.
+pub fn watch_main_thread() {
+    platform::watch_main_thread();
+}
 
 #[cfg(unix)]
 mod platform {
@@ -81,6 +102,72 @@ mod platform {
 
     /// The handler has a stack of its own, so a task's needs no room for it.
     pub(crate) fn reserve_handler_stack() {}
+
+    /// Where the main thread's stack ends and how large it may grow.
+    struct MainStack {
+        limit: usize,
+        size: usize,
+    }
+
+    static MAIN: OnceLock<MainStack> = OnceLock::new();
+
+    /// How far from the end of the main thread's stack a fault still counts as
+    /// an overflow of it: the system grows it on demand, so its end is where
+    /// it stops growing, and a large frame may reach past that.
+    const MAIN_REACH: usize = 1024 * 1024;
+
+    pub(super) fn watch_main_thread() {
+        let Some(stack) = main_stack() else { return };
+        if MAIN.set(stack).is_ok() {
+            // The handler's stack lasts as long as the main thread.
+            std::mem::forget(ThreadGuard::install());
+        }
+    }
+
+    /// The stack ends where the limit of the process lets it grow to, below
+    /// its top. What the C library reports as its size may be only what is
+    /// mapped so far.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn main_stack() -> Option<MainStack> {
+        // SAFETY: a zeroed `pthread_attr_t` and a zeroed `rlimit` are valid
+        // out-parameters, and the attributes are read and destroyed only once
+        // `pthread_getattr_np` has filled them.
+        unsafe {
+            let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
+            let mut rlimit: libc::rlimit = std::mem::zeroed();
+            if libc::pthread_getattr_np(libc::pthread_self(), &mut attributes) != 0 {
+                return None;
+            }
+            let (mut lowest, mut mapped) = (std::ptr::null_mut(), 0);
+            let read = libc::pthread_attr_getstack(&attributes, &mut lowest, &mut mapped);
+            libc::pthread_attr_destroy(&mut attributes);
+            if read != 0 || libc::getrlimit(libc::RLIMIT_STACK, &mut rlimit) != 0 {
+                return None;
+            }
+            // Without a limit, the stack ends only when memory does.
+            if rlimit.rlim_cur == libc::RLIM_INFINITY {
+                return None;
+            }
+            let size = usize::try_from(rlimit.rlim_cur).ok()?;
+            let limit = (lowest as usize).checked_add(mapped)?.checked_sub(size)?;
+            Some(MainStack { limit, size })
+        }
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn main_stack() -> Option<MainStack> {
+        // SAFETY: both only read what the system knows of the calling thread.
+        let (base, size) = unsafe {
+            let thread = libc::pthread_self();
+            (libc::pthread_get_stackaddr_np(thread) as usize, libc::pthread_get_stacksize_np(thread))
+        };
+        Some(MainStack { limit: base.checked_sub(size)?, size })
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    fn main_stack() -> Option<MainStack> {
+        None
+    }
 
     /// The stack the handler runs on, since the thread's own has no room left.
     pub(super) struct ThreadGuard(Option<DefaultStack>);
@@ -154,6 +241,17 @@ mod platform {
         }
     }
 
+    /// Reports the overflow and ends the process, with functions that are safe
+    /// in a signal handler.
+    fn end(overflowed: super::Overflowed, size: usize) -> ! {
+        super::with_message(overflowed, size, |message| {
+            // SAFETY: `message` is a live byte slice.
+            unsafe { libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len()) };
+        });
+        // SAFETY: `abort` has no preconditions.
+        unsafe { libc::abort() };
+    }
+
     /// Only calls functions that are safe in a signal handler.
     unsafe extern "C" fn on_fault(signal: libc::c_int, info: *mut libc::siginfo_t, _context: *mut libc::c_void) {
         // SAFETY: the kernel passes a valid `siginfo_t`, which for these
@@ -161,12 +259,12 @@ mod platform {
         let address = unsafe { (*info).si_addr() } as usize;
         let page = page_size();
         if let Some(stack) = super::running_stack(|stack| (stack.limit..stack.limit + page).contains(&address)) {
-            super::with_message(stack.size, |message| {
-                // SAFETY: `message` is a live byte slice.
-                unsafe { libc::write(libc::STDERR_FILENO, message.as_ptr().cast(), message.len()) };
-            });
-            // SAFETY: `abort` has no preconditions.
-            unsafe { libc::abort() };
+            end(super::Overflowed::Task { chosen: stack.chosen }, stack.size);
+        }
+        if let Some(main) = MAIN.get()
+            && (main.limit.saturating_sub(MAIN_REACH)..main.limit.saturating_add(MAIN_REACH)).contains(&address)
+        {
+            end(super::Overflowed::Main, main.size);
         }
         // Another fault: the instruction runs again on return, and does what it did before this handler.
         let index = SIGNALS.iter().position(|&known| known == signal).unwrap_or(0);
@@ -186,7 +284,9 @@ mod platform {
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS};
     use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetThreadStackGuarantee, TerminateProcess};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentThreadId, GetCurrentThreadStackLimits, SetThreadStackGuarantee, TerminateProcess,
+    };
 
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
 
@@ -213,6 +313,23 @@ mod platform {
         unsafe { SetThreadStackGuarantee(&mut size) };
     }
 
+    /// The main thread and the size of its stack.
+    static MAIN: std::sync::OnceLock<(u32, usize)> = std::sync::OnceLock::new();
+
+    pub(super) fn watch_main_thread() {
+        let (mut limit, mut base) = (0, 0);
+        // SAFETY: both are valid out-parameters, and `GetCurrentThreadId` has
+        // no preconditions.
+        let thread = unsafe {
+            GetCurrentThreadStackLimits(&mut limit, &mut base);
+            GetCurrentThreadId()
+        };
+        if MAIN.set((thread, base - limit)).is_ok() {
+            reserve_handler_stack();
+            ThreadGuard::install();
+        }
+    }
+
     pub(super) struct ThreadGuard;
 
     impl ThreadGuard {
@@ -235,10 +352,17 @@ mod platform {
         }
         // It runs on the stack that overflowed.
         let here = std::ptr::from_ref(&code) as usize;
-        let Some(stack) = super::running_stack(|stack| (stack.limit..stack.base).contains(&here)) else {
-            return EXCEPTION_CONTINUE_SEARCH;
+        let task = super::running_stack(|stack| (stack.limit..stack.base).contains(&here));
+        // SAFETY: `GetCurrentThreadId` has no preconditions.
+        let main = || MAIN.get().filter(|(thread, _)| *thread == unsafe { GetCurrentThreadId() });
+        let (overflowed, size) = match task {
+            Some(stack) => (super::Overflowed::Task { chosen: stack.chosen }, stack.size),
+            None => match main() {
+                Some(&(_, size)) => (super::Overflowed::Main, size),
+                None => return EXCEPTION_CONTINUE_SEARCH,
+            },
         };
-        super::with_message(stack.size, |message| {
+        super::with_message(overflowed, size, |message| {
             let mut written = 0;
             // SAFETY: `message` is a live byte slice and `written` a valid out-parameter.
             unsafe {
