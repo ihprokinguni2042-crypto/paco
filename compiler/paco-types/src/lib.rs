@@ -2312,6 +2312,14 @@ impl Program {
                 ],
                 Type::String,
             ),
+            (
+                "string_join_borrowed",
+                vec![
+                    Type::Borrow { mutable: false, ty: Box::new(Type::Slice(Box::new(string_ref.clone()))) },
+                    string_ref.clone(),
+                ],
+                Type::String,
+            ),
             ("string_hash", vec![string_ref.clone(), Type::Int(IntWidth::U64)], Type::Int(IntWidth::U64)),
             (
                 "string_parse_float",
@@ -7690,8 +7698,21 @@ fn lending_generator_as_iter(receiver_ty: &Type, method: &str, span: Span, progr
 }
 
 fn no_method_of(owner: &str, call: &Expr, ty: &Type, method: &str, span: Span, program: &Program) -> Diagnostic {
-    lending_generator_as_iter(ty, method, span, program)
-        .unwrap_or_else(|| method_not_found(call, ty, format!("method `{method}` not found for `{owner}`"), span))
+    if let Some(diagnostic) = lending_generator_as_iter(ty, method, span, program) {
+        return diagnostic;
+    }
+    let is_elsewhere = program.templates.contains_key(&(owner.to_string(), method.to_string()));
+    let name = if is_elsewhere { ty.name() } else { owner.to_string() };
+    let diagnostic = method_not_found(call, ty, format!("method `{method}` not found for `{name}`"), span);
+    with_declaring_instance(diagnostic, owner, method, program)
+}
+
+/// `diagnostic`, with the instance of `owner` that has the method, if one does.
+fn with_declaring_instance(diagnostic: Diagnostic, owner: &str, method: &str, program: &Program) -> Diagnostic {
+    match program.templates.get(&(owner.to_string(), method.to_string())) {
+        Some(other) => diagnostic.with_note(format!("only `{}` has the `{method}` of `{owner}`", other.name())),
+        None => diagnostic,
+    }
 }
 
 fn method_not_found(call: &Expr, receiver_ty: &Type, message: String, span: Span) -> Diagnostic {
@@ -9195,6 +9216,13 @@ fn infer_associated_call(
         Member::Found(key, trait_call) => (key, trait_call),
         _ => (function.to_string(), None),
     };
+    let declared = (type_name.clone(), key.clone());
+    if trait_call.is_none() && matches!(ty, Ty::Generic { .. }) && !program.is_on_instance(&declared, &target_ty) {
+        let message = format!("associated function `{function}` not found for `{}`", target_ty.name());
+        let diagnostic = Diagnostic::error("PACO-E0314", span, message);
+        reporter.push(with_declaring_instance(diagnostic, &type_name, function, program));
+        return Type::Error;
+    }
     if let Some(trait_call) = trait_call {
         program.record_trait_call(call, trait_call);
     } else if !program.associated.contains_key(&(type_name.clone(), key.clone())) {
@@ -10043,7 +10071,7 @@ fn infer_assign(
     let target_ty = match target {
         Expr::Ident(name, _) => infer_assigned_name(target, name, span, program, context, reporter),
         Expr::Field { base, field, .. } => {
-            let field_ty = infer_field(base, field, span, program, context, reporter);
+            let field_ty = infer_field(base, field, expr_span(target), program, context, reporter);
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);

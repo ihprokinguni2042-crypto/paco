@@ -1,0 +1,12 @@
+error[PACO-E0314] input.paco:19:38: method `text` not found for `Box<T>`
+  note: only `Box<string>` has the `text` of `Box`
+error[PACO-E0314] input.paco:27:11: method `three` not found for `Cells<4>`
+  note: only `Cells<3>` has the `three` of `Cells`
+error[PACO-E0314] input.paco:28:11: method `text` not found for `Box<i64>`
+  note: only `Box<string>` has the `text` of `Box`
+error[PACO-E0314] input.paco:29:11: method `count` not found for `Box<string>`
+  note: only `Box<Vec<T>>` has the `count` of `Box`
+error[PACO-E0314] input.paco:30:11: associated function `empty` not found for `Box<i64>`
+  note: only `Box<string>` has the `empty` of `Box`
+error[PACO-E0314] input.paco:33:11: method `join` not found for `Vec`
+

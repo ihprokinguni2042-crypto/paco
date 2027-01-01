@@ -8,7 +8,7 @@ fn is_prelude_value(name: &string) -> bool {
         "slice_of_zeros" | "array_of_zeros" | "size_of" | "align_of" | "offset_of" => true,
         "slice_sort_native" | "slice_take" | "value_replace" | "slice_as_ptr" | "slice_as_mut_ptr" => true,
         "ptr_null" | "ptr_null_mut" | "splice_field" | "fields_of" | "variants_of" | "is_enum" => true,
-        "type_name" | "code_to_string" | "string_concat" | "string_join" | "int_to_string" => true,
+        "type_name" | "code_to_string" | "string_concat" | "string_join" | "string_join_borrowed" | "int_to_string" => true,
         "uint_to_string" | "bool_to_string" | "float_to_string" | "float_to_fixed" => true,
         "char_to_string" | "string_len_bytes" => true,
         "string_char_at" | "string_next_char_boundary" | "string_byte_at" | "string_slice_utf8" => true,

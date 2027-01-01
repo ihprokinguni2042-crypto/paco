@@ -99,11 +99,15 @@ prints it.
 
 ### Added
 
+- `string`, `Map`, `Set` and `StringBuf` have `is_empty`, and `Map` and `Set` have `clear`
+  ([#622](https://github.com/pacolang/paco/issues/622)).
 - Everyday methods: `filter_map`, `take_while`, `skip_while` and `sum` on every iterator;
   `filter`, `or`, `or_else` and `is_some_and` on `Option`; `or_else` and `err` on `Result`;
   `first_mut`, `last_mut`, `retain` and `sort_by_key` on `Vec`; `is_ascii_digit` and the
   like, `to_digit` and `len_utf8` on `char`
   ([#699](https://github.com/pacolang/paco/issues/699)).
+- `strip_prefix`, `replace` and `repeat` on `string`
+  ([#623](https://github.com/pacolang/paco/issues/623)).
 - Integers have `min`, `max`, `clamp` and `pow`, and signed ones also `abs`, `signum` and
   `rem_euclid`. `f64` and
   `f32` have `floor`, `ceil`, `trunc`, `round`, `clamp`, `is_nan` and `to_fixed(digits)`,
@@ -164,6 +168,9 @@ prints it.
   memory. It is `PACO-E0602` ([#720](https://github.com/pacolang/paco/issues/720)).
 - In `(view, { text = "x"; 1 })`, the block can't change what `view` borrows: the tuple
   read freed memory ([#720](https://github.com/pacolang/paco/issues/720)).
+- A `#[test]` or `#[bench]` function with the wrong signature is reported at the function, in
+  its own file. The error pointed into `<paco test main>`, a file the compiler makes
+  ([#625](https://github.com/pacolang/paco/issues/625)).
 - An argument of `eq`, `cmp` or `hash` on a `string`, or on a tuple that owns one, can't change or move the
   value any more: `s.eq(&{ let t = s; t })` read freed memory. It is an error now, as for
   any other method ([#804](https://github.com/pacolang/paco/issues/804)).
@@ -176,6 +183,9 @@ prints it.
 - When a program and a module it imports have a type of the same name, a method of the
   imported one can't return a borrow unseen: the program compiled and read freed memory
   ([#812](https://github.com/pacolang/paco/issues/812)).
+- An error in the place of `place += value` is reported once, not twice, and when the name
+  isn't there the compiler no longer stops with an internal error
+  ([#816](https://github.com/pacolang/paco/issues/816)).
 - A `comptime` block has the type that its context expects: `const B: u64 = comptime { 3 + 4 };`
   was a type mismatch ([#805](https://github.com/pacolang/paco/issues/805)).
 - `let x;` is a syntax error. `paco check` accepted it and `paco run` stopped with an internal
@@ -183,6 +193,10 @@ prints it.
 - A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of
   `N`. It got `-1` when `N` was only known at run time
   ([#796](https://github.com/pacolang/paco/issues/796)).
+- A method of a block such as `methods Box<string>` can't be called on a `Box<i64>`
+  (`PACO-E0314`). The call compiled and read the number as a string, or stopped the compiler
+  when the block had a `const` parameter
+  ([#817](https://github.com/pacolang/paco/issues/817)).
 - An associated call finds the arguments of its type from those of the call.
   `Pair::flip(&a, &b)`, which returns a `Pair<B, A>`, had `A` and `B` the other way round,
   and one that returns another type crashed the compiler

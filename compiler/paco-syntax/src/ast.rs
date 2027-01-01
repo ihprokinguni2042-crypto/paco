@@ -401,39 +401,25 @@ pub struct MethodsBlock {
 }
 
 impl MethodsBlock {
-    /// Whether the block takes a dimension that its type has only inside an
-    /// argument: `N` in `methods<dim N> Holder<(Cells<N>, f32)>`. The arguments
-    /// of the type then don't say that there is a value to pass, so an instance
-    /// of a method is keyed by the block's own parameters.
+    /// Whether the block takes a dimension that is not an argument of its type,
+    /// as `N` in `methods<dim N> Holder<(Cells<N>, f32)>` and in
+    /// `methods<const N: i64> Cells<N + 1>`. The arguments of the type then
+    /// don't say that there is a value to pass, so an instance of a method is
+    /// keyed by the block's own parameters.
     pub fn has_inner_dimension(&self) -> bool {
-        fn names<'t>(ty: &'t Ty, found: &mut Vec<&'t str>) {
-            match ty {
-                Ty::Path(path, _) => found.extend(path.first().map(String::as_str)),
-                Ty::Expand(name, _) => found.push(name),
-                Ty::Generic { args, .. } | Ty::Tuple(args, _) | Ty::Array(args, _) => {
-                    args.iter().for_each(|arg| names(arg, found));
-                }
-                Ty::Slice(ty, _) | Ty::Borrow { ty, .. } | Ty::RawPointer { ty, .. } => names(ty, found),
-                Ty::Fn { params, return_ty, .. } => {
-                    params.iter().chain(return_ty.as_deref()).for_each(|ty| names(ty, found));
-                }
-                _ => {}
-            }
-        }
         let args = match &self.target {
             Ty::Generic { args, .. } | Ty::Array(args, _) => &args[..],
             Ty::Slice(element, _) => std::slice::from_ref(&**element),
             _ => &[],
         };
-        let (own, inner): (Vec<&Ty>, Vec<&Ty>) =
-            args.iter().partition(|arg| matches!(arg, Ty::Path(..) | Ty::Expand(..) | Ty::Const(..)));
-        let (mut direct, mut inside) = (Vec::new(), Vec::new());
-        own.into_iter().for_each(|arg| names(arg, &mut direct));
-        inner.into_iter().for_each(|arg| names(arg, &mut inside));
-        self.generics.iter().filter(|param| param.is_dim() || param.is_const()).any(|param| {
-            let name = param.name.as_str();
-            inside.contains(&name) && !direct.contains(&name)
-        })
+        let is_argument = |param: &GenericParam| {
+            args.iter().any(|arg| match arg {
+                Ty::Path(path, _) => path.first() == Some(&param.name),
+                Ty::Expand(name, _) => *name == param.name,
+                _ => false,
+            })
+        };
+        self.generics.iter().any(|param| (param.is_dim() || param.is_const()) && !is_argument(param))
     }
 
     /// Names each method after the block's trait. Run once the target and the

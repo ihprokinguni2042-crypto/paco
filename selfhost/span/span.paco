@@ -2,7 +2,7 @@ module span;
 
 use stdlib::string;
 
-#[derive(Copy, Clone, Eq, Ord)]
+#[derive(Copy, Clone, Eq, Ord, Hash)]
 pub struct FileId {
     index: i64,
 
@@ -15,7 +15,7 @@ pub struct FileId {
     }
 }
 
-#[derive(Copy, Clone, Eq)]
+#[derive(Copy, Clone, Eq, Hash)]
 pub struct Span {
     file_id: FileId,
     start: i64,

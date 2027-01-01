@@ -299,6 +299,13 @@ pub trait FromIter<T> {
     fn from_iter<I: Iter<Item = T>>(it: I) -> Self;
 }
 
+/// A list of strings that can be put together: `Vec<string>` and `Vec<&string>`.
+pub trait Join {
+    /// The strings in order with `sep` between them:
+    /// `["a", "b"].join(&", ")` is `"a, b"`. No strings give `""`.
+    fn join(&self, sep: &string) -> string;
+}
+
 pub trait Call {
     fn call(&self);
 }

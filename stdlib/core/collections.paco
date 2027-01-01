@@ -367,6 +367,29 @@ pub struct Map<K, V> {
         self.len
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Drops every key and value; the capacity stays.
+    pub fn clear(&mut self) {
+        for i in 0..self.used.len() {
+            if self.used[i] {
+                self.used[i] = false;
+                self.deleted[i] = true;
+                self.holes = self.holes + 1;
+                self.len = self.len - 1;
+                let _ = slice_take(&mut self.keys, i);
+                let _ = slice_take(&mut self.values, i);
+            }
+        }
+        // A key that a `drop` left behind by panicking needs the marks until here.
+        for i in 0..self.deleted.len() {
+            self.deleted[i] = false;
+        }
+        self.holes = 0;
+    }
+
     /// A borrow of each key and value, in no particular order: what
     /// `for (k, v) in &m` walks.
     pub fn iter(&self) -> MapIter<K, V> {
@@ -694,6 +717,15 @@ pub struct Set<T> {
         self.items.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Drops every element; the capacity stays.
+    pub fn clear(&mut self) {
+        self.items.clear()
+    }
+
     /// A borrow of each element, in no particular order: what `for x in &s`
     /// walks. There is no `iter_mut`: an element changed in place would stay
     /// filed under its old hash.
@@ -788,6 +820,10 @@ pub struct StringBuf {
     /// The length in bytes.
     pub fn len(&self) -> i64 {
         self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     pub fn to_string(&self) -> string {
@@ -890,11 +926,15 @@ pub methods<T: Clone> Vec<T> {
     }
 }
 
-pub methods Vec<string> {
-    /// The strings in order with `sep` between them:
-    /// `["a", "b"].join(&", ")` is `"a, b"`. An empty `Vec` gives `""`.
-    pub fn join(&self, sep: &string) -> string {
+methods Vec<string>: Join {
+    fn join(&self, sep: &string) -> string {
         string_join(&self.data[0..self.len], sep)
+    }
+}
+
+methods Vec<&string>: Join {
+    fn join(&self, sep: &string) -> string {
+        string_join_borrowed(&self.data[0..self.len], sep)
     }
 }
 
