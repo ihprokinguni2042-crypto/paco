@@ -1,0 +1,4 @@
+error[PACO-E0604] input.paco:15:9: cannot borrow `self` as shared because it is already borrowed by `go`
+  note at input.paco:14:22: first borrow is here
+  note at input.paco:16:9: borrow is still used here
+
