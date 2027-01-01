@@ -1,0 +1,99 @@
+error[PACO-E0602] input.paco:27:19: borrow of local `text` is stored in `view`, which outlives it; `text` is dropped at the end of this scope
+  note at input.paco:31:5: `text` is dropped here
+error[PACO-E0607] input.paco:38:9: cannot assign to `text` while it is borrowed
+  note at input.paco:36:16: first borrow is here
+  note at input.paco:39:5: borrow is still used here
+error[PACO-E0607] input.paco:50:13: cannot assign to `text` while it is borrowed
+  note at input.paco:44:16: first borrow is here
+  note at input.paco:54:5: borrow is still used here
+error[PACO-E0607] input.paco:61:9: cannot assign to `text` while it is borrowed
+  note at input.paco:59:16: first borrow is here
+  note at input.paco:64:11: borrow is still used here
+error[PACO-E0606] input.paco:70:14: cannot move `text` while it is borrowed
+  note at input.paco:68:27: first borrow is here
+  note at input.paco:73:1: the `drop` of `log` runs here and may use the borrow
+error[PACO-E0606] input.paco:77:10: cannot move `text` while it is borrowed
+  note at input.paco:76:27: first borrow is here
+  note at input.paco:79:1: the `drop` of `log` runs here and may use the borrow
+error[PACO-E0606] input.paco:83:18: cannot move `text` while it is borrowed
+  note at input.paco:82:27: first borrow is here
+  note at input.paco:85:1: the `drop` of `log` runs here and may use the borrow
+error[PACO-E0606] input.paco:90:21: cannot move `text` while it is borrowed
+  note at input.paco:88:16: first borrow is here
+  note at input.paco:93:11: borrow is still used here
+error[PACO-E0607] input.paco:100:25: cannot assign to `text` while it is borrowed
+  note at input.paco:98:16: first borrow is here
+  note at input.paco:100:49: borrow is still used here
+error[PACO-E0607] input.paco:110:9: cannot assign to `text` while it is borrowed
+  note at input.paco:107:20: first borrow is here
+  note at input.paco:111:5: borrow is still used here
+error[PACO-E0606] input.paco:120:18: cannot move `text` while it is borrowed
+  note at input.paco:117:16: first borrow is here
+  note at input.paco:123:15: borrow is still used here
+error[PACO-E0607] input.paco:134:13: cannot assign to `text` while it is borrowed
+  note at input.paco:130:16: first borrow is here
+  note at input.paco:137:5: borrow is still used here
+error[PACO-E0607] input.paco:147:5: cannot assign to `text` while it is borrowed
+  note at input.paco:143:20: first borrow is here
+  note at input.paco:148:11: borrow is still used here
+error[PACO-E0606] input.paco:160:45: cannot move `text` while it is borrowed
+  note at input.paco:159:16: first borrow is here
+  note at input.paco:160:19: borrow is still used here
+error[PACO-E0606] input.paco:166:40: cannot move `text` while it is borrowed
+  note at input.paco:165:16: first borrow is here
+  note at input.paco:166:19: borrow is still used here
+error[PACO-E0606] input.paco:172:55: cannot move `text` while it is borrowed
+  note at input.paco:171:16: first borrow is here
+  note at input.paco:172:26: borrow is still used here
+error[PACO-E0606] input.paco:178:54: cannot move `text` while it is borrowed
+  note at input.paco:177:16: first borrow is here
+  note at input.paco:178:19: borrow is still used here
+error[PACO-E0606] input.paco:184:39: cannot move `text` while it is borrowed
+  note at input.paco:183:27: first borrow is here
+  note at input.paco:184:19: the `drop` of `log` runs here and may use the borrow
+error[PACO-E0606] input.paco:190:55: cannot move `text` while it is borrowed
+  note at input.paco:189:16: first borrow is here
+  note at input.paco:190:19: borrow is still used here
+error[PACO-E0606] input.paco:197:54: cannot move `text` while it is borrowed
+  note at input.paco:196:27: first borrow is here
+  note at input.paco:197:19: the `drop` of `log` runs here and may use the borrow
+error[PACO-E0606] input.paco:204:47: cannot move `text` while it is borrowed
+  note at input.paco:203:20: first borrow is here
+  note at input.paco:204:19: borrow is still used here
+error[PACO-E0606] input.paco:219:52: cannot move `text` while it is borrowed
+  note at input.paco:218:33: first borrow is here
+  note at input.paco:219:19: borrow is still used here
+error[PACO-E0606] input.paco:227:84: cannot move `other` while it is borrowed
+  note at input.paco:227:34: first borrow is here
+  note at input.paco:227:56: borrow is still used here
+error[PACO-E0606] input.paco:234:60: cannot move `text` while it is borrowed
+  note at input.paco:233:20: first borrow is here
+  note at input.paco:234:19: borrow is still used here
+error[PACO-E0602] input.paco:247:18: borrow of local `inner` is stored in `view`, which outlives it; `inner` is dropped at the end of this scope
+  note at input.paco:251:9: `inner` is dropped here
+error[PACO-E0602] input.paco:259:18: borrow of local `inner` is stored in `view`, which outlives it; `inner` is dropped at the end of this scope
+  note at input.paco:263:9: `inner` is dropped here
+error[PACO-E0602] input.paco:269:14: borrow of local `inner` is stored in `log`, which outlives it; `inner` is dropped at the end of this scope
+  note at input.paco:273:5: `inner` is dropped here
+error[PACO-E0602] input.paco:278:14: borrow of local `inner` is stored in `log`, which outlives it; `inner` is dropped at the end of this scope
+  note at input.paco:283:5: `inner` is dropped here
+error[PACO-E0602] input.paco:291:23: borrow of local `later` is stored in `log`, which is dropped after it
+  note: the `drop` of `log` may use the borrow, and locals are dropped last declared first; declare `later` before `log`
+error[PACO-E0606] input.paco:307:15: cannot move `text` while it is borrowed
+  note at input.paco:301:16: first borrow is here
+  note at input.paco:302:19: borrow is still used here
+error[PACO-E0606] input.paco:313:52: cannot move `text` while it is borrowed
+  note at input.paco:312:33: first borrow is here
+  note at input.paco:313:19: borrow is still used here
+error[PACO-E0607] input.paco:324:9: cannot assign to `text` while it is borrowed
+  note at input.paco:323:16: first borrow is here
+  note at input.paco:330:11: borrow is still used here
+error[PACO-E0606] input.paco:338:10: cannot move `text` while it is borrowed
+  note at input.paco:337:20: first borrow is here
+  note at input.paco:341:20: borrow is still used here
+error[PACO-E0606] input.paco:353:10: cannot move `text` while it is borrowed
+  note at input.paco:351:20: first borrow is here
+  note at input.paco:354:15: borrow is still used here
+error[PACO-E0606] input.paco:361:10: cannot move `text` while it is borrowed
+  note at input.paco:359:20: first borrow is here
+  note at input.paco:362:15: borrow is still used here

@@ -410,6 +410,23 @@ struct Lexer {
   the call stores the borrow in another argument, as `all.push(part)` does.
 - A closure captures whole variables, and moving a field out of a variable moves
   the variable (`PACO-E0606`).
+- A borrow is in use at a point when some path from there uses what holds it,
+  before that has another value. The paths are those of `return`, `break`,
+  `continue` and `?`, each arm of a `match` or a `select`, and the way back to the
+  start of a loop:
+
+  ```paco
+  fn pick(text: string) -> Option<string> {
+      let view = &text;
+      if long(view) {
+          return Some(text);   // accepted: no path from here uses `view`
+      }
+      if long(view) { None } else { Some("x") }
+  }
+  ```
+
+  What an operand holds is in use until the other operands of its expression have
+  run.
 - A borrow that one iteration of a loop leaves in a variable from outside the
   loop is still live when the next iteration starts.
 - A borrow that a call of a closure leaves in a variable the closure captures is

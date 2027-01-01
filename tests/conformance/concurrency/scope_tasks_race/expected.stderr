@@ -8,5 +8,3 @@ error[PACO-E0604] input.paco:23:15: cannot borrow `v` as shared because it is al
   note at input.paco:21:25: first borrow is here
 error[PACO-E0604] input.paco:27:24: cannot borrow `v` as mutable because it is already borrowed by a task of this `scope`
   note at input.paco:27:21: first borrow is here
-  note at input.paco:28:9: borrow is still used here
-

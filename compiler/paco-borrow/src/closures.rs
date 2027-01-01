@@ -25,7 +25,7 @@ pub(super) struct ClosureFrame {
     exclusive: Vec<Owner>,
     pub(super) span: Span,
     /// Borrows the body stores in outer locals.
-    pub(super) stored: RefCell<Vec<(OwnerId, BorrowBinding)>>,
+    pub(super) stored: RefCell<Vec<(OwnerId, BorrowOrigin)>>,
 }
 
 impl ClosureFrame {
@@ -56,9 +56,8 @@ impl Program<'_> {
         match self.captures.get(closure) {
             Some(captures) => captures.iter().map(|(id, mode)| (OwnerId::Local(*id), *mode)).collect(),
             None => {
-                let mut uses = HashMap::new();
-                collect_expr_uses(body, &state.locals, &mut uses);
-                let mut ids: Vec<_> = uses.into_keys().filter(|id| state.binding_by_id(Some(*id)).is_some()).collect();
+                let named = named_locals(body, &state.locals).into_iter();
+                let mut ids: Vec<_> = named.filter(|id| state.binding_by_id(Some(*id)).is_some()).collect();
                 ids.sort();
                 ids.into_iter().map(|id| (id, CaptureMode::Ref)).collect()
             }
@@ -155,7 +154,7 @@ pub(super) fn check_closure(closure: &Expr, program: &Program, state: &mut Owner
     let mut entry = state.clone();
     let (mut inner, stored) = check_call_of(closure, &captures, tasks, &entry, program, reporter);
     // What a scope runs, it runs once.
-    let mut carried = carry_stored(&mut entry, &stored, span) && role.is_none();
+    let mut carried = carry_stored(&mut entry, &stored) && role.is_none();
     let mut kept = stored;
     // A borrow that one call leaves in a captured local is live when the next
     // one starts, so the body is checked again until no call leaves a new one.
@@ -163,7 +162,7 @@ pub(super) fn check_closure(closure: &Expr, program: &Program, state: &mut Owner
         let (again, stored) =
             check_again(program, reporter, |again| check_call_of(closure, &captures, None, &entry, program, again));
         inner = again;
-        carried = carry_stored(&mut entry, &stored, span);
+        carried = carry_stored(&mut entry, &stored);
         kept.extend(stored);
     }
     report_captures_moved_by_the_closure(&captures, state, &inner, reporter);
@@ -181,11 +180,10 @@ pub(super) fn check_closure(closure: &Expr, program: &Program, state: &mut Owner
         for &(id, mode) in &captures {
             let Some(binding) = state.binding_by_id(Some(id)) else { continue };
             if matches!(mode, CaptureMode::Ref | CaptureMode::RefMut) {
-                let borrow = BorrowBinding {
+                let borrow = BorrowOrigin {
                     owner: Owner::local(Some(id), binding.name.clone()),
                     mutable: mode == CaptureMode::RefMut,
                     created_at: span,
-                    last_use: forever_span(),
                     local_escape: false,
                     field_path: None,
                 };
@@ -218,7 +216,7 @@ fn check_call_of(
     entry: &OwnershipState,
     program: &Program,
     reporter: &mut Reporter,
-) -> (OwnershipState, Vec<(OwnerId, BorrowBinding)>) {
+) -> (OwnershipState, Vec<(OwnerId, BorrowOrigin)>) {
     let Expr::Closure { params, body, is_move, span } = closure else { return (entry.clone(), Vec::new()) };
     let span = *span;
     let mut inner = entry.clone();
@@ -235,7 +233,7 @@ fn check_call_of(
             let own = changed.then(|| Owner::local(Some(binding.id), binding.name.clone()));
             // What a `&mut` that the closure takes with it points to is the
             // closure's alone too.
-            let taken = move |borrow: &&BorrowBinding| changed || *is_move && borrow.mutable;
+            let taken = move |borrow: &&BorrowOrigin| changed || *is_move && borrow.mutable;
             own.into_iter().chain(binding.borrows.iter().filter(taken).map(|borrow| borrow.owner.clone()))
         })
         .collect();
@@ -252,6 +250,7 @@ fn check_call_of(
     if let Some(tasks) = tasks {
         inner.open_scope(&frame.params, tasks, frame.clone());
     }
+    inner.start(body);
     declare_envs(body, program, &mut inner);
     consume_expr(body, program, &mut inner, reporter);
     if inner.reachable {
@@ -263,15 +262,14 @@ fn check_call_of(
 }
 
 /// Adds the borrows a call left in outer locals to the state the next call
-/// starts in, in use for as long as the closure is, and returns whether there
-/// was a new one.
-fn carry_stored(entry: &mut OwnershipState, stored: &[(OwnerId, BorrowBinding)], span: Span) -> bool {
+/// starts in, and returns whether there was a new one.
+fn carry_stored(entry: &mut OwnershipState, stored: &[(OwnerId, BorrowOrigin)]) -> bool {
     let mut carried = false;
     for (id, borrow) in stored {
         if let Some(binding) = entry.binding_by_id_mut(Some(*id))
             && !holds_borrow(&binding.borrows, borrow)
         {
-            binding.borrows.push(BorrowBinding { last_use: end_of_span(span), ..borrow.clone() });
+            binding.borrows.push(borrow.clone());
             carried = true;
         }
     }
@@ -302,14 +300,6 @@ fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state
         let mutable = !matches!(known, Some(Type::Borrow { mutable: false, .. }));
         let origin = BorrowOrigin { owner, mutable, created_at: param.span, local_escape: false, field_path: None };
         bind_pattern_origins(&param.pattern, &[origin], program, state);
-        // The caller keeps what it lends, so the parameter's own borrow never conflicts.
-        let mut ids = HashSet::new();
-        collect_pattern_ids(&param.pattern, &program.locals, &mut ids);
-        for id in ids {
-            if let Some(binding) = state.binding_by_id_mut(Some(id)) {
-                binding.borrows.iter_mut().for_each(|borrow| borrow.last_use = Span::new_root(0, 0));
-            }
-        }
     }
     owners
 }
@@ -397,10 +387,7 @@ pub(super) fn check_closure_stores(frame: &ClosureFrame, state: &OwnershipState,
                 reporter.push(leak(&borrow.owner, &binding.name, borrow.created_at));
                 break;
             }
-            let last_use =
-                frame.outer.last_uses.iter().filter_map(|uses| uses.get(&binding.id)).max_by_key(|use_| use_.start());
-            let last_use = last_use.copied().unwrap_or_else(|| Span::new_root(0, 0));
-            frame.stored.borrow_mut().push((binding.id, BorrowBinding { last_use, ..borrow.clone() }));
+            frame.stored.borrow_mut().push((binding.id, borrow.clone()));
         }
     }
 }

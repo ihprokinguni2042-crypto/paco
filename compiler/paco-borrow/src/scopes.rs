@@ -61,7 +61,7 @@ impl OwnershipState {
 
     /// Adds to a scope's tasks what one of them borrows, and to the closure that
     /// starts it, for when the closure's own end is never reached.
-    pub(super) fn lend_to_tasks(&mut self, tasks: OwnerId, borrow: BorrowBinding) {
+    pub(super) fn lend_to_tasks(&mut self, tasks: OwnerId, borrow: BorrowOrigin) {
         if let Some(frame) = &self.closure {
             frame.stored.borrow_mut().push((tasks, borrow.clone()));
         }
@@ -136,11 +136,10 @@ pub(super) fn check_task(
                 reporter.push(borrows_inside_scope(&origin, *span, &scope));
                 return;
             }
-            let borrow = BorrowBinding {
+            let borrow = BorrowOrigin {
                 owner: origin.owner,
                 mutable: origin.mutable,
                 created_at: *span,
-                last_use: forever_span(),
                 local_escape: false,
                 field_path: None,
             };

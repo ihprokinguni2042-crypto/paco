@@ -1,0 +1,190 @@
+module main;
+
+// A borrow is in use where some path goes on to use what holds it, and no path
+// here does both things.
+
+use stdlib::string;
+
+fn long(text: &string) -> bool {
+    text.len() > 3
+}
+
+fn take(text: string) -> string {
+    text
+}
+
+fn checked(text: string) -> Result<string, string> {
+    if text.len() > 9 { Err(text) } else { Ok(text) }
+}
+
+// The program of #573.
+fn by_return(text: string) -> Option<string> {
+    let view = &text;
+    if long(view) {
+        return Some(text);
+    }
+    if long(view) { None } else { Some("x") }
+}
+
+fn by_break(text: string) -> string {
+    let view = &text;
+    let mut n = 0;
+    loop {
+        if long(view) {
+            break take(text);
+        }
+        n += 1;
+        if n > 3 {
+            break "short";
+        }
+    }
+}
+
+fn by_continue() -> i64 {
+    let mut total = 0;
+    for i in 0..4 {
+        let text = "ab" + "cd";
+        let view = &text;
+        if i == 2 {
+            total += take(text).len();
+            continue;
+        }
+        total += view.len() * 10;
+    }
+    total
+}
+
+fn by_try(text: string) -> Result<string, string> {
+    let view = &text;
+    if long(view) {
+        let kept = checked(text)?;
+        return Ok(kept);
+    }
+    Ok(view.clone())
+}
+
+fn by_panic(text: string, wrong: bool) -> i64 {
+    let view = &text;
+    if wrong {
+        panic(take(text));
+    }
+    view.len()
+}
+
+fn by_arm(text: string) -> string {
+    let view = &text;
+    match view.len() {
+        0 => "empty",
+        4 => take(text),
+        _ => view.clone(),
+    }
+}
+
+fn by_else(text: string) -> string {
+    let view = &text;
+    if view.len() == 0 {
+        "empty"
+    } else if take(text).len() == 4 {
+        "four"
+    } else {
+        "other"
+    }
+}
+
+fn by_new_value() -> i64 {
+    let mut text = "ab" + "c";
+    let other = "other" + "";
+    let mut view = &text;
+    let before = view.len();
+    view = &other;
+    text = "new" + "er";
+    before + view.len() + text.len()
+}
+
+fn by_turn() -> i64 {
+    let mut items: Vec<i64> = Vec::new();
+    let mut total = 0;
+    for i in 0..3 {
+        let last = items.last();
+        total += match last { Some(n) => *n, None => 100 };
+        items.push(i);
+    }
+    total
+}
+
+fn by_dead_store() -> i64 {
+    let first = "ab" + "cd";
+    let mut view = &first;
+    let mut total = view.len();
+    for _ in 0..2 {
+        let text = "e" + "f";
+        view = &text;
+        total += view.len();
+    }
+    total
+}
+
+// An operand has the old value of `view`, so the new one may end.
+fn replaced_twice(text: string) {
+    let other = "o" + "p";
+    let third = "q" + "r";
+    let mut view = &text;
+    let (a, b) = (view, { view = &other; view = &third; take(other) });
+    print(a);
+}
+
+fn replaced_loop(text: string, n: i64) {
+    let other = "o" + "p";
+    let mut view = &text;
+    let (a, b) = (view, { let mut i = 0; while i < n { view = &other; i += 1; } take(other) });
+    print(a);
+}
+
+fn replaced_after(text: string) {
+    let other = "o" + "p";
+    let mut view = &text;
+    let (a, b) = (view, { view = &other; 1 });
+    print(a);
+    take(text);
+    print(view);
+}
+
+#[derive(Copy)]
+struct View { text: &string }
+
+// The pair has the old field, and is not used any more.
+fn replaced_field(text: string, other: string) {
+    let mut view = View { text: &text };
+    let (a, b) = (view, { view.text = &other; 1 });
+    print(a.text);
+    take(text);
+    print(view.text);
+}
+
+// The first value only prints `view`.
+fn read_in_an_operand(text: string, other: string) {
+    let view = &text;
+    let (a, b) = ({ print(view); &other }, { take(text); 1 });
+    print(a);
+    let mut count = 0;
+    let (c, n) = (if b == 1 { count += 1; &other } else { &other }, count);
+    print(c);
+}
+
+fn main() {
+    print(by_return("hello").unwrap_or("none"));
+    print(by_break("hello"));
+    print(by_continue());
+    print(by_try("hello").unwrap_or("none"));
+    print(by_panic("hello", false));
+    print(by_arm("four"));
+    print(by_else("four"));
+    print(by_new_value());
+    print(by_turn());
+    print(by_dead_store());
+    replaced_twice("one" + "");
+    replaced_loop("two" + "", 2);
+    replaced_after("three" + "");
+    replaced_field("ab" + "cd", "ef" + "gh");
+    read_in_an_operand("ab" + "cd", "ef" + "gh");
+}

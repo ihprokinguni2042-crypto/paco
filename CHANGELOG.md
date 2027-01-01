@@ -156,6 +156,14 @@ prints it.
 
 ### Fixed
 
+- A value can be moved or changed in a branch that returns, breaks or continues, when a
+  borrow of it is used only after the branch. It was `PACO-E0606` or `PACO-E0607`
+  ([#573](https://github.com/pacolang/paco/issues/573)).
+- A `break`, `continue`, `return` or `?` can't leave a block while a variable outside it
+  borrows one of the block's: what used the variable next, or its `drop`, read freed
+  memory. It is `PACO-E0602` ([#720](https://github.com/pacolang/paco/issues/720)).
+- In `(view, { text = "x"; 1 })`, the block can't change what `view` borrows: the tuple
+  read freed memory ([#720](https://github.com/pacolang/paco/issues/720)).
 - An argument of `eq`, `cmp` or `hash` on a `string`, or on a tuple that owns one, can't change or move the
   value any more: `s.eq(&{ let t = s; t })` read freed memory. It is an error now, as for
   any other method ([#804](https://github.com/pacolang/paco/issues/804)).

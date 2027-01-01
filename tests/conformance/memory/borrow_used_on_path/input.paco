@@ -1,0 +1,363 @@
+module main;
+
+// Some path uses the borrow after the value it points to has changed or moved.
+
+use stdlib::string;
+
+struct Log {
+    text: &string,
+
+    fn drop(&mut self) {
+        print(self.text);
+    }
+}
+
+fn long(text: &string) -> bool {
+    text.len() > 3
+}
+
+fn take(text: string) -> i64 {
+    text.len()
+}
+
+fn give(log: Log) {}
+
+fn next_turn_moves() {
+    let mut view = &"x";
+    for _ in 0..3 {
+        let text = "a" + "b";
+        print(view);
+        view = &text;
+    }
+}
+
+fn condition() {
+    let mut text = "a" + "b";
+    let view = &text;
+    while long(view) {
+        text = "c" + "d";
+    }
+}
+
+fn by_continue(n: i64) {
+    let mut text = "a" + "b";
+    let view = &text;
+    for i in 0..n {
+        if i == 1 {
+            print(view);
+        }
+        if i == 0 {
+            text = "c" + "d";
+            continue;
+        }
+        break;
+    }
+}
+
+fn after_break() {
+    let mut text = "a" + "b";
+    let view = &text;
+    loop {
+        text = "c" + "d";
+        break;
+    }
+    print(view);
+}
+
+fn with_drop(text: string) {
+    let log = Log { text: &text };
+    if long(log.text) {
+        take(text);
+        return;
+    }
+}
+
+fn only_panic(text: string) {
+    let log = Log { text: &text };
+    take(text);
+    loop {}
+}
+
+fn before_give(text: string) {
+    let log = Log { text: &text };
+    let n = take(text);
+    give(log);
+}
+
+fn arm(text: string, n: i64) {
+    let view = &text;
+    match n {
+        0 => { take(text); }
+        _ => {}
+    }
+    print(view);
+}
+
+fn guard(given: string) {
+    let mut text = given;
+    let view = &text;
+    match 3 {
+        n if n > 4 => { text = "x" + "y"; print(view); }
+        _ => print(view),
+    }
+}
+
+fn closure() {
+    let mut text = "a" + "b";
+    let mut view = &text;
+    let mut call = || {
+        print(view);
+        text = "c" + "d";
+    };
+    call();
+    call();
+}
+
+fn inner_break(text: string) {
+    let view = &text;
+    loop {
+        loop {
+            take(text);
+            break;
+        }
+        print(view);
+        break;
+    }
+}
+
+fn nested_continue(given: string) {
+    let mut text = given;
+    let view = &text;
+    for _ in 0..2 {
+        print(view);
+        for _ in 0..2 {
+            text = "a" + "b";
+            continue;
+        }
+    }
+}
+
+fn maybe_new(given: string, c: bool) {
+    let mut text = given;
+    let other = "o" + "p";
+    let mut view = &text;
+    if c {
+        view = &other;
+    }
+    text = "a" + "b";
+    print(view);
+}
+
+// What an operand holds is used once the other ones have run.
+
+struct Pair {
+    text: &string,
+    n: i64,
+}
+
+fn tuple_arm(text: string, n: i64) {
+    let view = &text;
+    let (a, b) = (view, match n { 0 => take(text), _ => 1 });
+    print(a);
+}
+
+fn tuple_block(text: string) {
+    let view = &text;
+    let (a, b) = (view, { let n = take(text); n });
+    print(a);
+}
+
+fn literal_arm(text: string, n: i64) {
+    let view = &text;
+    let p = Pair { text: view, n: match n { 0 => take(text), _ => 1 } };
+    print(p.text);
+}
+
+fn tuple_if(text: string, n: i64) {
+    let view = &text;
+    let (a, b) = (view, if n == 0 { 1 } else if take(text) == 2 { 2 } else { 3 });
+    print(a);
+}
+
+fn tuple_drop(text: string) {
+    let log = Log { text: &text };
+    let (a, b) = (log, { let n = take(text); n });
+    print(b);
+}
+
+fn closure_arm(text: string, n: i64) {
+    let view = &text;
+    let (f, b) = (|| print(view), match n { 0 => take(text), _ => 1 });
+    f();
+}
+
+// The value of `log` is dropped on the way out.
+fn tuple_return(text: string, n: i64) {
+    let log = Log { text: &text };
+    let (a, b) = (log, match n { 0 => 1, _ => { take(text); return; } });
+    print(b);
+}
+
+fn operand_read_first(text: string) {
+    let other = "o" + "p";
+    let mut view = &text;
+    let (a, b) = (view, { view = &other; take(text) });
+    print(a);
+}
+
+// The variable has another value, and the operand has the old one.
+
+#[derive(Copy)]
+struct View {
+    text: &string,
+    n: i64,
+}
+
+fn operand_field(text: string) {
+    let other = "o" + "p";
+    let mut view = View { text: &text, n: 1 };
+    let (a, b) = (view, { view.text = &other; take(text) });
+    print(a.text);
+}
+
+fn operand_twice(text: string) {
+    let other = "o" + "p";
+    let third = "q" + "r";
+    let mut view = &text;
+    let (a, b) = (view, { view = &other; let (c, d) = (view, { view = &third; take(other) }); print(c); 1 });
+    print(a);
+}
+
+fn operand_branch(text: string, n: i64) {
+    let other = "o" + "p";
+    let mut view = &text;
+    let (a, b) = (view, { if n > 1 { view = &other; } take(text) });
+    print(a);
+}
+
+// `inner` is dropped on the way out, and what borrows it is used after.
+
+fn yes() -> bool { true }
+
+fn fails() -> Option<i64> { None }
+
+fn leaves_by_break(text: string) {
+    let mut view = &text;
+    loop {
+        if yes() {
+            let inner = "in" + "ner";
+            view = &inner;
+            break;
+        }
+    }
+    print(view);
+}
+
+fn leaves_by_continue(text: string) {
+    let mut view = &text;
+    while long(view) {
+        if yes() {
+            let inner = "u" + "u";
+            view = &inner;
+            continue;
+        }
+    }
+}
+
+fn leaves_by_return(text: string) {
+    let mut log = Log { text: &text };
+    if yes() {
+        let inner = "in" + "ner";
+        log = Log { text: &inner };
+        return;
+    }
+}
+
+fn leaves_by_try(text: string) -> Option<i64> {
+    let mut log = Log { text: &text };
+    if yes() {
+        let inner = "in" + "ner";
+        log = Log { text: &inner };
+        let n = fails()?;
+        log = Log { text: &text };
+    }
+    Some(1)
+}
+
+// `later` is declared after `log`, so it is dropped first.
+fn leaves_in_order(text: string) {
+    let mut log = Log { text: &text };
+    let later = "la" + "ter";
+    log = Log { text: &later };
+    if yes() {
+        return;
+    }
+    log = Log { text: &text };
+}
+
+fn main() {}
+
+fn by_way_of_a_statement(text: string, other: string) {
+    let view = &text;
+    let (a, b) = ({
+        let mut found = &other;
+        let place = &mut found;
+        *place = view;
+        found
+    }, { take(text); 1 });
+    print(a);
+}
+
+fn a_replaced_field_in_use(text: string, other: string) {
+    let mut view = View { text: &text, n: 0 };
+    let (a, b) = (view, { view.text = &other; take(text); 1 });
+    print(a.text);
+}
+
+// An error leaves the closure, and `held` still points at `text`.
+
+fn closure_try(given: string, other: string) {
+    let mut text = given;
+    let mut held = &other;
+    let mut call = || {
+        held = &text;
+        text = "c" + "d";
+        let n = fails()?;
+        held = &other;
+        Some(n)
+    };
+    let _ = call();
+    print(held);
+}
+
+// A pattern that doesn't match skips the guard, and what the guard gives.
+
+fn rejected_pattern(text: string, n: i64) {
+    let other = "o" + "p";
+    let mut view = &text;
+    take(text);
+    match n {
+        0 if { view = &other; false } => {},
+        _ => print(view),
+    }
+}
+
+// The index of the place runs before the value stored there.
+
+fn at(view: &string) -> i64 { view.len() }
+
+fn assigned_index(text: string) {
+    let other = "o" + "p";
+    let mut view = &text;
+    let mut values = [0, 0, 0];
+    take(text);
+    values[at(view)] = { view = &other; 1 };
+}
+
+fn added_index(text: string) {
+    let other = "o" + "p";
+    let mut view = &text;
+    let mut values = [0, 0, 0];
+    take(text);
+    values[at(view)] += { view = &other; 1 };
+}
