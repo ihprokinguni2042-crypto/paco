@@ -5,7 +5,7 @@
 use paco_types::{Lifetimes, Type};
 
 use super::{
-    BindingState, BorrowOrigin, Diagnostic, FnDecl, LocalId, Owner, OwnershipState, Pat, Program, Reporter, Span, Ty,
+    BindingState, BorrowOrigin, Diagnostic, FnDecl, Owner, OwnerId, OwnershipState, Pat, Program, Reporter, Span, Ty,
     ast, expr_span, holds_mutable_borrow, is_open_or_holds, param_type, type_name,
 };
 
@@ -108,7 +108,7 @@ fn names(ty: &Type, parameter: &Type) -> bool {
 /// The parameters a function being checked can't return a borrow of.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Withheld {
-    params: Vec<(LocalId, String)>,
+    params: Vec<(OwnerId, String)>,
     /// What the signature says the result borrows, for the diagnostic.
     lends: String,
     /// The result is a type such as `SplitIter`, which holds a borrow and has
@@ -131,13 +131,13 @@ impl Withheld {
             if lent {
                 lends.push(format!("`{name}`"));
             } else {
-                params.push((id, name));
+                params.push((OwnerId::Local(id), name));
             }
         }
         Self { params, lends: lends.join(" and "), unnamed: !spells_borrow(written) }
     }
 
-    fn holds(&self, id: LocalId) -> bool {
+    fn holds(&self, id: OwnerId) -> bool {
         self.params.iter().any(|(param, _)| *param == id)
     }
 }
