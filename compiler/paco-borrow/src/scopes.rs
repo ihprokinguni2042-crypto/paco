@@ -25,7 +25,7 @@ impl OpenScope {
     }
 }
 
-impl Program {
+impl Program<'_> {
     pub(super) fn scope_role(&self, closure: &Expr) -> Option<ScopeRole> {
         self.scope_roles.get(closure).copied()
     }

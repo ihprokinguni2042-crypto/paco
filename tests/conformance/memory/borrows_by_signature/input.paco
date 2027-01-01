@@ -1,0 +1,60 @@
+module main;
+
+// What a call borrows comes from the signature of what it calls: `other` may be
+// in the result of `choose`, and a function of the program called
+// `slice_as_ptr` is not the method `as_ptr`.
+
+struct Holder<T> {
+    value: T,
+    name: &string,
+}
+
+methods Holder<i64> {
+    fn choose(&self, other: &Self) -> Self {
+        Holder { value: self.value + other.value, name: other.name }
+    }
+
+    fn same(&self, other: &Holder<i64>) -> Holder<i64> {
+        Holder { value: self.value, name: other.name }
+    }
+}
+
+// The `&string` of `Self` isn't written, so `'a` doesn't say what it borrows.
+struct Wrap<T> {
+    value: T,
+}
+
+methods Wrap<&string> {
+    fn pair<'a>(&self, left: (&'a string, i64), other: Self) -> ((&'a string, i64), Self) {
+        (left, other)
+    }
+}
+
+fn slice_as_ptr() -> i64 {
+    3
+}
+
+fn lengths() -> i64 {
+    let mut items: []i64 = slice_of_zeros<i64>(4);
+    let shared = items.as_ptr();
+    let unique = items.as_mut_ptr();
+    items.len() + slice_as_ptr()
+}
+
+fn main() {
+    let text = "a" + "b";
+    let other = "c" + "d";
+    let first = Holder { value: 1, name: &text };
+    let second = Holder { value: 2, name: &other };
+    let chosen = first.choose(&second);
+    print(chosen.value);
+    print(chosen.name);
+    print(first.same(&second).name);
+    let wrap = Wrap { value: &text };
+    let (left, right) = wrap.pair((&text, 5), Wrap { value: &other });
+    let (name, number) = left;
+    print(name);
+    print(number);
+    print(right.value);
+    print(lengths());
+}

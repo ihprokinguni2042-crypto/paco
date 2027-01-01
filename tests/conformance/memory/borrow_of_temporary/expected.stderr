@@ -14,8 +14,11 @@ error[PACO-E0601] input.paco:25:7: borrow of temporary value cannot outlive its 
 error[PACO-E0601] input.paco:26:7: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:27:7: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:28:7: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:29:17: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:30:24: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:31:7: borrow of temporary value cannot outlive its owner
 error[PACO-E0602] input.paco:32:41: borrow of temporary value is stored in `v`, which outlives it
 error[PACO-E0601] input.paco:33:7: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:38:50: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:39:58: borrow of temporary value cannot outlive its owner
 

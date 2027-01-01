@@ -253,7 +253,7 @@ pub(crate) fn match_template(template: &Type, ty: &Type, bound: &mut HashMap<Str
 
 /// `ty` with `bound` applied to its parameters at once: a parameter in what
 /// they stand for belongs to another item, even when it has the same name.
-fn substitute_once(ty: &Type, bound: &HashMap<String, Type>) -> Type {
+pub(crate) fn substitute_once(ty: &Type, bound: &HashMap<String, Type>) -> Type {
     let mark = |name: &String| format!("\0{name}");
     let marks = bound.keys().map(|name| (name.clone(), Type::Generic(mark(name)))).collect();
     let values = bound.iter().map(|(name, ty)| (mark(name), ty.clone())).collect();

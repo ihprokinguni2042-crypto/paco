@@ -1,0 +1,21 @@
+module main;
+
+use shelf;
+
+// The `Slot` that `pick` returns is the one of `shelf`, which holds a borrow.
+
+struct Slot {
+    count: i64,
+}
+
+fn main() {
+    let text = "a" + "b";
+    let first = shelf::Slot { name: &text };
+    let picked = {
+        let inner = "c" + "d";
+        let second = shelf::Slot { name: &inner };
+        first.pick(&second)
+    };
+    print(picked.name);
+    print(Slot { count: 1 }.count);
+}
