@@ -178,6 +178,10 @@ prints it.
 - A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of
   `N`. It got `-1` when `N` was only known at run time
   ([#796](https://github.com/pacolang/paco/issues/796)).
+- A method of a block such as `methods Box<string>` can't be called on a `Box<i64>`
+  (`PACO-E0314`). The call compiled and read the number as a string, or stopped the compiler
+  when the block had a `const` parameter
+  ([#817](https://github.com/pacolang/paco/issues/817)).
 - An associated call finds the arguments of its type from those of the call.
   `Pair::flip(&a, &b)`, which returns a `Pair<B, A>`, had `A` and `B` the other way round,
   and one that returns another type crashed the compiler

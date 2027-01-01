@@ -59,6 +59,7 @@ const PRELUDE_VALUES: &[&str] = &[
     // written) code called them.
     "string_concat",
     "string_join",
+    "string_join_borrowed",
     "int_to_string",
     "uint_to_string",
     "bool_to_string",

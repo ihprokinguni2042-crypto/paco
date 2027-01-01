@@ -417,6 +417,17 @@ pub unsafe extern "C" fn paco_string_join(parts: *const PacoStr, sep: *const Pac
     unsafe { *out = PacoStr { ptr: copy, len: len as i64 } };
 }
 
+/// `paco_string_join` of borrowed strings: a `&string` has the layout of a
+/// `string`.
+///
+/// # Safety
+/// As for `paco_string_join`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn paco_string_join_borrowed(parts: *const PacoStr, sep: *const PacoStr, out: *mut PacoStr) {
+    // SAFETY: the caller guarantees what `paco_string_join` needs.
+    unsafe { paco_string_join(parts, sep, out) }
+}
+
 /// # Safety
 /// `s` must point to a valid `PacoStr`.
 #[unsafe(no_mangle)]
