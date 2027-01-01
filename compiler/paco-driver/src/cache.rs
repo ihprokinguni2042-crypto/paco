@@ -2,8 +2,8 @@
 //! change them, like Go's `GOCACHE`.
 //!
 //! `index/<index key>` is the manifest of the last build of one entry file
-//! (the files it read with their hashes, and its output key); the binary is
-//! `bin/<output key>`. Writes go to `tmp/` first and are renamed into place.
+//! (the files it read with their hashes, and the name of its binary); the binary
+//! is `bin/<name>`. Writes go to `tmp/` first and are renamed into place.
 //!
 //! `index/<index key>` can also be a report: everything `paco check` said about
 //! an entry file, or `paco build` when it succeeded, with the files it read.
@@ -290,6 +290,83 @@ impl Manifest {
     }
 }
 
+fn failure(step: &str, path: &Path, error: std::io::Error) -> String {
+    format!("failed to write the build cache ({step} `{}`): {error}", path.display())
+}
+
+/// A program in its place in the cache that no manifest names yet. Its
+/// manifest is written once the program is on the disk: what a power failure
+/// cuts is never found.
+pub struct Unlisted {
+    binary: PathBuf,
+    manifest: String,
+    staged: PathBuf,
+    index: PathBuf,
+}
+
+impl Unlisted {
+    /// The files to put on the disk, in order, before the manifest gets its name.
+    fn stage(&self) -> std::io::Result<Vec<fs::File>> {
+        let mut files = Vec::new();
+        // Opening a just-linked executable can be denied for a long time on
+        // Windows.
+        if !cfg!(windows) {
+            files.push(fs::File::open(&self.binary)?);
+        }
+        let mut manifest = Cache::retrying(|| fs::File::create(&self.staged))?;
+        manifest.write_all(self.manifest.as_bytes())?;
+        files.push(manifest);
+        Ok(files)
+    }
+
+    pub fn list(&self) -> Result<(), String> {
+        self.stage()
+            .and_then(|files| files.iter().try_for_each(fs::File::sync_all))
+            .map_err(|error| failure("write", &self.staged, error))?;
+        Cache::rename_retrying(&self.staged, &self.index).map_err(|error| failure("rename", &self.index, error))
+    }
+
+    /// Like [`Self::list`], in a process that nobody waits for: this one can
+    /// become the program, which doesn't get a child or an open pipe from it.
+    #[cfg(unix)]
+    pub fn list_apart(&self) -> std::io::Result<()> {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+
+        let files = self.stage()?;
+        let staged = CString::new(self.staged.as_os_str().as_bytes())?;
+        let index = CString::new(self.index.as_os_str().as_bytes())?;
+        let null = fs::File::options().read(true).write(true).open("/dev/null")?;
+        // SAFETY: a new process has only the thread that called `fork`, and
+        // another one may have held a lock. So it makes only system calls, with
+        // what was made before, and ends without going back to the caller.
+        unsafe {
+            let first = libc::fork();
+            if first == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if first > 0 {
+                while libc::waitpid(first, std::ptr::null_mut(), 0) == -1
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {}
+                return Ok(());
+            }
+            // Out of the reach of Ctrl-C, and no child of the program.
+            if libc::setsid() == -1 || libc::fork() != 0 {
+                libc::_exit(0);
+            }
+            for standard in 0..3 {
+                libc::dup2(null.as_raw_fd(), standard);
+            }
+            if files.iter().any(|file| file.sync_all().is_err()) || libc::rename(staged.as_ptr(), index.as_ptr()) != 0 {
+                libc::unlink(staged.as_ptr());
+            }
+            libc::_exit(0);
+        }
+    }
+}
+
 impl Cache {
     /// The cache at `root`, or, when it cannot be created, a temporary
     /// directory for this build with a warning on stderr.
@@ -470,9 +547,11 @@ impl Cache {
         Self::retrying(|| fs::rename(from, to))
     }
 
-    /// Moves the freshly built `binary` into the cache for `entry` and
-    /// records the `inputs` it was built from.
-    pub fn publish(
+    /// Moves the freshly built `binary` into the cache for `entry`. No other
+    /// command finds it there until [`Unlisted::list`] or
+    /// [`Unlisted::list_apart`] writes the manifest, with the `inputs` it was
+    /// built from.
+    pub fn place(
         &self,
         entry: &Path,
         key: &Key,
@@ -480,47 +559,34 @@ impl Cache {
         inputs: Vec<Input>,
         stdout: &str,
         stderr: &str,
-    ) -> Result<Entry, String> {
-        let index = key.index(entry);
-        let mut hasher = Hasher::new();
-        hasher.write(index.as_bytes());
-        for input in &inputs {
-            hasher.write(&input.hash.to_le_bytes());
-            hasher.write(input.path.to_string_lossy().as_bytes());
+    ) -> Result<(Entry, Unlisted), String> {
+        for dir in ["bin", "index"] {
+            let dir = self.root.join(dir);
+            Self::retrying(|| fs::create_dir_all(&dir)).map_err(|error| failure("create_dir_all", &dir, error))?;
         }
-        let output = hex(hasher.finish_128());
-        fn failure(step: &str, path: &Path, error: std::io::Error) -> String {
-            format!("failed to write the build cache ({step} `{}`): {error}", path.display())
-        }
-        let bin_dir = self.root.join("bin");
-        Self::retrying(|| fs::create_dir_all(&bin_dir)).map_err(|error| failure("create_dir_all", &bin_dir, error))?;
-        let index_dir = self.root.join("index");
-        Self::retrying(|| fs::create_dir_all(&index_dir))
-            .map_err(|error| failure("create_dir_all", &index_dir, error))?;
+        // A name of its own, so no manifest gets to name this program but the
+        // one that waits for it to be on the disk.
+        let output = unique("program");
         let cached = self.binary(&output);
-        // Opening a just-linked executable can be denied for a long time
-        // on Windows; the rename below does not need this handle's flush.
-        if !cfg!(windows) {
-            Self::retrying(|| fs::File::open(binary).and_then(|file| file.sync_all()))
-                .map_err(|error| failure("sync", binary, error))?;
-        }
         Self::rename_retrying(binary, &cached).map_err(|error| failure("rename", &cached, error))?;
         if debug_file(binary).is_file() {
             Self::rename_retrying(&debug_file(binary), &debug_file(&cached))
                 .map_err(|error| failure("rename", &debug_file(&cached), error))?;
         }
-        let manifest = Manifest { output, inputs, stdout: stdout.to_string(), stderr: stderr.to_string() };
-        let staged = self.root.join("tmp").join(unique("manifest"));
-        let mut file =
-            Self::retrying(|| fs::File::create(&staged)).map_err(|error| failure("create", &staged, error))?;
-        file.write_all(manifest.render().as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|error| failure("write", &staged, error))?;
-        let index_path = self.manifest_path(&index);
-        Self::rename_retrying(&staged, &index_path).map_err(|error| failure("rename", &index_path, error))?;
+        // The manifest of the build before, which something made out of date, would
+        // keep its program when this prunes.
+        let index = self.manifest_path(&key.index(entry));
+        let _ = fs::remove_file(&index);
         self.count_stored(&cached);
         self.prune_if_due();
-        Ok(Entry { binary: cached, stdout: stdout.to_string(), stderr: stderr.to_string() })
+        let manifest = Manifest { output, inputs, stdout: stdout.to_string(), stderr: stderr.to_string() };
+        let unlisted = Unlisted {
+            binary: cached.clone(),
+            manifest: manifest.render(),
+            staged: self.root.join("tmp").join(unique("manifest")),
+            index,
+        };
+        Ok((Entry { binary: cached, stdout: stdout.to_string(), stderr: stderr.to_string() }, unlisted))
     }
 
     /// The file whose length says how many KiB of binaries were published

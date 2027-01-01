@@ -27,6 +27,9 @@ serde_json.workspace = true
 toml.workspace = true
 twox-hash = { version = "2.1.4", default-features = false, features = ["std", "xxhash3_128"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["llvm"]
 llvm = ["paco-codegen-llvm/llvm"]
