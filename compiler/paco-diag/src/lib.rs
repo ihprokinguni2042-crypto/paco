@@ -1,5 +1,6 @@
 //! Diagnostic collection and rendering primitives.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use ariadne::Color;
@@ -224,6 +225,9 @@ impl Diagnostic {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Reporter {
     diagnostics: Vec<Diagnostic>,
+    /// Where there has been a diagnostic, so that only one at the same place is
+    /// compared with the others.
+    places: HashSet<Span>,
     written_names: Vec<(String, String)>,
     /// The files of other projects, whose lints are not this one's to fix.
     quiet: Vec<FileId>,
@@ -241,8 +245,9 @@ impl Reporter {
     }
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
-        // A module can be checked more than once on the way to a binary.
-        let repeated = diagnostic.severity == Severity::Warning && self.diagnostics.contains(&diagnostic);
+        // A module can be checked more than once on the way to a binary, and the
+        // place of `place op= value` is read and written.
+        let repeated = !self.places.insert(diagnostic.primary.span) && self.diagnostics.contains(&diagnostic);
         let quiet = diagnostic.lint.is_some() && self.quiet.contains(&diagnostic.primary.span.file_id());
         if !repeated && !quiet {
             self.diagnostics.push(diagnostic);

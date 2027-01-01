@@ -2,6 +2,7 @@ module diag;
 
 use pacoc/span;
 
+#[derive(Eq)]
 pub struct Label {
     pub span: span::Span,
     pub message: string,
@@ -9,6 +10,7 @@ pub struct Label {
 
 /// A change that repairs the program. The front end only has fixes that are
 /// certain, which the Rust compiler calls mechanical.
+#[derive(Eq)]
 pub struct Fix {
     pub title: string,
     pub span: span::Span,
@@ -16,6 +18,7 @@ pub struct Fix {
 }
 
 /// An error, the only severity the lexer and the parser report.
+#[derive(Eq)]
 pub struct Diagnostic {
     code: string,
     primary: Label,
@@ -54,13 +57,21 @@ pub struct Diagnostic {
 
 pub struct Reporter {
     diagnostics: Vec<Diagnostic>,
+    /// Where there has been a diagnostic, so that only one at the same place is
+    /// compared with the others.
+    places: Set<span::Span>,
 
     pub fn new() -> Reporter {
-        Reporter { diagnostics: Vec::new() }
+        Reporter { diagnostics: Vec::new(), places: Set::new() }
     }
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
-        self.diagnostics.push(diagnostic);
+        // The place of `place op= value` is read and written.
+        let place = diagnostic.primary.span;
+        if !self.places.contains(&place) || !self.diagnostics.contains(&diagnostic) {
+            self.places.insert(place);
+            self.diagnostics.push(diagnostic);
+        }
     }
 
     pub fn has_errors(&self) -> bool {

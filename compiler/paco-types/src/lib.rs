@@ -10043,7 +10043,7 @@ fn infer_assign(
     let target_ty = match target {
         Expr::Ident(name, _) => infer_assigned_name(target, name, span, program, context, reporter),
         Expr::Field { base, field, .. } => {
-            let field_ty = infer_field(base, field, span, program, context, reporter);
+            let field_ty = infer_field(base, field, expr_span(target), program, context, reporter);
             if !is_assignable_field_base(base, program, context) {
                 let message = "cannot assign through immutable binding or shared borrow";
                 let diagnostic = Diagnostic::error("PACO-E0307", span, message);
