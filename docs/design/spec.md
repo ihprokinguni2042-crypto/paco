@@ -2873,8 +2873,21 @@ the way a parameter would.
 `Map<K, V>` and `Set<K>` are hash tables: their keys satisfy `Hash + Eq`, which
 every integer type, `bool`, `char` and `string` do natively (floats do not), as does
 a tuple of such types. A user type does with `#[derive(Eq, Hash)]`, which hashes the
-fields `eq` compares, or by declaring `fn hash(&self) -> u64`, which can combine
-its fields as `(self.a.hash(), self.b.hash()).hash()`. Equal keys must hash equally.
+fields `eq` compares, or by declaring `fn hash(&self, seed: u64) -> u64`, which can
+combine its fields as `(self.a.hash(seed), self.b.hash(seed)).hash(seed)`.
+
+A hash depends only on the value and the seed, and is the same at compile time, in
+every build and on every target. Equal keys must hash equally for the same seed. The
+hash of a `string` is SipHash-1-3 of its bytes, with a key made from the seed; that of
+an integer, a `bool` or a `char` mixes the value with the seed. A tuple, an array, an
+`Option`, a `Vec` and a derived `hash` pass the seed to each element or field.
+
+`Map` and `Set` use one seed for the whole process, from the system's random source,
+so nobody can work out keys that land in the same slots. Their iteration order may
+then be different in each run. In `comptime` the seed is fixed, so that a build gives
+the same result each time; a value computed there that depends on the order may differ
+from the one the program computes.
+
 `Option<T>` and `Vec<T>` satisfy `Eq`, `Ord` and `Hash` when `T` does. `insert`, `get`,
 `get_or_insert`, `remove` and `contains_key` take expected constant time.
 `Map::remove(&mut self, key: &K) -> Option<V>` returns the value it took out

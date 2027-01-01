@@ -2769,6 +2769,7 @@ fn compile_builtin_call<M: Module>(
         "string_next_char_boundary"
         | "arg_count"
         | "string_hash"
+        | "rt_hash_seed"
         | "rt_monotonic_ns"
         | "rt_wall_ns"
         | "rt_scope_open"

@@ -10,6 +10,11 @@ prints it.
 
 ### Changed
 
+- **Breaking:** `Hash` is `fn hash(&self, seed: u64) -> u64`. A type that writes its own
+  passes the seed on: `(self.a.hash(seed), self.b.hash(seed)).hash(seed)`. `Map` and `Set`
+  use a seed that is different in each run, so nobody can send keys that make them slow,
+  and their iteration order may change from one run to the next
+  ([#714](https://github.com/pacolang/paco/issues/714)).
 - A build generates machine code only for the functions that the program can reach, not
   for all of the prelude and of the imported modules. An error in a function that nothing
   calls is still reported ([#791](https://github.com/pacolang/paco/issues/791)).

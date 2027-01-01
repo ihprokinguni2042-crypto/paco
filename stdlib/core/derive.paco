@@ -174,21 +174,21 @@ pub comptime fn derive_hash(t: type) -> Code {
         let mut index = 0;
         for v in variants_of(t) {
             let binds = variant_binds(&v, &"a_");
-            let mut acc = quote { #(index).hash() };
+            let mut acc = quote { #(index).hash(seed) };
             for bind in &binds {
-                acc = quote { (#(acc), #(bind).hash()).hash() };
+                acc = quote { (#(acc), #(bind).hash(seed)).hash(seed) };
             }
             let pattern = variant_code(t, &v, &binds);
             arms.push(quote { #(pattern) => #(acc) });
             index = index + 1;
         }
-        quote { methods #(t) { pub fn hash(&self) -> u64 { match self { #(&arms) } } } }
+        quote { methods #(t) { pub fn hash(&self, seed: u64) -> u64 { match self { #(&arms) } } } }
     } else {
-        let mut acc = quote { 0.hash() };
+        let mut acc = quote { 0.hash(seed) };
         for f in fields_of(t) {
-            acc = quote { (#(acc), self.#(&f.name).hash()).hash() };
+            acc = quote { (#(acc), self.#(&f.name).hash(seed)).hash(seed) };
         }
-        quote { methods #(t) { pub fn hash(&self) -> u64 { #(acc) } } }
+        quote { methods #(t) { pub fn hash(&self, seed: u64) -> u64 { #(acc) } } }
     }
 }
 

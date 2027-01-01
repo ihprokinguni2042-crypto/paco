@@ -5,13 +5,13 @@ use other;
 struct Key {
     a: i64,
 
-    fn hash(&self) -> u64 {
+    fn hash(&self, seed: u64) -> u64 {
         1
     }
 }
 
 fn h<T: Hash>(t: &T) -> u64 {
-    t.hash()
+    t.hash(7)
 }
 
 fn main() {

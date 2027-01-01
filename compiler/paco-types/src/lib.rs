@@ -1963,21 +1963,6 @@ impl Program {
         // construct a `[]T` value to index into at all. Not a considered
         // general construction API — delete or supersede it, don't build
         // on it as if it were designed.
-        self.functions.insert(
-            "hash_of".to_string(),
-            FunctionSig {
-                param_names: Rc::from([]),
-                generics: vec!["T".to_string()],
-                params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::Generic("T".to_string())) }],
-                body_params: vec![Type::Borrow { mutable: false, ty: Box::new(Type::Generic("T".to_string())) }],
-                return_ty: Type::Int(IntWidth::U64),
-                receiver: None,
-                requires_unsafe: false,
-                requires_comptime: false,
-                extern_abi: None,
-            },
-        );
-        self.bounds.insert("hash_of".to_string(), vec![("T".to_string(), vec![Bound::plain("Hash")])]);
         let element = vec![
             Type::Borrow { mutable: true, ty: Box::new(Type::Slice(Box::new(Type::Generic("T".to_string())))) },
             Type::Int(IntWidth::I64),
@@ -2305,7 +2290,7 @@ impl Program {
                 ],
                 Type::String,
             ),
-            ("string_hash", vec![string_ref.clone()], Type::Int(IntWidth::U64)),
+            ("string_hash", vec![string_ref.clone(), Type::Int(IntWidth::U64)], Type::Int(IntWidth::U64)),
             (
                 "string_parse_float",
                 vec![string_ref],
@@ -2357,6 +2342,7 @@ impl Program {
         let safe_builtins = [
             ("stderr_write", vec![Type::String], Type::Unit),
             ("rt_sleep_ns", vec![u64_ty.clone()], Type::Unit),
+            ("rt_hash_seed", Vec::new(), u64_ty.clone()),
             ("rt_monotonic_ns", Vec::new(), u64_ty.clone()),
             ("rt_wall_ns", Vec::new(), u64_ty.clone()),
             ("rt_scope_open", Vec::new(), u64_ty.clone()),
@@ -8609,9 +8595,12 @@ fn infer_primitive_method(
         let bounds = [("Self".to_string(), vec![Bound::plain(id)])];
         let substitutions = HashMap::from([("Self".to_string(), receiver_ty.clone())]);
         check_bounds(&bounds, &substitutions, &format!("{id}::{method}"), span, program, Some(context), reporter);
-        let other = Type::Borrow { mutable: false, ty: Box::new(receiver_ty.clone()) };
-        let params = if matches!(method, "eq" | "cmp") { std::slice::from_ref(&other) } else { &[][..] };
-        check_args(args, params, span, program, context, reporter, &mut HashMap::new(), None);
+        let params = match method {
+            "eq" | "cmp" => vec![Type::Borrow { mutable: false, ty: Box::new(receiver_ty.clone()) }],
+            "hash" => vec![Type::Int(IntWidth::U64)],
+            _ => Vec::new(),
+        };
+        check_args(args, &params, span, program, context, reporter, &mut HashMap::new(), None);
         return Some(match method {
             "hash" => Type::Int(IntWidth::U64),
             "eq" => Type::Bool,

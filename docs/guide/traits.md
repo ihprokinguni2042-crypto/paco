@@ -156,7 +156,7 @@ They are in scope everywhere. Declare the method, or derive it.
 | `Clone` | `fn clone(&self) -> Self` | |
 | `Eq` | `fn eq(&self, other: &Self) -> bool` | `==` `!=` |
 | `Ord` | `fn cmp(&self, other: &Self) -> i64`, negative, 0 or positive | `<` `<=` `>` `>=`, `sort()` |
-| `Hash` | `fn hash(&self) -> u64` | keys of `Map` and `Set`, with `Eq` |
+| `Hash` | `fn hash(&self, seed: u64) -> u64` | keys of `Map` and `Set`, with `Eq` |
 | `Default` | `fn default() -> Self` | |
 | `Add` `Sub` `Mul` `Div` `Rem` | `fn add(&self, other: Self) -> Self` | `+` `-` `*` `/` `%` |
 | `Iter` | `fn next(&mut self) -> Option<T>` | `for`, `map`, `filter`, `collect` |
