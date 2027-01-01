@@ -1231,10 +1231,7 @@ fn is_generator(ty: &Type, program: &Program) -> bool {
 }
 
 fn holds_mutable_borrow(ty: &Type, program: &Program) -> bool {
-    program
-        .typed
-        .task_types()
-        .reaches(ty, &|ty| matches!(ty, Type::Borrow { mutable: true, .. }) || is_generator(ty, program))
+    program.typed.task_types().reaches(ty, &|ty| matches!(ty, Type::Borrow { mutable: true, .. }))
 }
 
 /// Whether `ty` is a borrow or holds one, closures aside.
@@ -3537,7 +3534,8 @@ fn lent_by_receiver(
         return origins;
     }
     // A generator holds the receiver as its method took it.
-    let mutable = holds_mutable_borrow(return_ty, program);
+    let mutable = holds_mutable_borrow(return_ty, program)
+        || takes_mut && program.typed.task_types().reaches(return_ty, &|ty| is_generator(ty, program));
     let owners = match place_root(receiver) {
         // `for x in &xs` is `(&xs).iter()`: a borrow even where the type of
         // `xs` is not known here.

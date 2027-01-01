@@ -174,6 +174,9 @@ prints it.
 - A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
   of the value it was called on, and no longer that of a copy that is gone
   ([#734](https://github.com/pacolang/paco/issues/734)).
+- A value can be read while a generator from one of its `&self` methods is alive, as in
+  `for x in reader.items() { print(reader.left); }`. It was `PACO-E0604`
+  ([#815](https://github.com/pacolang/paco/issues/815)).
 - `self = value` in a method that takes `&mut self` writes the value. It did nothing
   ([#735](https://github.com/pacolang/paco/issues/735)).
 - A limit on address space, such as `ulimit -v`, no longer gives an internal compiler
