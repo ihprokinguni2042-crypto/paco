@@ -1622,7 +1622,7 @@ fn check_assign(
             let native = native(*op, left);
             check_assignment_while_borrowed(target, span, state, reporter);
             check_expr(target, program, state, reporter);
-            push_temporary_borrows_except(state, &held, &[]);
+            push_temporary_borrows(state, &held);
             if native {
                 check_expr(right, program, state, reporter);
             } else {
@@ -1641,7 +1641,7 @@ fn check_assign(
             }
         }
         _ => {
-            push_temporary_borrows_except(state, &held, &[]);
+            push_temporary_borrows(state, &held);
             consume_expr(value, program, state, reporter);
             state.temporary_borrows.truncate(held_from);
         }
@@ -2198,13 +2198,34 @@ fn check_method_call(
     let signature = method_signature(receiver, method, program, state);
     let receiver_is_copy = receiver_is_copy(receiver, program, state);
     let clones_fn = method == "clone" && callee_type(receiver, program).is_some();
+    let is_native = signature.is_none() && is_native_method(receiver, method, program);
+    // A tuple that copies is read before the arguments run.
+    let is_read_early =
+        || matches!(program.expr_types.get(receiver), Some(ty @ Type::Tuple(_)) if is_copy(ty, &state.copy_names));
+    let lends = match signature {
+        Some(signature) => signature.first_borrow(),
+        None => (is_native && !is_read_early()).then_some(false),
+    };
     let receiver_is_borrowed = is_slice_len(receiver, method, args, program)
-        || signature.is_none() && is_native_method(receiver, method, program)
         || clones_fn
         || program.object_trait(receiver, method).is_some()
-        || signature.is_some_and(|signature| signature.first_borrow().is_some());
-    let receiver_borrows = signature
-        .and_then(FunctionSig::first_borrow)
+        || is_native
+        || lends.is_some();
+    let receiver_root =
+        place_root(receiver).filter(|root| state.get(root).is_some_and(|binding| binding.moved_at.is_none()));
+    let reborrowed = place_root(receiver).is_some() && is_unique_borrow(receiver, program, state);
+    let is_read_only = receiver_is_copy || receiver_is_borrowed || reborrowed;
+    // `a[{ a = b; 0 }].m(..)` borrows the element once the index has run, and
+    // what it borrows then is what the arguments have to leave alone.
+    let runs_first = is_read_only && receiver_root.is_some() && place_has_index(receiver);
+    if runs_first && let Some(root) = receiver_root {
+        check_expr(receiver, program, state, reporter);
+        // A `&mut` receiver is checked when the call starts.
+        if lends != Some(true) {
+            check_ident_use(root, state, reporter);
+        }
+    }
+    let receiver_borrows = lends
         .map(|mutable| {
             conflicting_owners(receiver, mutable, state)
                 .into_iter()
@@ -2232,7 +2253,7 @@ fn check_method_call(
     // The `&mut` borrow of a receiver starts at the call, once the arguments
     // have run: it conflicts with a borrow one of them passes in, not with
     // what computing them borrows.
-    let borrow_starts_at_call = signature.and_then(FunctionSig::first_borrow) == Some(true);
+    let borrow_starts_at_call = lends == Some(true);
     let receiver_borrow_count = receiver_borrows.len();
     let mut temporaries =
         check_argument_temporary_borrow_conflicts_with(args, receiver_borrows, program, state, reporter);
@@ -2243,10 +2264,8 @@ fn check_method_call(
         // A receiver that is a borrow some call returned is live already.
         temporaries.extend(temporary_borrows_for_expr(receiver, program, state));
     }
-    let receiver_root =
-        place_root(receiver).filter(|root| state.get(root).is_some_and(|binding| binding.moved_at.is_none()));
-    let reborrowed = place_root(receiver).is_some() && is_unique_borrow(receiver, program, state);
-    if receiver_is_copy || receiver_is_borrowed || reborrowed {
+    if runs_first {
+    } else if is_read_only {
         check_expr_with_temporary_borrows(receiver, &temporaries, program, state, reporter);
     } else if shared.is_some() {
         check_expr_with_temporary_borrows(receiver, &temporaries, program, state, reporter);
@@ -2300,7 +2319,7 @@ fn stored_in_receiver(
 /// tuple, which only reads its receiver.
 fn is_native_method(receiver: &Expr, method: &str, program: &Program) -> bool {
     matches!(method, "hash" | "eq" | "cmp" | "clone" | "display")
-        && matches!(program.expr_types.get(receiver), Some(Type::String | Type::Tuple(_)))
+        && program.expr_types.get(receiver).is_some_and(|ty| matches!(referent(ty), Type::String | Type::Tuple(_)))
 }
 
 /// A method call's arguments, after its receiver: each one a `Copy`
@@ -2381,8 +2400,8 @@ fn check_expr_with_temporary_borrows(
     state: &mut OwnershipState,
     reporter: &mut Reporter,
 ) {
-    let current = temporary_borrows_for_expr(expr, program, state);
-    let original_len = push_temporary_borrows_except(state, borrows, &current);
+    let others = borrows_of_others(expr, borrows, program, state);
+    let original_len = push_temporary_borrows(state, &others);
     check_expr(expr, program, state, reporter);
     state.temporary_borrows.truncate(original_len);
 }
@@ -2394,26 +2413,37 @@ fn consume_expr_with_temporary_borrows(
     state: &mut OwnershipState,
     reporter: &mut Reporter,
 ) {
-    let current = if borrows.is_empty() { Vec::new() } else { temporary_borrows_for_expr(expr, program, state) };
-    let original_len = push_temporary_borrows_except(state, borrows, &current);
+    let others = borrows_of_others(expr, borrows, program, state);
+    let original_len = push_temporary_borrows(state, &others);
     consume_expr(expr, program, state, reporter);
     state.temporary_borrows.truncate(original_len);
 }
 
-fn push_temporary_borrows_except(
-    state: &mut OwnershipState,
+/// The `borrows` of a call that are live while `expr`, its receiver or one of
+/// its arguments, is computed: not the one that `expr` gives, and not the same
+/// one taken by a later argument. In `f(&s, { s = t; &s })` the first is live.
+fn borrows_of_others(
+    expr: &Expr,
     borrows: &[BorrowBinding],
-    excluded: &[BorrowBinding],
-) -> usize {
+    program: &Program,
+    state: &OwnershipState,
+) -> Vec<BorrowBinding> {
+    if borrows.is_empty() {
+        return Vec::new();
+    }
+    let own = temporary_borrows_for_expr(expr, program, state);
+    let end = expr_span(expr).end();
+    let is_later =
+        |borrow: &BorrowBinding| borrow.created_at.start() >= end && own.iter().any(|own| same_borrow(own, borrow));
+    borrows.iter().filter(|borrow| !holds_borrow(&own, borrow) && !is_later(borrow)).cloned().collect()
+}
+
+fn push_temporary_borrows(state: &mut OwnershipState, borrows: &[BorrowBinding]) -> usize {
     let original_len = state.temporary_borrows.len();
-    state.temporary_borrows.extend(
-        borrows.iter().filter(|borrow| !excluded.iter().any(|excluded| same_borrow(borrow, excluded))).cloned().map(
-            |mut borrow| {
-                borrow.last_use = forever_span();
-                borrow
-            },
-        ),
-    );
+    state.temporary_borrows.extend(borrows.iter().cloned().map(|mut borrow| {
+        borrow.last_use = forever_span();
+        borrow
+    }));
     original_len
 }
 
@@ -3439,12 +3469,11 @@ fn method_call_borrow_origins(
     state: &OwnershipState,
 ) -> Vec<BorrowOrigin> {
     let Some(signature) = method_signature(receiver, method, program, state) else {
+        if method != "clone" || !is_native_method(receiver, method, program) {
+            return Vec::new();
+        }
         // A tuple's clone holds the borrows the tuple does.
-        return if method == "clone" && is_native_method(receiver, method, program) {
-            borrow_origins_from_expr(receiver, program, state)
-        } else {
-            Vec::new()
-        };
+        return places::held_behind(receiver, program, state);
     };
     let mut origins = signature_borrow_origins(expr, Some((receiver, method)), signature, args, program, state);
     if method == "join" {

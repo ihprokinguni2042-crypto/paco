@@ -1,0 +1,37 @@
+module main;
+
+// The methods that the compiler gives strings and tuples borrow the value, as
+// any other `&self` method does: an argument can't change it.
+
+struct Named { name: string }
+fn mk() -> string { "a" + "b" }
+fn string_eq() { let mut s = mk(); print(s.eq(&{ s = "c" + "d"; mk() })); }
+fn string_cmp() { let mut s = mk(); let o = s.cmp(&{ s = "c" + "d"; mk() }); }
+fn string_hash() { let mut s = mk(); print(s.hash({ s = "c" + "d"; 1 })); }
+fn moved() { let s = mk(); print(s.eq(&{ let t = s; t })); }
+fn tuple_eq() { let mut p = (mk(), 1); print(p.eq(&{ p = (mk(), 2); (mk(), 1) })); }
+fn field() { let mut n = Named { name: mk() }; print(n.name.eq(&{ n.name = "c" + "d"; mk() })); }
+fn moved_by_the_index() { let a = [mk()]; print(a[{ let b = a; 0 }].eq(&mk())); }
+fn through_unique(r: &mut string) { print(r.eq(&{ *r = "c" + "d"; mk() })); }
+fn while_lent() { let mut s = mk(); let r = &mut s; print(s.eq(&mk())); *r = mk(); }
+fn allowed() {
+    let mut s = mk();
+    print(s.eq(&s)); print(s.eq(&s.clone()));
+    let mut n = 1; print(n.eq(&{ n = 2; 1 }));
+    let mut pair = (1, 2); print(pair.eq(&{ pair = (3, 4); (1, 2) }));
+    s = s.clone();
+    let mut a = [mk()]; print(a[{ a = [mk()]; 0 }].eq(&mk()));
+    let h = s.hash(1); s = mk(); print(s.clone());
+}
+fn behind_borrow() { let mut p = (1, 2); let r = &p; print(r.eq(&{ p = (3, 4); (1, 2) })); }
+fn clone_keeps_what_the_tuple_holds() {
+    let mut s = mk(); let p = (&s, 1); let r = &p; let (kept, _) = r.clone();
+    s = mk(); print(kept.clone());
+}
+fn clone_through_a_borrow(text: &string) {
+    let mut p = (mk(), 1); let r = &p; let (kept, _) = r.clone();
+    p = (mk(), 2); print(kept);
+    let mut q = (text, 1); let r = &q; let (kept, _) = r.clone();
+    q = (text, 2); print(kept.clone());
+}
+fn main() {}
