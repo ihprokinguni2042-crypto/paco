@@ -1,3 +1,5 @@
+use stdlib::string;
+
 fn main() {
     let mut parts: Vec<string> = Vec::new();
     print("[" + parts.join(&", ") + "]");
@@ -9,5 +11,9 @@ fn main() {
     print(parts.join(&""));
     let _ = parts.pop();
     print(parts.join(&"→"));
+    let words = "a,b,c".split(&",").collect<Vec<&string>>();
+    print(words.join(&"|"));
+    let none: Vec<&string> = Vec::new();
+    print("[" + none.join(&"|") + "]");
     print(parts.len());
 }

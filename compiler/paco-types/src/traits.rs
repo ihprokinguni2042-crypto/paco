@@ -307,9 +307,7 @@ pub fn match_types(template: &Type, ty: &Type, bound: &mut HashMap<String, Type>
                 && all(a, b, bound)
                 && match_types(a_ret, b_ret, bound, names)
         }
-        (Type::Dim(Dim::Const(_)), Type::Dim(Dim::Const(_))) => {
-            equal_types(&substitute_generics(template, bound), ty, names)
-        }
+        (Type::Dim(Dim::Const(template)), _) => super::dims::solve(template, ty, bound),
         _ => template == ty,
     }
 }
@@ -1245,6 +1243,25 @@ impl Program {
         template.is_none_or(|template| match_template(template, ty, &mut bound, self)).then_some(bound)
     }
 
+    /// Whether `ty`, parts of which may not be known yet, can be the instance
+    /// that the block declaring the method is for, as `methods Box<string>` is.
+    pub(crate) fn is_on_instance(&self, method: &(String, String), ty: &Type) -> bool {
+        let Some(template) = self.templates.get(method) else { return true };
+        // A block for every instance takes `Box<dyn Shape>` too, whose methods
+        // that need the size of the value are reported on their own.
+        let args = super::nominal_generic_args(template);
+        let any = |(index, arg): (usize, &Type)| matches!(arg, Type::Generic(_)) && !args[..index].contains(arg);
+        if args.iter().enumerate().all(any) {
+            return true;
+        }
+        let mut open = Vec::new();
+        super::unbound_generics(ty, &HashMap::new(), self, &mut open);
+        let open =
+            open.into_iter().filter(|name| is_open_var(name) || name.contains('#')).map(|name| (name, Type::Unknown));
+        let ty = super::named::subsume_dyn(template, substitute_generics(ty, &open.collect()), self);
+        match_template(template, &ty, &mut HashMap::new(), self)
+    }
+
     /// The qualified blocks for `trait_id` that apply to `ty`, with the
     /// bindings of each block's parameters.
     fn impls_for<'p>(&'p self, ty: &Type, trait_id: &str) -> Vec<(&'p ImplInfo, HashMap<String, Type>)> {
@@ -1790,7 +1807,7 @@ impl Program {
         if let Some(modules) = self.added_by.get(&key).filter(|modules| modules.len() > 1) {
             return Member::Ambiguous(Definers::Modules(modules.clone()));
         }
-        if table.contains_key(&key) {
+        if table.contains_key(&key) && self.is_on_instance(&key, ty) {
             return Member::Found(method.to_string(), None);
         }
         let mut found = Vec::new();
