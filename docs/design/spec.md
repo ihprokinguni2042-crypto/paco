@@ -149,7 +149,8 @@ is evaluated: `f(x, bump(&mut x))` passes the value `x` had before `bump` ran.
    both operands, so the right one cannot change the left (rule 8).
 2. A call evaluates the callee, then the receiver, then the arguments left to
    right. A `&mut self` receiver's place is evaluated first, but its borrow
-   starts at the call, so `v.push(v.len())` is accepted.
+   starts at the call, so `v.push(v.len())` is accepted. The call reads the
+   receiver then, so what the arguments leave in it has to be alive.
 3. `place = value` evaluates the place's sub-expressions (the index in
    `v[i]`), then `value`, then stores. `place op= value` evaluates the place's
    sub-expressions once, then `value`, then reads the place, applies the
@@ -157,7 +158,9 @@ is evaluated: `f(x, bump(&mut x))` passes the value `x` had before `bump` ran.
    the store: in `*f(&mut v) = value`, `value` cannot change `v` (`PACO-E0604`).
 4. A struct, enum or union literal evaluates its field expressions in the
    order written, not declaration order. Tuples and arrays evaluate elements
-   left to right; `[value; N]` evaluates `value` once.
+   left to right; `[value; N]` evaluates `value` once. What one of them borrows
+   is held while the later ones run, as with call arguments, so `(&x, { x = y;
+   0 })` is `PACO-E0607`.
 5. `a[i]` evaluates `a`, then `i`, then checks bounds. `a..b` evaluates `a`,
    then `b`.
 6. The address of a place is computed, and its bounds checked, at the read,

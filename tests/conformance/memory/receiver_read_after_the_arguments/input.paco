@@ -1,0 +1,55 @@
+module main;
+
+use stdlib::string;
+
+// A `&mut self` receiver is borrowed once the arguments have run, so the call
+// reads what they left in it.
+
+fn own() -> string {
+    "lo" + "cal"
+}
+
+struct Holder {
+    r: &string,
+
+    fn show(&mut self, n: i64) {
+        print(self.r);
+        print(n);
+    }
+}
+
+fn take(text: string) -> i64 {
+    text.len()
+}
+
+fn stores_a_local() {
+    let outer = "out" + "er";
+    let mut held = Holder { r: &outer };
+    held.show({
+        let text = own();
+        held.r = &text;
+        0
+    });
+}
+
+fn stores_a_local_from_a_loop() {
+    let outer = "out" + "er";
+    let mut held = Holder { r: &outer };
+    held.show(loop {
+        let text = own();
+        held.r = &text;
+        break 0;
+    });
+}
+
+fn moves_what_it_stored() {
+    let outer = "out" + "er";
+    let other = own();
+    let mut held = Holder { r: &outer };
+    held.show({
+        held.r = &other;
+        take(other)
+    });
+}
+
+fn main() {}
