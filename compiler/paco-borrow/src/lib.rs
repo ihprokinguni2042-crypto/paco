@@ -535,7 +535,6 @@ struct BorrowOrigin {
     mutable: bool,
     /// Where the borrow was taken, for the "first borrow is here" label.
     created_at: Span,
-    local_escape: bool,
     field_path: Option<Vec<String>>,
 }
 
@@ -867,6 +866,26 @@ fn escaped_origin(origin: &BorrowOrigin, span: Span, drop_span: Option<Span>) ->
     escaped_borrow(&origin.owner.name, span, drop_span)
 }
 
+/// The borrows that `value`, the last expression of the innermost scope, takes
+/// out of it, and those whose owner ends with the scope: one of its locals or
+/// a temporary of `value`.
+fn split_ended(
+    origins: Vec<BorrowOrigin>,
+    value: &Expr,
+    state: &OwnershipState,
+) -> (Vec<BorrowOrigin>, Vec<BorrowOrigin>) {
+    let value = expr_span(value);
+    let ending = state.scopes.last().expect("the scope of `value` is open");
+    origins.into_iter().partition(|origin| {
+        let owner = &origin.owner;
+        if owner.is_temporary() {
+            // One made before this scope lives until its own statement ends.
+            return !(value.start()..value.end()).contains(&origin.created_at.start());
+        }
+        owner.is_referent() || owner.id.is_none_or(|id| !ending.contains_key(&id))
+    })
+}
+
 fn borrow_outlives_owner_message(name: &str) -> String {
     if name == TEMPORARY_BORROW_OWNER {
         "borrow of temporary value cannot outlive its owner".to_string()
@@ -907,8 +926,7 @@ fn binding_is_reference(binding: &BindingState) -> bool {
 }
 
 fn origin_is_local(origin: &BorrowOrigin, state: &OwnershipState) -> bool {
-    origin.local_escape
-        || origin.owner.is_temporary()
+    origin.owner.is_temporary()
         || origin.owner.is_reference
         || !origin.owner.is_referent()
             && state.binding_by_id(origin.owner.id).is_some_and(|binding| !binding_is_reference(binding))
@@ -1168,11 +1186,7 @@ fn store_borrows(
                 reporter.push(stored_in_itself(origin, &holder.name, span));
                 return;
             }
-            let escapes = if external {
-                origin_is_local(origin, state)
-            } else {
-                origin.local_escape || origin.owner.is_temporary()
-            };
+            let escapes = if external { origin_is_local(origin, state) } else { origin.owner.is_temporary() };
             if escapes {
                 if origin.owner.is_env() {
                     reporter.push(escaped_env(origin.created_at, origin.created_at));
@@ -1210,7 +1224,6 @@ fn store_borrows(
                 owner: origin.owner.clone(),
                 mutable: origin.mutable,
                 created_at: origin.created_at,
-                local_escape: false,
                 field_path: None,
             }));
         }
@@ -1388,12 +1401,11 @@ fn check_block_with(
         }
     }
     let origins = block.tail.as_deref().filter(|_| state.reachable).map(|tail| {
-        let mut origins = borrow_origins_from_expr(tail, program, state);
-        let ending = state.scopes.last().expect("check_block pushed this scope");
-        for origin in &mut origins {
-            origin.local_escape |= !origin.owner.is_temporary()
-                && !origin.owner.is_referent()
-                && origin.owner.id.is_some_and(|id| ending.contains_key(&id));
+        let origins = borrow_origins_from_expr(tail, program, state);
+        let (origins, ended) = split_ended(origins, tail, state);
+        // What a function returns was checked above.
+        if let Some(origin) = ended.first().filter(|_| state.return_body != block.node()) {
+            reporter.push(escaped_origin(origin, expr_span(tail), Some(end_of_span(block.span))));
         }
         origins
     });
@@ -2011,9 +2023,7 @@ fn check_break_value(value: &Expr, program: &Program, state: &OwnershipState, re
     let boundary = state.loop_boundaries.last().copied().unwrap_or(0);
     let ends_here = |origin: &BorrowOrigin| {
         let in_body = |id| state.scopes[boundary..].iter().any(|scope| scope.contains_key(&id));
-        origin.local_escape
-            || origin.owner.is_temporary()
-            || origin_is_local(origin, state) && origin.owner.id.is_some_and(in_body)
+        origin.owner.is_temporary() || origin_is_local(origin, state) && origin.owner.id.is_some_and(in_body)
     };
     let origins = borrow_origins_from_expr(value, program, state);
     if let Some(origin) = origins.iter().find(|origin| ends_here(origin)) {
@@ -2304,7 +2314,6 @@ fn check_method_call(
                     owner,
                     mutable,
                     created_at: expr_span(receiver),
-                    local_escape: false,
                     field_path: None,
                 })
                 .collect::<Vec<_>>()
@@ -2522,13 +2531,7 @@ fn same_borrow(left: &BorrowOrigin, right: &BorrowOrigin) -> bool {
 /// read in place only after its later siblings have run.
 fn held_place(expr: &Expr, state: &OwnershipState) -> Option<BorrowOrigin> {
     place_root(expr).filter(|root| state.get(root).is_some())?;
-    Some(BorrowOrigin {
-        owner: state.place(expr)?,
-        mutable: false,
-        created_at: expr_span(expr),
-        local_escape: false,
-        field_path: None,
-    })
+    Some(BorrowOrigin { owner: state.place(expr)?, mutable: false, created_at: expr_span(expr), field_path: None })
 }
 
 fn expr_span(expr: &Expr) -> Span {
@@ -2631,6 +2634,11 @@ fn check_match_with(
         arm_state.start(&arm.body);
         check_body(&arm.body, program, &mut arm_state, reporter);
         if arm_state.reachable {
+            let origins = borrow_origins_from_expr(&arm.body, program, &arm_state);
+            if let Some(origin) = split_ended(origins, &arm.body, &arm_state).1.first() {
+                let span = expr_span(&arm.body);
+                reporter.push(escaped_origin(origin, span, Some(end_of_span(span))));
+            }
             check_scope_end_escapes(&arm.body, expr_span(&arm.body), &arm_state, reporter);
         }
         arm_state.pop_scope();
@@ -2985,12 +2993,6 @@ fn check_let(statement: &LetStmt, program: &Program, state: &mut OwnershipState,
     }
     let mut borrows = value.map_or_else(Vec::new, |value| borrow_origins_from_expr(value, program, state));
     keep_loop_temporaries(&statement.pattern, &mut borrows, state);
-    if let Some(Expr::Block(block)) = value
-        && let Some(escaped) = borrows.iter().find(|borrow| borrow.local_escape)
-    {
-        reporter.push(escaped_borrow(&escaped.owner.name, block.span, Some(end_of_span(block.span))));
-        borrows.retain(|borrow| !borrow.local_escape);
-    }
     define_let_pattern(
         &statement.pattern,
         matches!(value, Some(Expr::Borrow { .. } | Expr::Closure { .. })),
@@ -3261,13 +3263,10 @@ fn define_let_pattern(
 ) {
     if let Pat::Ident(_, span) = pattern {
         for borrow in &borrows {
-            if borrow.owner.is_temporary() || borrow.local_escape {
-                let drop_span = state.binding_scope_span(borrow.owner.id).map(end_of_span);
-                reporter.push(escaped_borrow(&borrow.owner.name, *span, drop_span));
+            if borrow.owner.is_temporary() {
                 // One value may borrow several temporaries: say it once.
-                if borrow.owner.is_temporary() {
-                    break;
-                }
+                reporter.push(escaped_borrow(TEMPORARY_BORROW_OWNER, *span, None));
+                break;
             } else if !borrow_checked_at_value && borrow.created_at.start() >= state.current_statement {
                 check_borrow_conflict(*span, borrow, state, reporter);
             }
@@ -3310,7 +3309,6 @@ fn borrow_origins_from_expr(expr: &Expr, program: &Program, state: &OwnershipSta
                     owner: borrow.owner.clone(),
                     mutable: borrow.mutable,
                     created_at: borrow.created_at,
-                    local_escape: borrow.local_escape,
                     field_path: borrow.field_path.clone(),
                 });
                 held.chain(lenders::given_origin(binding, expr_span(expr), program, state)).collect()
@@ -3393,13 +3391,7 @@ fn arm_origins(
             arm_state.push_scope(expr_span(&arm.body));
             bind_pattern(&arm.pattern, program, &mut arm_state);
             bind_pattern_origins(&arm.pattern, &scrutinee_origins, program, &mut arm_state);
-            let mut origins = borrow_origins_from_expr(&arm.body, program, &arm_state);
-            let bound = arm_state.scopes.last().expect("this arm's scope was pushed above");
-            for origin in &mut origins {
-                origin.local_escape |=
-                    !origin.owner.is_referent() && origin.owner.id.is_some_and(|id| bound.contains_key(&id));
-            }
-            origins
+            split_ended(borrow_origins_from_expr(&arm.body, program, &arm_state), &arm.body, &arm_state).0
         })
         .collect()
 }
@@ -3581,13 +3573,7 @@ fn lent_by_receiver(
     };
     owners
         .into_iter()
-        .map(|(owner, mutable)| BorrowOrigin {
-            owner,
-            mutable,
-            created_at: expr_span(receiver),
-            local_escape: false,
-            field_path: None,
-        })
+        .map(|(owner, mutable)| BorrowOrigin { owner, mutable, created_at: expr_span(receiver), field_path: None })
         .collect()
 }
 
@@ -3613,18 +3599,9 @@ fn borrow_origins_from_block(block: &Block, program: &Program, state: &Ownership
     if let Some(tail) = &block.tail {
         declare_envs(tail, program, &mut local_state);
     }
-    let mut origins =
-        block.tail.as_deref().map(|tail| borrow_origins_from_expr(tail, program, &local_state)).unwrap_or_default();
-    for origin in &mut origins {
-        if !origin.owner.is_temporary()
-            && !origin.owner.is_referent()
-            && state.binding_by_id(origin.owner.id).is_none()
-            && local_state.binding_by_id(origin.owner.id).is_some()
-        {
-            origin.local_escape = true;
-        }
-    }
-    origins
+    block.tail.as_deref().map_or_else(Vec::new, |tail| {
+        split_ended(borrow_origins_from_expr(tail, program, &local_state), tail, &local_state).0
+    })
 }
 
 fn define_pattern_for_origin(pattern: &Pat, borrows: Vec<BorrowOrigin>, program: &Program, state: &mut OwnershipState) {
@@ -3668,7 +3645,6 @@ fn borrow_origins_from_params(
                         owner: origin.owner,
                         mutable: returned_mutable,
                         created_at: origin.created_at,
-                        local_escape: origin.local_escape,
                         field_path: None,
                     })
                     .collect::<Vec<_>>()
@@ -3683,13 +3659,7 @@ fn borrow_origins_from_params(
 fn temporary_borrow_bindings(mutable: bool, expr: &Expr, span: Span, state: &OwnershipState) -> Vec<BorrowOrigin> {
     conflicting_owners(expr, mutable, state)
         .into_iter()
-        .map(|(owner, mutable)| BorrowOrigin {
-            owner,
-            mutable,
-            created_at: span,
-            local_escape: false,
-            field_path: None,
-        })
+        .map(|(owner, mutable)| BorrowOrigin { owner, mutable, created_at: span, field_path: None })
         .collect()
 }
 
@@ -3874,7 +3844,7 @@ fn lent_referent(arg: &Expr, mutable: bool, program: &Program, state: &Ownership
     }
     let mut owner = state.place(arg)?;
     owner.via = owner.id;
-    Some(BorrowOrigin { owner, mutable, created_at: expr_span(arg), local_escape: false, field_path: None })
+    Some(BorrowOrigin { owner, mutable, created_at: expr_span(arg), field_path: None })
 }
 
 /// Whether the borrows of `binding` are held in it, or in what it points to,

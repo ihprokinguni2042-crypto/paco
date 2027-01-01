@@ -47,7 +47,7 @@ pub(super) fn borrow_expr_origins(
     {
         origins.retain(|origin| origin.owner.id != local.id);
         let owner = Owner { is_reference: true, ..local };
-        let own = BorrowOrigin { owner, mutable, created_at: span, local_escape: false, field_path: None };
+        let own = BorrowOrigin { owner, mutable, created_at: span, field_path: None };
         origins.insert(0, own);
     }
     origins
@@ -73,14 +73,20 @@ pub(super) fn place_borrow_origins(
         if !mutable && place_base(expr).is_some() {
             owners = owners_behind(expr, owners, program, state);
         }
+        // A reborrow of a temporary doesn't make it: it keeps where it was made,
+        // which says how long it lives. The temporaries come in the order the
+        // borrows that the root holds are in.
+        let mut made = place_root(expr)
+            .and_then(|root| state.get(root))
+            .into_iter()
+            .flat_map(|binding| &binding.borrows)
+            .filter(|borrow| borrow.owner.is_temporary())
+            .map(|borrow| borrow.created_at);
         owners
             .into_iter()
-            .map(|(owner, mutable)| BorrowOrigin {
-                owner,
-                mutable,
-                created_at: span,
-                local_escape: false,
-                field_path: None,
+            .map(|(owner, mutable)| {
+                let created_at = owner.is_temporary().then(|| made.next()).flatten().unwrap_or(span);
+                BorrowOrigin { owner, mutable, created_at, field_path: None }
             })
             .collect()
     })

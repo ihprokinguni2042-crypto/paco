@@ -127,13 +127,7 @@ pub(super) fn closure_origins(
         return Vec::new();
     }
     let created_at = expr_span(closure);
-    let env = BorrowOrigin {
-        owner: program.env_owner(closure),
-        mutable: false,
-        created_at,
-        local_escape: false,
-        field_path: None,
-    };
+    let env = BorrowOrigin { owner: program.env_owner(closure), mutable: false, created_at, field_path: None };
     let mut origins: Vec<_> = role.is_none().then_some(env).into_iter().collect();
     origins.extend(captured_origins(&program.captures_of(closure, body, state), created_at, state));
     if role == Some(ScopeRole::Task) {
@@ -184,7 +178,6 @@ pub(super) fn check_closure(closure: &Expr, program: &Program, state: &mut Owner
                     owner: Owner::local(Some(id), binding.name.clone()),
                     mutable: mode == CaptureMode::RefMut,
                     created_at: span,
-                    local_escape: false,
                     field_path: None,
                 };
                 check_borrow_conflict(span, &borrow, state, reporter);
@@ -298,7 +291,7 @@ fn bind_params(closure: &Expr, params: &[ClosureParam], program: &Program, state
         owners.extend(owner.id);
         state.define_hidden(owner.clone());
         let mutable = !matches!(known, Some(Type::Borrow { mutable: false, .. }));
-        let origin = BorrowOrigin { owner, mutable, created_at: param.span, local_escape: false, field_path: None };
+        let origin = BorrowOrigin { owner, mutable, created_at: param.span, field_path: None };
         bind_pattern_origins(&param.pattern, &[origin], program, state);
     }
     owners
@@ -326,8 +319,7 @@ pub(super) fn check_closure_result(
         if owner.id.is_some_and(|id| frame.params.contains(&id)) {
             continue;
         }
-        let outer = !origin.local_escape
-            && (owner.is_referent() || owner.is_given() || frame.outer.binding_by_id(owner.id).is_some());
+        let outer = owner.is_referent() || owner.is_given() || frame.outer.binding_by_id(owner.id).is_some();
         let (message, note) = if !outer {
             reporter.push(escaped_origin(&origin, expr_span(value), None));
             return;
@@ -379,10 +371,9 @@ pub(super) fn check_closure_stores(frame: &ClosureFrame, state: &OwnershipState,
             if before.iter().any(|before| same_borrow(before, borrow) && before.created_at == borrow.created_at) {
                 continue;
             }
-            if borrow.local_escape
-                || !borrow.owner.is_referent()
-                    && !borrow.owner.is_given()
-                    && frame.outer.binding_by_id(borrow.owner.id).is_none()
+            if !borrow.owner.is_referent()
+                && !borrow.owner.is_given()
+                && frame.outer.binding_by_id(borrow.owner.id).is_none()
             {
                 reporter.push(leak(&borrow.owner, &binding.name, borrow.created_at));
                 break;
@@ -502,7 +493,6 @@ pub(super) fn value_call_origins(
             owner: borrow.owner.clone(),
             mutable: borrow.mutable,
             created_at: borrow.created_at,
-            local_escape: borrow.local_escape,
             field_path: None,
         })
         .chain(args.iter().flat_map(|arg| match arg {

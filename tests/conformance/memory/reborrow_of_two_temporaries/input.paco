@@ -1,0 +1,23 @@
+module main;
+
+// A reborrow keeps where each temporary was made: the second one here is made
+// inside the block that gives the value.
+
+use stdlib::string;
+
+fn own() -> string {
+    "ow" + "ned"
+}
+
+fn pick<'a>(a: &'a string, b: &'a string) -> &'a string {
+    if a.len() > 100 { a } else { b }
+}
+
+fn show(text: &string) {
+    print(text.clone());
+}
+
+fn main() {
+    show(match &own() { outer => { match pick(outer, &own()) { inner => inner } } });
+    show(match &own() { outer => { match pick(outer, &own()) { inner => &*inner } } });
+}

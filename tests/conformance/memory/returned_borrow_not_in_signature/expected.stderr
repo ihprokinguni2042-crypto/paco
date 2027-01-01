@@ -14,8 +14,8 @@ error[PACO-E0603] input.paco:41:24: the result of `pick` borrows `k`, and `Pick`
   note: write the lifetimes that the trait's own declaration has
 error[PACO-E0603] input.paco:44:48: this returns a borrow of `y`, and the signature says the result borrows `x`
   note: write the same lifetime, such as `'a`, on the type of `y` and on the return type
-error[PACO-E0601] input.paco:50:16: borrow of local `at` cannot outlive its owner
+error[PACO-E0601] input.paco:52:9: borrow of local `at` cannot outlive its owner
   note at input.paco:53:5: `at` is dropped here
-error[PACO-E0601] input.paco:55:17: borrow of local `t` cannot outlive its owner
+error[PACO-E0601] input.paco:57:9: borrow of local `t` cannot outlive its owner
   note at input.paco:58:5: `t` is dropped here
 

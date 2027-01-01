@@ -1,0 +1,18 @@
+error[PACO-E0601] input.paco:20:45: borrow of local `s` cannot outlive its owner
+  note at input.paco:20:54: `s` is dropped here
+error[PACO-E0601] input.paco:21:34: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:22:45: borrow of local `s` cannot outlive its owner
+  note at input.paco:22:52: `s` is dropped here
+error[PACO-E0601] input.paco:23:66: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:24:79: borrow of local `s` cannot outlive its owner
+  note at input.paco:24:88: `s` is dropped here
+error[PACO-E0601] input.paco:25:49: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:26:29: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:27:26: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:28:40: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:29:25: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:30:42: borrow of local `s` cannot outlive its owner
+  note at input.paco:30:51: `s` is dropped here
+error[PACO-E0601] input.paco:31:47: borrow of local `s` cannot outlive its owner
+  note at input.paco:31:57: `s` is dropped here
+

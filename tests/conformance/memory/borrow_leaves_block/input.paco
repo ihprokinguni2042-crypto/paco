@@ -1,0 +1,43 @@
+module main;
+
+// The locals of a block or an arm and the temporaries of its last expression
+// are dropped when it ends, so its value can't borrow them, wherever it goes.
+
+use stdlib::string;
+
+struct Own {
+    text: string,
+
+    pub fn view(&self) -> &string {
+        &self.text
+    }
+}
+struct Hold { text: &string }
+
+fn own() -> Own { Own { text: "ab" + "cd" } }
+fn show(text: &string) { print(text.clone()); }
+
+fn local_of_block() { show({ let s = own(); s.view() }); }
+fn temporary_of_block() { show({ own().view() }); }
+fn local_of_arm() { show(match own() { s => s.view() }); }
+fn temporary_of_arm(n: i64, text: &string) { show(match n { 1 => own().view(), _ => text }); }
+fn local_in_arm(n: i64, text: &string) { show(match n { 1 => { let s = own(); s.view() }, _ => text }); }
+fn branch(b: bool, text: &string) { show(if b { own().view() } else { text }); }
+fn inner_block() { show({ { own().view() } }); }
+fn in_a_field() { show({ Hold { text: own().view() } }.text); }
+fn given_to_loop() { show(loop { break own().view(); }); }
+fn receiver() { print({ own().view() }.len()); }
+fn bound() { let text = { let s = own(); s.view() }; print(text.clone()); }
+fn iterated() { for c in { let s = "a" + "b"; s.chars() } { print(c); } }
+
+fn allowed(b: bool, text: &string) {
+    show(own().view());
+    show({ let n = 1; text });
+    show(match own().view() { text => text });
+    show(match own() { s => &"literal" });
+    let size = { own().view().len() };
+    let s = own();
+    show(if b { s.view() } else { text });
+    show({ let t = &s; t.view() });
+}
+fn main() {}

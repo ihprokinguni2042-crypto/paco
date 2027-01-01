@@ -204,7 +204,6 @@ pub(super) fn given_origin(
         owner: Owner::given(&binding.name),
         mutable: binding.ty.as_ref().is_some_and(|ty| holds_mutable_borrow(ty, program)),
         created_at: read_at,
-        local_escape: false,
         field_path: None,
     })
 }

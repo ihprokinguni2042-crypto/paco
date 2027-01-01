@@ -2,5 +2,6 @@ error[PACO-E0603] input.paco:9:49: this returns a borrow of `other`, and the sig
   note: write the same lifetime, such as `'a`, on the type of `other` and on `self`
 error[PACO-E0601] input.paco:16:5: borrow of local `other` cannot outlive its owner
   note at input.paco:17:1: `other` is dropped here
-error[PACO-E0601] input.paco:21:16: borrow of local `other` cannot outlive its owner
+error[PACO-E0601] input.paco:23:9: borrow of local `other` cannot outlive its owner
   note at input.paco:24:5: `other` is dropped here
+

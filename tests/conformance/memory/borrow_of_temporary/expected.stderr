@@ -4,7 +4,7 @@ error[PACO-E0601] input.paco:14:19: borrow of temporary value cannot outlive its
 error[PACO-E0601] input.paco:15:19: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:16:19: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:17:22: borrow of temporary value cannot outlive its owner
-error[PACO-E0601] input.paco:18:29: borrow of temporary value cannot outlive its owner
+error[PACO-E0601] input.paco:18:36: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:19:30: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:20:25: borrow of temporary value cannot outlive its owner
 error[PACO-E0601] input.paco:21:27: borrow of temporary value cannot outlive its owner

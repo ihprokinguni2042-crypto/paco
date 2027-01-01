@@ -954,6 +954,9 @@ struct Lowerer<'a> {
     captured: HashMap<LocalId, Captured>,
     /// Locals bound in each entry of `scopes`, in binding order.
     scope_locals: Vec<Vec<Local>>,
+    /// The locals without a name that may own something, made by the statement
+    /// that each entry of `scopes` is at, in the order made.
+    temporaries: Vec<Vec<Local>>,
     loops: Vec<LoopTargets>,
     /// Top-level bodies outlined while lowering (`spawn`/`iter fn` thunks —
     /// task 4/6), collected alongside the function's own `Body` so the
@@ -1038,6 +1041,7 @@ impl<'a> Lowerer<'a> {
             scopes: vec![HashMap::new()],
             captured: HashMap::new(),
             scope_locals: vec![Vec::new()],
+            temporaries: vec![Vec::new()],
             loops: Vec::new(),
             outlined: Vec::new(),
             in_comptime: false,
@@ -1071,21 +1075,30 @@ impl<'a> Lowerer<'a> {
     fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.scope_locals.push(Vec::new());
+        self.temporaries.push(Vec::new());
     }
 
     fn pop_scope(&mut self) -> HashMap<LocalId, Local> {
         self.scope_locals.pop();
+        self.temporaries.pop();
         self.scopes.pop().expect("scope stack is never empty")
     }
 
-    /// Drops every local bound in scopes `depth..`, innermost first, each
-    /// scope in reverse binding order. Codegen skips locals that no longer
-    /// own a value.
-    fn drop_scopes_from(&mut self, depth: usize) {
-        let locals: Vec<Local> =
-            self.scope_locals[depth..].iter().rev().flat_map(|scope| scope.iter().rev().copied()).collect();
-        for local in locals {
-            self.drop_local(local);
+    /// Drops scopes `depth..`, innermost first: the temporaries of the
+    /// statement that each is at, which may borrow its locals, and then the
+    /// locals bound in it, both in reverse order. `result` leaves with its
+    /// value. Codegen skips locals that no longer own one.
+    fn drop_scopes_from(&mut self, depth: usize, result: &Operand) {
+        let result = owned_local(result);
+        for scope in (depth..self.scopes.len()).rev() {
+            let temporaries = self.temporaries[scope].clone();
+            temporaries
+                .into_iter()
+                .rev()
+                .filter(|&local| Some(local) != result)
+                .for_each(|local| self.drop_local(local));
+            let bound = self.scope_locals[scope].clone();
+            bound.into_iter().rev().for_each(|local| self.drop_local(local));
         }
     }
 
@@ -1133,6 +1146,9 @@ impl<'a> Lowerer<'a> {
             );
         }
         let local = Local(self.locals.len() as u32);
+        if name.is_none() && ty != Type::Unit && !self.is_copy(&ty) {
+            self.temporaries.last_mut().expect("lowering a body always has a scope open").push(local);
+        }
         self.locals.push(LocalDecl { name, ty, mutable });
         local
     }
@@ -1377,18 +1393,14 @@ impl<'a> Lowerer<'a> {
     fn lower_block(&mut self, block: &Block) -> Operand {
         self.push_scope();
         for statement in &block.stmts {
-            let first_temp = self.locals.len();
             self.lower_statement(statement);
+            let temporaries = std::mem::take(self.temporaries.last_mut().expect("lower_block just pushed this scope"));
             if is_for_cursor(statement) {
-                self.keep_loop_temporaries(first_temp);
-            }
-            let bound: std::collections::HashSet<Local> =
-                self.scope_locals.last().expect("lower_block just pushed this scope").iter().copied().collect();
-            for index in (first_temp..self.locals.len()).rev() {
-                let local = Local(index as u32);
-                if !bound.contains(&local) {
-                    self.drop_local(local);
-                }
+                // `for x in e`: `x` may borrow what `e` made, which is dropped
+                // after the cursor, when the loop ends.
+                self.scope_locals.last_mut().expect("the loop's scope is open").splice(0..0, temporaries);
+            } else {
+                temporaries.into_iter().rev().for_each(|local| self.drop_local(local));
             }
         }
         let result = block
@@ -1401,19 +1413,11 @@ impl<'a> Lowerer<'a> {
             })
             .unwrap_or(Operand::Constant(Constant::Unit));
         let depth = self.scopes.len() - 1;
-        self.drop_scopes_from(depth);
+        self.drop_scopes_from(depth, &result);
         self.pop_scope();
+        // What uses the value drops it if it doesn't move it.
+        self.temporaries.last_mut().expect("a block is in a scope").extend(owned_local(&result));
         result
-    }
-
-    /// Keeps the temporaries that `e` made in `for x in e`, the locals from
-    /// `first_temp` on, until the loop ends: `x` may borrow from them. They
-    /// are dropped after the cursor.
-    fn keep_loop_temporaries(&mut self, first_temp: usize) {
-        let locals = self.scope_locals.last_mut().expect("the loop's scope is open");
-        let temporaries = (first_temp..self.locals.len()).map(|index| Local(index as u32));
-        let temporaries: Vec<Local> = temporaries.filter(|local| !locals.contains(local)).collect();
-        locals.splice(0..0, temporaries);
     }
 
     fn lower_statement(&mut self, statement: &Stmt) {
@@ -2902,26 +2906,17 @@ impl<'a> Lowerer<'a> {
         self.emit_call(CallTarget(builtin.to_string()), vec![operand], Type::String)
     }
 
-    /// The condition of an `if` or `while`, whose temporaries are dropped
-    /// before the body runs.
+    /// The condition of an `if` or `while`, or a guard, whose temporaries are
+    /// dropped before what it decides on runs.
     fn lower_condition(&mut self, condition: &Expr) -> Operand {
-        let first_temp = self.locals.len();
+        let before = self.temporaries.last().expect("lowering a body always has a scope open").len();
         let operand = self.lower_operand(condition);
-        let owned: Vec<Local> = (first_temp..self.locals.len())
-            .rev()
-            .map(|index| Local(index as u32))
-            .filter(|local| {
-                let ty = &self.locals[local.0 as usize].ty;
-                !self.is_copy(ty) && *ty != Type::Unit
-            })
-            .collect();
+        let owned = self.temporaries.last_mut().expect("lowering a body always has a scope open").split_off(before);
         if owned.is_empty() {
             return operand;
         }
         let operand = self.freeze(operand, &Type::Bool);
-        for local in owned {
-            self.drop_local(local);
-        }
+        owned.into_iter().rev().for_each(|local| self.drop_local(local));
         operand
     }
 
@@ -3130,7 +3125,6 @@ impl<'a> Lowerer<'a> {
         let join_id = self.reserve_block();
 
         self.push_scope();
-        let first_temp = self.locals.len();
         let mut channels = Vec::new();
         let mut timeout = None;
         for arm in arms {
@@ -3139,11 +3133,6 @@ impl<'a> Lowerer<'a> {
                 SelectWait::Timeout(limit) => timeout = Some((&arm.body, limit)),
             }
         }
-        let temporaries = first_temp..self.locals.len();
-        self.scope_locals
-            .last_mut()
-            .expect("the select's scope is open")
-            .extend(temporaries.map(|index| Local(index as u32)));
 
         let limit = match (default, &timeout) {
             (Some(_), _) => word(0),
@@ -3305,9 +3294,6 @@ impl<'a> Lowerer<'a> {
         let Operand::Move(place) = self.lower_ffi_result(status, ty.clone(), done, error) else {
             unreachable!("a `Result` is built in a local of its own");
         };
-        if let Place::Local(local) = place {
-            self.scope_locals.last_mut().expect("the arm's scope is open").push(local);
-        }
         if let Some(binding) = &arm.binding {
             self.bind_pattern_at(binding, place, ty, false, None);
         }
@@ -3333,7 +3319,7 @@ impl<'a> Lowerer<'a> {
             self.bind_pattern_at(&arm.pattern, place.clone(), scrutinee_ty.clone(), false, borrowed);
             let give_backs = std::mem::replace(&mut self.give_backs, outer).unwrap_or_default();
             let rejected = arm.guard.as_ref().map(|guard| {
-                let condition = self.lower_operand(guard);
+                let condition = self.lower_condition(guard);
                 let rejected = self.reserve_block();
                 self.branch_unless(condition, rejected);
                 (rejected, self.scope_locals.last().expect("lowering a body always has a scope open").clone())
@@ -3363,7 +3349,7 @@ impl<'a> Lowerer<'a> {
 
     fn end_arm_scope(&mut self) {
         let depth = self.scopes.len() - 1;
-        self.drop_scopes_from(depth);
+        self.drop_scopes_from(depth, &Operand::Constant(Constant::Unit));
         self.pop_scope();
     }
 
@@ -4230,7 +4216,7 @@ impl<'a> Lowerer<'a> {
                     }
                     None => Operand::Constant(Constant::Unit),
                 };
-                self.drop_scopes_from(1);
+                self.drop_scopes_from(1, &operand);
                 self.terminate_and_abandon(Terminator::Return(operand));
                 Operand::Constant(Constant::Unit)
             }
@@ -4279,7 +4265,7 @@ impl<'a> Lowerer<'a> {
 
     /// Drops the scopes inside a loop, from `depth` in, and jumps to `target`.
     fn leave_loop_body(&mut self, target: BasicBlockId, depth: usize) -> Operand {
-        self.drop_scopes_from(depth);
+        self.drop_scopes_from(depth, &Operand::Constant(Constant::Unit));
         self.terminate_and_abandon(Terminator::Goto(target));
         Operand::Constant(Constant::Unit)
     }
@@ -5097,8 +5083,9 @@ impl<'a> Lowerer<'a> {
             Place::Local(early_result),
             Rvalue::Aggregate { ty: expected_return, variant: Some(returned.to_string()), fields },
         ));
-        self.drop_scopes_from(1);
-        self.terminate_and_abandon(Terminator::Return(Operand::Move(Place::Local(early_result))));
+        let early_result = Operand::Move(Place::Local(early_result));
+        self.drop_scopes_from(1, &early_result);
+        self.terminate_and_abandon(Terminator::Return(early_result));
 
         self.switch_to(kept_block);
         let payload = Place::VariantField { base: Box::new(scrutinee_place), variant: kept.to_string(), index: 0 };
@@ -5128,6 +5115,14 @@ impl<'a> Lowerer<'a> {
         let mut call_args = self.hidden_values(callee.owner, callee.function, &slots, &callee.args, &lowered);
         call_args.extend(lowered.into_iter().map(|(operand, _)| operand));
         self.emit_call(target, call_args, dst_err_ty)
+    }
+}
+
+/// The local that `operand` is all of.
+fn owned_local(operand: &Operand) -> Option<Local> {
+    match operand {
+        Operand::Move(Place::Local(local)) => Some(*local),
+        _ => None,
     }
 }
 
