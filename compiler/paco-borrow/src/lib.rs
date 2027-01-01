@@ -570,6 +570,8 @@ struct OwnershipState {
     /// value since.
     replaced: HashMap<HeldId, Vec<BorrowOrigin>>,
     temporary_borrows: Vec<BorrowOrigin>,
+    /// The `&mut` receivers of the calls whose arguments are running.
+    read_late: Vec<(OwnerId, Span)>,
     /// The function values being called, while their arguments run. One may be
     /// called again there, but not moved or assigned.
     called: Vec<BorrowOrigin>,
@@ -611,6 +613,7 @@ impl OwnershipState {
             live: Rc::default(),
             replaced: HashMap::new(),
             temporary_borrows: Vec::new(),
+            read_late: Vec::new(),
             called: Vec::new(),
             loop_boundaries: Vec::new(),
             loop_exits: Vec::new(),
@@ -732,7 +735,8 @@ impl OwnershipState {
                 .drop_uses
                 .filter(|_| !holder.is_released(self.current_statement))
                 .or_else(|| self.live.variable(holder.id))
-                .or_else(|| self.held(holder.id)),
+                .or_else(|| self.held(holder.id))
+                .or_else(|| self.read_late.iter().find(|(id, _)| *id == holder.id).map(|(_, span)| *span)),
             _ => Some(holder.borrows.first()?.created_at),
         }
     }
@@ -918,7 +922,7 @@ fn origin_is_local(origin: &BorrowOrigin, state: &OwnershipState) -> bool {
 /// that a local outside it still uses.
 fn check_scope_end_escapes(end: impl Node, scope_span: Span, state: &OwnershipState, reporter: &mut Reporter) {
     if let Some((dying, outer)) = state.scopes.split_last() {
-        check_escapes(dying, outer, state.liveness.after(end), scope_span, reporter);
+        check_escapes(dying, outer, state.liveness.after(end), &state.read_late, scope_span, reporter);
     }
 }
 
@@ -929,7 +933,7 @@ fn check_jump_escapes(depth: usize, after: Option<&Rc<Uses>>, state: &OwnershipS
     let first = if after.is_some() { 0 } else { depth };
     for dying in depth..state.scopes.len() {
         let outer = &state.scopes[first..dying];
-        check_escapes(&state.scopes[dying], outer, after, state.scope_spans[dying], reporter);
+        check_escapes(&state.scopes[dying], outer, after, &state.read_late, state.scope_spans[dying], reporter);
         check_drop_order(dying, state, reporter);
     }
 }
@@ -938,6 +942,7 @@ fn check_escapes(
     dying: &HashMap<OwnerId, BindingState>,
     outer_scopes: &[HashMap<OwnerId, BindingState>],
     after: Option<&Rc<Uses>>,
+    read_late: &[(OwnerId, Span)],
     scope_span: Span,
     reporter: &mut Reporter,
 ) {
@@ -956,7 +961,10 @@ fn check_escapes(
             };
             let used_after = match binding.drop_uses {
                 Some(_) => !binding.is_released(usize::MAX),
-                None => after.is_some_and(|uses| uses.variable(binding.id).is_some()),
+                None => {
+                    after.is_some_and(|uses| uses.variable(binding.id).is_some())
+                        || read_late.iter().any(|(id, _)| *id == binding.id)
+                }
             };
             if used_after {
                 if borrow.owner.is_env() {
@@ -1517,16 +1525,25 @@ fn check_expr(expr: &Expr, program: &Program, state: &mut OwnershipState, report
             check_return_drops(expr, program, state, reporter);
         }
         Expr::StructLiteral { fields, .. } => {
-            for (_, value) in fields {
-                consume_expr(value, program, state, reporter);
-            }
+            consume_parts(fields.iter().map(|(_, value)| value), program, state, reporter)
         }
-        Expr::Tuple(items, _) | Expr::Array(items, _) => {
-            for item in items {
-                consume_expr(item, program, state, reporter);
-            }
-        }
+        Expr::Tuple(items, _) | Expr::Array(items, _) => consume_parts(items.iter(), program, state, reporter),
         Expr::ArrayRepeat { value, .. } => consume_expr(value, program, state, reporter),
+    }
+}
+
+/// The parts of a literal run in order, and each holds what it borrows while the
+/// later ones run, as the arguments of a call do.
+fn consume_parts<'e>(
+    parts: impl Iterator<Item = &'e Expr>,
+    program: &Program,
+    state: &mut OwnershipState,
+    reporter: &mut Reporter,
+) {
+    let mut held = Vec::new();
+    for part in parts {
+        consume_expr_with_temporary_borrows(part, &held, program, state, reporter);
+        held.extend(borrow_origins_from_expr(part, program, state));
     }
 }
 
@@ -2347,7 +2364,14 @@ fn check_method_call(
     if owned_receiver && signature.is_some() {
         check_receiver_is_owned(receiver, method, program, state, reporter);
     }
+    // A `&mut` receiver is read once the arguments have run, with what they
+    // left in it.
+    let read_late = receiver_root.filter(|_| borrow_starts_at_call).and_then(|root| state.id(root));
+    state.read_late.extend(read_late.map(|id| (id, expr_span(receiver))));
     check_method_arguments(args, signature, &temporaries, program, state, reporter);
+    if read_late.is_some() {
+        state.read_late.pop();
+    }
     if borrow_starts_at_call && let Some(root) = receiver_root {
         check_ident_use(root, state, reporter);
     }

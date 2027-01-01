@@ -168,6 +168,10 @@ prints it.
   memory. It is `PACO-E0602` ([#720](https://github.com/pacolang/paco/issues/720)).
 - In `(view, { text = "x"; 1 })`, the block can't change what `view` borrows: the tuple
   read freed memory ([#720](https://github.com/pacolang/paco/issues/720)).
+- What an earlier part of a literal borrows is held while the later ones run, as with call
+  arguments, and a `&mut self` receiver counts as used after its arguments. `paco check`
+  accepted both, and the program read freed memory
+  ([#852](https://github.com/pacolang/paco/issues/852)).
 - A `#[test]` or `#[bench]` function with the wrong signature is reported at the function, in
   its own file. The error pointed into `<paco test main>`, a file the compiler makes
   ([#625](https://github.com/pacolang/paco/issues/625)).

@@ -1,0 +1,46 @@
+module main;
+
+// A literal's part holds what it borrows while the later ones run, as the
+// argument of a call does.
+
+fn own() -> string {
+    "lo" + "cal"
+}
+
+struct W {
+    a: & &string,
+    b: i64,
+}
+
+fn in_a_struct() {
+    let outer = "out" + "er";
+    let mut view = &outer;
+    let w = W { a: &view, b: { let text = own(); view = &text; 0 } };
+    print(w.a);
+}
+
+fn in_a_tuple() {
+    let outer = "out" + "er";
+    let mut view = &outer;
+    (&view, { let text = own(); view = &text; 0 });
+}
+
+fn in_an_array() {
+    let outer = "out" + "er";
+    let mut view = &outer;
+    let mut other = &outer;
+    let both = [&view, { let text = own(); view = &text; &other }];
+    print(both.len());
+}
+
+fn in_a_loop_that_ends() {
+    let outer = "out" + "er";
+    let mut view = &outer;
+    loop {
+        let w = W { a: &view, b: { let text = own(); view = &text; 0 } };
+        print(w.a);
+        break;
+    }
+}
+
+fn main() {}
