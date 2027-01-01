@@ -518,6 +518,18 @@ impl<'a> TypedModule<'a> {
         self.atoms.get(name)
     }
 
+    /// The names that stand for a `dim` parameter in `ty`, a type of the body of
+    /// the item that declares it, each with that parameter.
+    pub fn dim_params_in(&self, ty: &Type) -> HashMap<String, Type> {
+        let mut atoms = Vec::new();
+        named::atoms_in(ty, &mut atoms);
+        let param = |atom: String| match &self.atom(&atom)?.source {
+            AtomSource::Param(param) => Some((atom, Type::Generic(param.clone()))),
+            _ => None,
+        };
+        atoms.into_iter().filter_map(param).collect()
+    }
+
     /// The names whose value is read from the local `id` when it is bound.
     pub fn atoms_of(&self, id: LocalId) -> &[String] {
         self.atoms_by_local.get(&id).map_or(&[], Vec::as_slice)

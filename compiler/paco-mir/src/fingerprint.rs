@@ -220,6 +220,8 @@ impl Fingerprint {
             extern_c,
             span: _,
             generator_params,
+            // Only the gradient reads it, and what it makes is code.
+            signature: _,
             // Through `statement_span` and `terminator_span`.
             spans: _,
         } = body;

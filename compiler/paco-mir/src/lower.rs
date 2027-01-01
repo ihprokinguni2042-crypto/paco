@@ -27,7 +27,7 @@ use paco_types::{ConstPath, FloatWidth, IntWidth, Type, TypedModule};
 
 use crate::body::{
     BasicBlock, BasicBlockId, BinOp, BlockSpans, Body, CallTarget, Constant, Local, LocalDecl, MathOp, Operand, Place,
-    Profile, QuoteTemplate, Rvalue, Statement, Terminator, UnOp,
+    Profile, QuoteTemplate, Rvalue, Signature, Statement, Terminator, UnOp,
 };
 use crate::comptime::{ComptimeKey, ComptimeValue, splice_sites};
 use crate::generator::RESUME_PARAMS;
@@ -1355,6 +1355,7 @@ impl<'a> Lowerer<'a> {
             return_ty,
             extern_c: false,
             generator_params: None,
+            signature: None,
             span,
             spans: self.spans,
         };
@@ -5582,7 +5583,8 @@ pub fn lower_instance(
     source_text: &HashMap<Span, String>,
 ) -> (Body, Vec<(String, Body)>) {
     let expected_return = typed.type_of_fn_return(function).cloned().unwrap_or(Type::Unknown);
-    let expected_return = paco_types::erase_symbolic(&paco_types::substitute_generics(&expected_return, substitutions));
+    let named_return = paco_types::substitute_generics(&expected_return, substitutions);
+    let expected_return = paco_types::erase_symbolic(&named_return);
     let mut lowerer = Lowerer::new(
         typed,
         registry,
@@ -5606,8 +5608,13 @@ pub fn lower_instance(
     }
 
     let mut bound = Vec::new();
+    let mut named_params = vec![Type::Int(IntWidth::I64); hidden.len()];
     for param in &function.params {
         let ty = typed.type_of_param(param).cloned().unwrap_or(Type::Unknown);
+        if !hidden.is_empty() {
+            let named = paco_types::substitute_generics(&ty, &typed.dim_params_in(&ty));
+            named_params.push(paco_types::substitute_generics(&named, substitutions));
+        }
         let ty = paco_types::erase_symbolic(&paco_types::substitute_generics(&ty, substitutions));
         let is_number_self = is_scalar(&ty) && matches!(&param.pattern, Pat::Ident(name, _) if name == "self");
         let ty = match &param.ty {
@@ -5650,6 +5657,10 @@ pub fn lower_instance(
     }
     let (mut body, outlined) = lowerer.into_body(profile, param_count, return_ty, function.span);
     body.extern_c = function.extern_abi.is_some();
+    if !hidden.is_empty() {
+        body.signature =
+            Some(Box::new(Signature { hidden: hidden.to_vec(), params: named_params, result: named_return }));
+    }
     (body, outlined)
 }
 
@@ -5763,6 +5774,7 @@ fn split_generator(name: &str, mut body: Body, ty: Type, outlined: &mut Vec<(Str
         return_ty: ty,
         extern_c: false,
         generator_params: None,
+        signature: None,
         span,
         spans: Vec::new(),
     }

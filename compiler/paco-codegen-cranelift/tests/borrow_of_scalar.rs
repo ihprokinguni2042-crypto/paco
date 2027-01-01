@@ -67,6 +67,7 @@ fn a_store_through_a_borrow_of_a_scalar_local_reaches_the_local() {
         param_count: 0,
         extern_c: false,
         generator_params: None,
+        signature: None,
         return_ty: Type::Int(IntWidth::I64),
         span: paco_span::Span::new_root(0, 0),
         spans: Vec::new(),

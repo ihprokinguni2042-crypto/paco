@@ -3,13 +3,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use paco_diag::{Diagnostic, Reporter};
+use paco_mir::autodiff::Method;
 use paco_mir::{Body, ComptimeKey, ComptimeSite, ComptimeValue, Fingerprint, InstantiationRegistry, Profile};
 use paco_span::{Definition, SourceMap, Span};
 use paco_syntax::ast::{
     BinaryOp, CALL_METHOD, Expr, FOR_ITER_METHOD, FnDecl, Item, MethodsBlock, Module, Visit, base_method_name,
 };
 
-use paco_types::Type;
+use paco_types::{Dim, Type};
 
 use crate::plan::{self, Instance, Outline, Source, Traced};
 
@@ -875,6 +876,19 @@ impl SessionHost<'_, '_, '_> {
         symbol
     }
 
+    /// `ensure`, for a method of `owner`, whose type has the dimensions that
+    /// the instance takes hidden.
+    fn ensure_method(&mut self, base: &str, args: &[Type], owner: &Type) -> Method {
+        let symbol = self.ensure(base, args);
+        let instance = if args.is_empty() { None } else { self.session.instance(base, args) };
+        let dims = instance.map_or_else(Vec::new, |(function, context, substitutions, hidden)| {
+            let template = context.typed.self_type_of(function).expect("a method has a `Self` type");
+            let found = paco_mir::dims::bind(&paco_types::substitute_generics(template, &substitutions), owner);
+            hidden.iter().map(|name| found.get(name).cloned().unwrap_or(Type::Dim(Dim::Dyn))).collect()
+        });
+        Method { symbol, dims }
+    }
+
     fn pending_insert(&mut self, name: String, body: Body) {
         if self.lowered.insert(name.clone()) {
             self.pending.push((name, body));
@@ -887,7 +901,8 @@ impl SessionHost<'_, '_, '_> {
 }
 
 impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
-    fn method(&mut self, owner: &Type, method: &str) -> Option<String> {
+    fn method(&mut self, named: &Type, method: &str) -> Option<Method> {
+        let owner = &paco_types::erase_symbolic(named);
         let (name, args) = match owner {
             Type::Struct(name, args) | Type::Enum(name, args) => (name.clone(), args.clone()),
             _ => return None,
@@ -897,7 +912,7 @@ impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
             ["Differentiable", "Pullback", "Add"].iter().find_map(|name| impls.named_method(owner, name, method))
         });
         if let Some((symbol, args)) = block {
-            return Some(self.ensure(&symbol, &args));
+            return Some(self.ensure_method(&symbol, &args, named));
         }
         let declared = self.session.contexts.iter().find_map(|context| {
             let prefix = if context.qualifier.is_empty() { &context.symbol_prefix } else { &context.qualifier };
@@ -911,7 +926,7 @@ impl paco_mir::autodiff::Host for SessionHost<'_, '_, '_> {
                 })?;
             Some(resolve_key(prefix, &format!("{local}::{method}")))
         })?;
-        Some(self.ensure(&declared, &args))
+        Some(self.ensure_method(&declared, &args, named))
     }
 
     fn derivative(&mut self, function: &str) -> Option<String> {
