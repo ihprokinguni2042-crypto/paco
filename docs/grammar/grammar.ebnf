@@ -371,7 +371,7 @@ BlockLikeExpr = BlockExpr | IfExpr | MatchExpr | WhileExpr | ForExpr
 
 (* let x = 10;      let mut y: i64 = 20;
    let (a, b) = pair;   let Some(v) = opt; *)
-LetStmt = "let" [ "mut" ] Pattern [ ":" Type ] [ "=" Expr ] ";" ;
+LetStmt = "let" [ "mut" ] Pattern [ ":" Type ] "=" Expr ";" ;
 
 ExprStmt = Expr ";" ;
 ```

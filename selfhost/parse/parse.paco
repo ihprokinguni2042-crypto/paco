@@ -1090,7 +1090,12 @@ struct Parser {
         let mutable = self.matches(lex::TokenKind::Mut);
         let pattern = self.pattern()?;
         let ty = if self.matches(lex::TokenKind::Colon) { Some(self.ty()?) } else { None };
-        let value = if self.matches(lex::TokenKind::Equal) { Some(self.expr()?) } else { None };
+        let value = if self.matches(lex::TokenKind::Equal) {
+            Some(self.expr()?)
+        } else {
+            self.error_here("PACO-E0112", "expected `=` and a value: a `let` gives its variable one");
+            None
+        };
         self.expect_semicolon();
         Ok(ast::LetStmt { mutable, pattern, ty, value, span: self.span_from(start) })
     }

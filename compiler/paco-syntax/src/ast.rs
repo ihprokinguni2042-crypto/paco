@@ -529,6 +529,7 @@ pub struct LetStmt {
     pub mutable: bool,
     pub pattern: Pat,
     pub ty: Option<Ty>,
+    /// `None` only after a reported error.
     pub value: Option<Expr>,
     pub span: Span,
 }

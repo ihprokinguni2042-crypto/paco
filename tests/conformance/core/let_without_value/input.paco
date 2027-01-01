@@ -1,0 +1,5 @@
+fn main() {
+    let total;
+    let count: i64;
+    print(1);
+}
