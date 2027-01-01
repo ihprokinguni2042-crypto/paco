@@ -506,8 +506,24 @@ before borrowing exists in the language at all.
   or exactly one mutable loan.
 - A loan is invalidated when its lifetime ends.
 
-The check is implemented as a flow-sensitive analysis on the AST's lexical
-structure. The borrow checker emits the numbered ownership and borrowing
+The check walks the AST in the order the program runs, with the loans that each
+local holds. Where paths meet, a local holds the loans of all of them. A loan
+conflicts only while it is in use: when some path from that point uses the local
+that holds it. `liveness.rs` answers that, before the walk:
+
+- The control-flow graph has no data structure of its own. Paco jumps only with
+  `return`, `break` and `continue`, so its edges are those of the tree: one walk
+  from the end of the body to its start follows them, and a jump takes what is
+  used at its target.
+- A loop takes what its next turn uses, so the body is walked again until no
+  loop finds more. So does a closure, which may be called again.
+- The answer is kept for the start of each statement and branch, and for the end
+  of each block. Within a statement, the value of an operand that has run is in
+  use until the others have.
+- A value whose drop runs a `drop` method uses its loans until its scope ends,
+  because every way out of it, a panic or a cancelled task included, drops it.
+
+The borrow checker emits the numbered ownership and borrowing
 diagnostics listed in AGENTS.md §5 (`PACO-E0501`–`PACO-E0505`,
 `PACO-E0601`–`PACO-E0608`).
 
@@ -528,9 +544,9 @@ two design rules:
   *the exact `'a` annotation to paste*. The user confirms; the user does not
   reason about lifetimes from scratch.
 
-The first viable implementation should match Rust's NLL (non-lexical lifetimes)
-in expressive power, then layer additional heuristics on top (struct lifetime
-elision rules, deeper inference through trait objects). Per
+The liveness of §12.2 gives a loan the extent it has in Rust's NLL (non-lexical
+lifetimes): it ends at its last use on each path. Additional heuristics go on top
+(struct lifetime elision rules, deeper inference through trait objects). Per
 [RFC 0001, ownership and borrowing](https://github.com/pacolang/rfcs/blob/main/text/0001-ownership-and-borrowing.md), the
 escalation order is: explicit checking first, inference heuristics second.
 

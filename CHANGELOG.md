@@ -160,6 +160,14 @@ prints it.
 
 ### Fixed
 
+- A value can be moved or changed in a branch that returns, breaks or continues, when a
+  borrow of it is used only after the branch. It was `PACO-E0606` or `PACO-E0607`
+  ([#573](https://github.com/pacolang/paco/issues/573)).
+- A `break`, `continue`, `return` or `?` can't leave a block while a variable outside it
+  borrows one of the block's: what used the variable next, or its `drop`, read freed
+  memory. It is `PACO-E0602` ([#720](https://github.com/pacolang/paco/issues/720)).
+- In `(view, { text = "x"; 1 })`, the block can't change what `view` borrows: the tuple
+  read freed memory ([#720](https://github.com/pacolang/paco/issues/720)).
 - A `#[test]` or `#[bench]` function with the wrong signature is reported at the function, in
   its own file. The error pointed into `<paco test main>`, a file the compiler makes
   ([#625](https://github.com/pacolang/paco/issues/625)).
