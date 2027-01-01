@@ -1,0 +1,36 @@
+module main;
+
+const STEP: i64 = 20;
+const BASE: i64 = STEP * 2;
+
+#[derivable(derive_answer)]
+trait Answer {
+    fn answer(&self) -> i64;
+}
+
+comptime fn derive_answer(T: type) -> Code {
+    let value = BASE + Offset::TWO;
+    quote {
+        methods #(T) {
+            fn answer(&self) -> i64 {
+                #(value)
+            }
+        }
+    }
+}
+
+struct Offset {
+    const TWO: i64 = 2;
+}
+
+#[derive(Answer, Eq)]
+struct Question {
+    id: i64,
+}
+
+const SAME: bool = comptime { Question { id: 1 } == Question { id: 1 } };
+
+fn main() {
+    print(Question { id: 1 }.answer());
+    print(SAME);
+}

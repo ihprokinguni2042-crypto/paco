@@ -1,0 +1,6 @@
+error[PACO-E0334] input.paco:14:5: `Position` has no `eq` method; this operator requires one
+  note: a derive runs this code, before what `#[derive(..)]` writes for `Position` exists: it can only call methods written by hand
+error[PACO-E0334] input.paco:18:5: `(Position, i64)` cannot be compared: it does not satisfy `Eq`
+  note: its element `Position` does not: it has no method `eq`
+  note: a derive runs this code, before what `#[derive(..)]` writes for `Position` exists: it can only call methods written by hand
+
