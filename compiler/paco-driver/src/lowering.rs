@@ -722,12 +722,20 @@ pub(crate) fn lower_evaluating_comptime(
     output: &mut ComptimeOutput,
 ) -> Result<Lowered, ()> {
     let source_text = test_assert_source_text(modules, sources);
-    let evaluation = Session::with_source_text(contexts, layouts, Profile::Debug, source_text.clone());
-    let first = evaluation.lower_program();
     let outline = |session: &Session<'_, '_>, mut lowered: Lowered| {
         lowered.outline = bodies::is_planned().then(|| session.outline(&lowered.bodies)).flatten();
         lowered
     };
+    if profile != Profile::Debug && !has_comptime(modules) {
+        let session = Session::with_source_text(contexts, layouts, profile, source_text.clone());
+        let lowered = session.lower_program();
+        // The lowered program has the last word, as the search goes by names.
+        if !session.instantiations.has_comptime_sites() {
+            return finish(&session, outline(&session, lowered), layouts, externs, reporter);
+        }
+    }
+    let evaluation = Session::with_source_text(contexts, layouts, Profile::Debug, source_text.clone());
+    let first = evaluation.lower_program();
     if !evaluation.instantiations.has_comptime_sites() {
         return if profile == Profile::Debug {
             let first = outline(&evaluation, first);

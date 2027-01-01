@@ -36,6 +36,9 @@ prints it.
 - Printing a float, or making a string of it, is 25 times as fast. The digits are the same,
   except the last one of a few `f32`, which is now the closest: `-1408204.3`, not
   `-1408204.2` ([#739](https://github.com/pacolang/paco/issues/739)).
+- `paco check` checks a program with compile-time code once, not twice. One with 1,000
+  functions takes 222 ms in place of 350
+  ([#743](https://github.com/pacolang/paco/issues/743)).
 - The first development build of a program generates its machine code on every core. One
   with 1,000 functions takes 430 ms in place of 606
   ([#744](https://github.com/pacolang/paco/issues/744)).

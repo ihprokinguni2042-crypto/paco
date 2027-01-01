@@ -689,7 +689,8 @@ pub fn explain_in(registry: &str, code: &str) -> Result<String, String> {
 /// `paco shapes`: the type of every `let` with dimensions in `file`, and
 /// where each dimension name in it was bound.
 fn shapes_file(file: PathBuf) -> Result<DriverOutput, String> {
-    let CheckedProgram { sources, module, mut reporter, discovered, prelude, .. } = check_program(file)?;
+    let CheckedProgram { sources, module, mut reporter, discovered, prelude, .. } =
+        check_program(file, Through::Types)?;
     if reporter.has_errors() {
         return Err(emit(&reporter, &sources));
     }
@@ -866,24 +867,15 @@ struct ModuleContext<'a> {
 /// lowering would instead fail later, as an internal error naming whichever
 /// prelude method the program needed first. Its warnings are the standard
 /// library's, not the program's to act on, and stay unreported.
-fn check_prelude_module<'a>(
-    prelude_module: &'a Module,
-    reporter: &mut Reporter,
-) -> Result<(paco_types::TypedModule<'a>, paco_borrow::DropPlan<'a>, paco_mir::TypeRegistry<'a>), ()> {
+fn check_prelude_module<'a>(prelude_module: &'a Module, reporter: &mut Reporter) -> Result<CheckedModule<'a>, ()> {
     let mut prelude_reporter = Reporter::new();
-    let checked =
-        paco_types::infer_module_with_imports(prelude_module, &[], &mut prelude_reporter).ok().and_then(|typed| {
-            let drops =
-                paco_borrow::analyze_typed_module(prelude_module, &[], Some(&typed), &mut prelude_reporter).ok()?;
-            Some((typed, drops))
-        });
+    let checked = check_module(prelude_module, &[], &mut prelude_reporter);
     for diagnostic in prelude_reporter.diagnostics() {
         if diagnostic.severity() == Severity::Error {
             reporter.push(diagnostic.clone());
         }
     }
-    let (typed, drops) = checked.ok_or(())?;
-    Ok((typed, drops, paco_mir::TypeRegistry::from_module_with_imports(prelude_module, &[]).with_own_qualifier("core")))
+    checked.map_err(|_| ())
 }
 
 /// A function/method is "generic" (needs `generic-function-codegen`'s
@@ -2481,16 +2473,15 @@ fn compile_parsed_module(
     layout_imports.extend(discovered.iter().map(|file| (file.qualifier.clone(), &file.module)));
     let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(&module, &layout_imports);
     let mut externs = program_extern_signatures(&module, &discovered, &layouts);
-    let mut module_contexts = module_contexts(&module, checked, &imports, &discovered, prelude.as_ref(), &mut reporter)
-        .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
+    let checked = check_modules(&module, checked, imports, &discovered, prelude.as_ref(), &mut reporter)
+        .map_err(|()| emit_with_hints(&mut reporter, &sources))?;
+    let mut module_contexts = module_contexts(checked, &discovered);
     if release {
         refuse_todos(&mut reporter, &sources)?;
     }
     label_origins(&mut module_contexts, &sources);
     layouts.set_impls(module_contexts[0].registry.shared_impls());
-    let mut modules: Vec<&Module> = vec![&module];
-    modules.extend(discovered.iter().map(|file| &file.module));
-    modules.extend(prelude.as_ref());
+    let modules = every_module(&module, &discovered, prelude.as_ref());
     let last = bodies::plan();
     let lowered = match last.as_ref().and_then(|(kept, changed)| Some((kept.plan()?, changed))) {
         Some((plan, changed)) => {
@@ -2884,84 +2875,76 @@ fn label_origins(contexts: &mut [ModuleContext<'_>], sources: &SourceMap) {
     }
 }
 
-/// Type- and borrow-checks every discovered module and the prelude, for
-/// lowering with the entry module, which is `checked`.
-fn module_contexts<'a>(
+/// A module that passed the type and borrow checks.
+struct Checked<'a> {
+    module: &'a Module,
+    imports: Vec<(String, &'a Module)>,
+    typed: paco_types::TypedModule<'a>,
+    drops: paco_borrow::DropPlan<'a>,
+}
+
+/// Type- and borrow-checks every discovered module and the prelude. The result
+/// has the entry module, which is `checked`, before them.
+fn check_modules<'a>(
     module: &'a Module,
     (typed, drops): CheckedModule<'a>,
-    imports: &[(String, &'a Module)],
+    imports: Vec<(String, &'a Module)>,
     discovered: &'a [DiscoveredFile],
     prelude: Option<&'a Module>,
     reporter: &mut Reporter,
-) -> Result<Vec<ModuleContext<'a>>, ()> {
-    let root_symbol = module.name.as_ref().map(|decl| decl.name.clone()).unwrap_or_else(|| "root".to_string());
-    let others = discovered.iter().map(|file| (&file.module, file.qualifier.as_str()));
-    let global_symbols = paco_mir::program_symbols((module, &root_symbol), others);
-    let registry = paco_mir::TypeRegistry::from_module_with_imports(module, imports)
-        .with_own_qualifier(&root_symbol)
-        .with_global_symbols(global_symbols.clone());
-    let mut contexts = vec![ModuleContext {
-        module,
-        qualifier: String::new(),
-        symbol_prefix: root_symbol,
-        typed,
-        registry,
-        drops,
-        is_std: false,
-    }];
-    let mut context_imports = vec![imports.to_vec()];
+) -> Result<Vec<Checked<'a>>, ()> {
+    let mut checked = vec![Checked { module, imports, typed, drops }];
     for discovered_file in discovered {
-        let mut file_imports = visible_imports(&discovered_file.module, discovered);
+        let module = &discovered_file.module;
+        let mut imports = visible_imports(module, discovered);
         if discovered_file.qualifier != "core"
             && let Some(prelude_module) = prelude
         {
-            file_imports.push((String::new(), prelude_module));
+            imports.push((String::new(), prelude_module));
         }
-        let typed =
-            paco_types::infer_module_with_imports(&discovered_file.module, &file_imports, reporter).map_err(|_| ())?;
-        let drops = paco_borrow::analyze_typed_module(&discovered_file.module, &file_imports, Some(&typed), reporter)
-            .map_err(|_| ())?;
-        let registry = paco_mir::TypeRegistry::from_module_with_imports(&discovered_file.module, &file_imports)
-            .with_own_qualifier(&discovered_file.qualifier)
-            .with_global_symbols(global_symbols.clone());
-        contexts.push(ModuleContext {
-            module: &discovered_file.module,
-            qualifier: discovered_file.qualifier.clone(),
-            symbol_prefix: discovered_file.qualifier.clone(),
-            typed,
-            registry,
-            drops,
-            is_std: discovered_file.is_std,
-        });
-        context_imports.push(file_imports);
+        let (typed, drops) = check_module(module, &imports, reporter).map_err(|_| ())?;
+        checked.push(Checked { module, imports, typed, drops });
     }
     if !discovered.iter().any(|discovered_file| discovered_file.qualifier == "core")
-        && let Some(prelude_module) = prelude
+        && let Some(module) = prelude
     {
-        let (typed, drops, registry) = check_prelude_module(prelude_module, reporter)?;
-        contexts.push(ModuleContext {
-            module: prelude_module,
-            qualifier: String::new(),
-            symbol_prefix: "core".to_string(),
-            typed,
-            registry: registry.with_global_symbols(global_symbols),
-            drops,
-            is_std: true,
-        });
-        context_imports.push(Vec::new());
+        let (typed, drops) = check_prelude_module(module, reporter)?;
+        checked.push(Checked { module, imports: Vec::new(), typed, drops });
     }
-    share_impls(&mut contexts);
-    let tasks: Vec<_> = contexts
+    let tasks: Vec<_> = checked
         .iter()
-        .zip(context_imports)
-        .map(|(context, imports)| paco_borrow::TaskModule {
-            module: context.module,
-            imports,
-            tasks: context.drops.tasks(),
+        .map(|checked| paco_borrow::TaskModule {
+            module: checked.module,
+            imports: checked.imports.clone(),
+            tasks: checked.drops.tasks(),
         })
         .collect();
     let links = paco_borrow::check_task_needs(&tasks, reporter);
-    if !bodies::checked(&links, reporter) || reporter.has_errors() { Err(()) } else { Ok(contexts) }
+    if !bodies::checked(&links, reporter) || reporter.has_errors() { Err(()) } else { Ok(checked) }
+}
+
+/// What lowering needs to know about each module that [`check_modules`] gives.
+fn module_contexts<'a>(checked: Vec<Checked<'a>>, discovered: &[DiscoveredFile]) -> Vec<ModuleContext<'a>> {
+    let entry = checked[0].module;
+    let root_symbol = entry.name.as_ref().map_or_else(|| "root".to_string(), |decl| decl.name.clone());
+    let others = discovered.iter().map(|file| (&file.module, file.qualifier.as_str()));
+    let global_symbols = paco_mir::program_symbols((entry, &root_symbol), others);
+    // The prelude comes last, and is the one that no file was discovered for.
+    let places = std::iter::once((String::new(), root_symbol, false))
+        .chain(discovered.iter().map(|file| (file.qualifier.clone(), file.qualifier.clone(), file.is_std)))
+        .chain(std::iter::once((String::new(), "core".to_string(), true)));
+    let mut contexts: Vec<_> = checked
+        .into_iter()
+        .zip(places)
+        .map(|(Checked { module, imports, typed, drops }, (qualifier, symbol_prefix, is_std))| {
+            let registry = paco_mir::TypeRegistry::from_module_with_imports(module, &imports)
+                .with_own_qualifier(&symbol_prefix)
+                .with_global_symbols(global_symbols.clone());
+            ModuleContext { module, qualifier, symbol_prefix, typed, registry, drops, is_std }
+        })
+        .collect();
+    share_impls(&mut contexts);
+    contexts
 }
 
 /// Lets every module's lowering reach the qualified blocks of all of them.
@@ -3022,7 +3005,7 @@ fn check_file(file: PathBuf) -> Result<DriverOutput, String> {
     let name = file.clone();
     reported(&name, key, || {
         CHECKED_INPUTS.take();
-        let check = || check_program(file.clone()).and_then(|program| finish_check(program, Through::Check));
+        let check = || check_program(file.clone(), Through::Check).and_then(finish_check);
         let result = match build_cache() {
             Some(cache) => bodies::skipping(&cache, &file, &bodies_key(), check),
             None => check(),
@@ -3038,13 +3021,13 @@ const SOURCE_NAME: &str = "/paco-source/source.paco";
 /// `paco check` on text in memory, for the fuzz targets (`compiler/fuzz`): what
 /// it printed, or the errors as text.
 pub fn check_source(source: &str) -> Result<DriverOutput, String> {
-    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Through::Check)
+    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None, Through::Check)?)
 }
 
 /// `check_source`, then the lowering of the whole program to MIR as a build
 /// does it, which also evaluates every constant.
 pub fn lower_source(source: &str, profile: paco_mir::Profile) -> Result<DriverOutput, String> {
-    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Through::Mir(profile))
+    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None, Through::Mir(profile))?)
 }
 
 /// `lower_source` for a debug build, then the machine code of the whole
@@ -3054,12 +3037,15 @@ pub fn lower_source(source: &str, profile: paco_mir::Profile) -> Result<DriverOu
 /// When Cranelift refuses the code generated for it, which is a bug of the
 /// compiler and not of the program.
 pub fn codegen_source(source: &str) -> Result<DriverOutput, String> {
-    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None)?, Through::Object)
+    finish_check(check_text(source.to_string(), PathBuf::from(SOURCE_NAME), None, Through::Object)?)
 }
 
-/// How far `finish_check` takes a program.
+/// How far the check of a program goes.
 #[derive(Clone, Copy, PartialEq)]
 enum Through {
+    /// The type and borrow checks.
+    Types,
+    /// Also the compile-time code, when the program has any.
     Check,
     Mir(paco_mir::Profile),
     Object,
@@ -3095,58 +3081,78 @@ fn can_check_without_bodies(
     bodies::is_same(modules.into_iter(), project_files)
 }
 
-/// The part of `paco check` after the type and borrow checks.
-fn finish_check(mut program: CheckedProgram, through: Through) -> Result<DriverOutput, String> {
-    evaluate_comptime(&mut program, through).map_err(|()| emit(&program.reporter, &program.sources))?;
+/// The output of a check that found no error.
+fn finish_check(program: CheckedProgram) -> Result<DriverOutput, String> {
     let CheckedProgram { sources, reporter, output, .. } = program;
     reject_warnings(&reporter, &sources)?;
     let stderr = if reporter.diagnostics().is_empty() { output.stderr } else { emit(&reporter, &sources) };
     Ok(DriverOutput { stdout: output.stdout, stderr })
 }
 
-/// Evaluates the program's compile-time code when it has any, and reports what
-/// is wrong with it. Past `Through::Check` it lowers every program.
-fn evaluate_comptime(program: &mut CheckedProgram, through: Through) -> Result<(), ()> {
+/// Evaluates the compile-time code of an analysed program when it has any, and
+/// reports what is wrong with it.
+fn evaluate_comptime(program: &mut CheckedProgram) -> Result<(), ()> {
     let CheckedProgram { sources, module, reporter, discovered, prelude, output } = program;
-    let (sources, module, discovered) = (&*sources, &*module, &*discovered);
-    let mut modules: Vec<&Module> = vec![module];
-    modules.extend(discovered.iter().map(|file| &file.module));
-    modules.extend(prelude.as_ref());
-    if !reporter.has_errors() && (through != Through::Check || lowers_in_check(&modules)) {
-        if bodies::needs_every_body() {
-            return Err(());
+    let (module, discovered, prelude) = (&*module, &*discovered, prelude.as_ref());
+    let modules = every_module(module, discovered, prelude);
+    if !lowers_in_check(&modules) {
+        return Ok(());
+    }
+    let mut imports = visible_imports(module, discovered);
+    imports.extend(prelude.map(|prelude| (String::new(), prelude)));
+    let checked = run_check_pipeline(module, &imports, reporter).map_err(|_| ())?;
+    let checked = check_modules(module, checked, imports, discovered, prelude, reporter)?;
+    lower_checked(checked, discovered, &modules, Through::Check, sources, reporter, output)
+}
+
+fn every_module<'a>(
+    module: &'a Module,
+    discovered: &'a [DiscoveredFile],
+    prelude: Option<&'a Module>,
+) -> Vec<&'a Module> {
+    std::iter::once(module).chain(discovered.iter().map(|file| &file.module)).chain(prelude).collect()
+}
+
+/// Lowers a program that [`check_modules`] accepted, which evaluates its
+/// compile-time code, and reports what is wrong with it.
+fn lower_checked(
+    checked: Vec<Checked<'_>>,
+    discovered: &[DiscoveredFile],
+    modules: &[&Module],
+    through: Through,
+    sources: &SourceMap,
+    reporter: &mut Reporter,
+    output: &mut lowering::ComptimeOutput,
+) -> Result<(), ()> {
+    if bodies::needs_every_body() {
+        return Err(());
+    }
+    let module = checked[0].module;
+    let mut layout_imports = checked[0].imports.clone();
+    layout_imports.extend(discovered.iter().map(|file| (file.qualifier.clone(), &file.module)));
+    let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(module, &layout_imports);
+    let mut externs = program_extern_signatures(module, discovered, &layouts);
+    let mut contexts = module_contexts(checked, discovered);
+    label_origins(&mut contexts, sources);
+    layouts.set_impls(contexts[0].registry.shared_impls());
+    let lowered = lowering::lower_evaluating_comptime(
+        &contexts,
+        &layouts,
+        &externs,
+        modules,
+        sources,
+        if let Through::Mir(profile) = through { profile } else { paco_mir::Profile::Debug },
+        reporter,
+        output,
+    )?;
+    if matches!(through, Through::Mir(_) | Through::Object) {
+        let mut bodies = lowered.bodies;
+        if lowered.differentiated {
+            externs.extend(paco_mir::autodiff::runtime_externs());
         }
-        let mut imports = visible_imports(module, discovered);
-        imports.extend(prelude.as_ref().map(|prelude| (String::new(), prelude)));
-        let mut layout_imports = imports.clone();
-        layout_imports.extend(discovered.iter().map(|file| (file.qualifier.clone(), &file.module)));
-        let mut layouts = paco_mir::TypeLayouts::from_module_with_imports(module, &layout_imports);
-        let mut externs = program_extern_signatures(module, discovered, &layouts);
-        let checked = run_check_pipeline(module, &imports, reporter).map_err(|_| ())?;
-        let mut contexts =
-            module_contexts(module, checked, &imports, discovered, prelude.as_ref(), reporter).map_err(|_| ())?;
-        label_origins(&mut contexts, sources);
-        layouts.set_impls(contexts[0].registry.shared_impls());
-        let lowered = lowering::lower_evaluating_comptime(
-            &contexts,
-            &layouts,
-            &externs,
-            &modules,
-            sources,
-            if let Through::Mir(profile) = through { profile } else { paco_mir::Profile::Debug },
-            reporter,
-            output,
-        )
-        .map_err(|_| ())?;
-        if through != Through::Check {
-            let mut bodies = lowered.bodies;
-            if lowered.differentiated {
-                externs.extend(paco_mir::autodiff::runtime_externs());
-            }
-            prepare_bodies(&mut bodies, &mut externs, &layouts, None);
-            if through == Through::Object {
-                generate(&bodies, &externs, &layouts, sources).unwrap_or_else(|error| panic!("codegen error: {error}"));
-            }
+        prepare_bodies(&mut bodies, &mut externs, &layouts, None);
+        if through == Through::Object {
+            generate(&bodies, &externs, &layouts, sources).unwrap_or_else(|error| panic!("codegen error: {error}"));
         }
     }
     Ok(())
@@ -3273,8 +3279,8 @@ struct CheckedProgram {
     output: lowering::ComptimeOutput,
 }
 
-fn check_program(file: PathBuf) -> Result<CheckedProgram, String> {
-    check_program_at(file, None)
+fn check_program(file: PathBuf, through: Through) -> Result<CheckedProgram, String> {
+    check_program_at(file, None, through)
 }
 
 /// Like `check_program`, but lets the caller override the directory a
@@ -3289,13 +3295,22 @@ fn check_program(file: PathBuf) -> Result<CheckedProgram, String> {
 /// gets. `src/<name>_test.paco`'s colocated mode does not need this: it
 /// passes `None` and instead merges into the production module before
 /// calling `check_parsed_module` (see `merge_test_items`).
-fn check_program_at(file: PathBuf, use_resolution_dir: Option<PathBuf>) -> Result<CheckedProgram, String> {
+fn check_program_at(
+    file: PathBuf,
+    use_resolution_dir: Option<PathBuf>,
+    through: Through,
+) -> Result<CheckedProgram, String> {
     let source = fs::read_to_string(&file).map_err(|error| format!("failed to read `{}`: {error}", file.display()))?;
-    check_text(source, file, use_resolution_dir)
+    check_text(source, file, use_resolution_dir, through)
 }
 
 /// `check_program_at` for text already in memory, with `file` as its name.
-fn check_text(source: String, file: PathBuf, use_resolution_dir: Option<PathBuf>) -> Result<CheckedProgram, String> {
+fn check_text(
+    source: String,
+    file: PathBuf,
+    use_resolution_dir: Option<PathBuf>,
+    through: Through,
+) -> Result<CheckedProgram, String> {
     let mut sources = SourceMap::new();
     let file_id = sources.add_file(file.display().to_string(), source);
     let source = sources.source(file_id).unwrap_or("");
@@ -3323,7 +3338,7 @@ fn check_text(source: String, file: PathBuf, use_resolution_dir: Option<PathBuf>
     add_bencher(&mut module, &mut sources, &mut reporter)?;
     let (module, heads) = merge_project_siblings(&file, module, heads, &mut sources, &mut reporter)?;
 
-    check_parsed_module(module, heads, &file, sources, reporter, use_resolution_dir)
+    check_parsed_module(module, heads, &file, sources, reporter, use_resolution_dir, through)
 }
 
 /// Runs the resolve → prelude → type-check → borrow-check pipeline
@@ -3333,9 +3348,7 @@ fn check_text(source: String, file: PathBuf, use_resolution_dir: Option<PathBuf>
 /// what lets a driver-constructed module — e.g. a colocated
 /// `_test.paco` file's items merged into its production module via
 /// `merge_test_items` — run through the exact same checks as
-/// hand-written code, mirroring how `expand_derives_with_output` already
-/// reassigns its own generated-item result into `module` before
-/// typecheck.
+/// hand-written code.
 fn check_parsed_module(
     module: Module,
     qualified_heads: Vec<(String, Span)>,
@@ -3343,6 +3356,7 @@ fn check_parsed_module(
     mut sources: SourceMap,
     mut reporter: Reporter,
     use_resolution_dir: Option<PathBuf>,
+    through: Through,
 ) -> Result<CheckedProgram, String> {
     let entry_dir =
         use_resolution_dir.unwrap_or_else(|| file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
@@ -3365,49 +3379,33 @@ fn check_parsed_module(
     }
     resolve_array_lengths(&mut module, &mut discovered);
     reporter.write_names(unique_names(&mut module, &uses, &mut discovered, prelude.as_ref()));
-    let mut prelude_tasks = paco_borrow::TaskSummary::default();
-    if !discovered.iter().any(|discovered_file| discovered_file.qualifier == "core")
-        && let Some(prelude_module) = &prelude
-    {
-        match check_prelude_module(prelude_module, &mut reporter) {
-            Ok((_, drops, _)) => prelude_tasks = drops.tasks().clone(),
-            Err(()) => return Err(emit(&reporter, &sources)),
-        }
-    }
     let mut output = lowering::ComptimeOutput::default();
     expand_imported_derives(&mut discovered, prelude.as_ref(), &mut reporter, &mut output)
         .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
     let mut imports = visible_imports(&module, &discovered);
-    if let Some(prelude_module) = &prelude {
-        imports.push((String::new(), prelude_module));
-    }
-    let expanded = expand_derives_with_output(&module, &imports, &mut reporter, &mut output);
-    apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
-    let (module, tasks) = expanded.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
-    let mut summaries = vec![(&module, imports, tasks)];
-    for discovered_file in &discovered {
-        let mut file_imports = visible_imports(&discovered_file.module, &discovered);
-        if discovered_file.qualifier != "core"
-            && let Some(prelude_module) = &prelude
-        {
-            file_imports.push((String::new(), prelude_module));
+    imports.extend(prelude.as_ref().map(|prelude| (String::new(), prelude)));
+    let derived = derived_items(&module, &imports, &mut reporter, &mut output).map_err(|_| {
+        apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
+        emit_with_hints(&mut reporter, &sources)
+    })?;
+    module.items.extend(derived);
+    // The evaluation uses what the checks found out, which borrows the modules.
+    {
+        let checked = run_check_pipeline(&module, &imports, &mut reporter);
+        apply_tensor_missing_library_hint(&mut reporter, project.as_ref());
+        let checked = checked.map_err(|_| emit_with_hints(&mut reporter, &sources))?;
+        let checked = check_modules(&module, checked, imports, &discovered, prelude.as_ref(), &mut reporter)
+            .map_err(|()| emit_with_hints(&mut reporter, &sources))?;
+        let modules = every_module(&module, &discovered, prelude.as_ref());
+        let lowers = match through {
+            Through::Types => false,
+            Through::Check => lowers_in_check(&modules),
+            Through::Mir(_) | Through::Object => true,
+        };
+        if lowers {
+            lower_checked(checked, &discovered, &modules, through, &sources, &mut reporter, &mut output)
+                .map_err(|()| emit(&reporter, &sources))?;
         }
-        let typed = paco_types::infer_module_with_imports(&discovered_file.module, &file_imports, &mut reporter)
-            .map_err(|_| emit_with_hints(&mut reporter, &sources))?;
-        let tasks = paco_borrow::check_typed_module(&discovered_file.module, &file_imports, &typed, &mut reporter)
-            .map_err(|_| emit(&reporter, &sources))?;
-        summaries.push((&discovered_file.module, file_imports, tasks));
-    }
-    if let Some(prelude_module) = &prelude {
-        summaries.push((prelude_module, Vec::new(), prelude_tasks));
-    }
-    let tasks: Vec<_> = summaries
-        .iter()
-        .map(|(module, imports, tasks)| paco_borrow::TaskModule { module, imports: imports.clone(), tasks })
-        .collect();
-    let links = paco_borrow::check_task_needs(&tasks, &mut reporter);
-    if !bodies::checked(&links, &reporter) || reporter.has_errors() {
-        return Err(emit(&reporter, &sources));
     }
 
     Ok(CheckedProgram { sources, module, reporter, discovered, prelude, output })
@@ -3468,6 +3466,18 @@ fn run_check_pipeline<'a>(
 ) -> Result<CheckedModule<'a>, GeneratedItemError> {
     let resolve_names = resolve_names_from_imports(imports);
     paco_resolve::resolve_module_with_imports(module, &resolve_names, reporter).map_err(|_| GeneratedItemError)?;
+    check_module(module, imports, reporter)
+}
+
+/// The type and borrow checks of one module.
+fn check_module<'a>(
+    module: &'a Module,
+    imports: &[(String, &'a Module)],
+    reporter: &mut Reporter,
+) -> Result<CheckedModule<'a>, GeneratedItemError> {
+    #[cfg(test)]
+    check_count_tests::CHECKED
+        .with_borrow_mut(|checked| checked.push(module.name.as_ref().map(|decl| decl.name.clone())));
     let typed = paco_types::infer_module_with_imports(module, imports, reporter).map_err(|_| GeneratedItemError)?;
     let drops =
         paco_borrow::analyze_typed_module(module, imports, Some(&typed), reporter).map_err(|_| GeneratedItemError)?;
@@ -3507,8 +3517,10 @@ pub fn expand_derives(
     imports: &[(String, &Module)],
     reporter: &mut Reporter,
 ) -> Result<Module, GeneratedItemError> {
-    expand_derives_with_output(module, imports, reporter, &mut lowering::ComptimeOutput::default())
-        .map(|(expanded, _)| expanded)
+    let mut expanded = module.clone();
+    expanded.items.extend(derived_items(module, imports, reporter, &mut lowering::ComptimeOutput::default())?);
+    run_check_pipeline(&expanded, imports, reporter)?;
+    Ok(expanded)
 }
 
 struct DeriveRequest<'m> {
@@ -3537,18 +3549,6 @@ impl DeriveRequest<'_> {
             }
         }
     }
-}
-
-fn expand_derives_with_output(
-    module: &Module,
-    imports: &[(String, &Module)],
-    reporter: &mut Reporter,
-    output: &mut lowering::ComptimeOutput,
-) -> Result<(Module, paco_borrow::TaskSummary), GeneratedItemError> {
-    let mut expanded = module.clone();
-    expanded.items.extend(derived_items(module, imports, reporter, output)?);
-    let tasks = run_check_pipeline(&expanded, imports, reporter)?.1.tasks().clone();
-    Ok((expanded, tasks))
 }
 
 /// Adds to each imported module the items its `#[derive(..)]`s generate, before
@@ -5356,7 +5356,7 @@ mod test_file_visibility_tests {
         let test_file = dir.join("tests").join("amount_test.paco");
         fs::write(&test_file, "use amount;\n\nfn call_helper() -> i64 {\n    amount::private_helper()\n}\n").unwrap();
 
-        let error = match check_program_at(test_file, Some(dir.to_path_buf())) {
+        let error = match check_program_at(test_file, Some(dir.to_path_buf()), Through::Types) {
             Ok(_) => panic!("expected a visibility error, got success"),
             Err(error) => error,
         };
@@ -5388,7 +5388,7 @@ mod test_file_visibility_tests {
         .unwrap();
         let merged = merge_test_items(production_module, test_module);
 
-        match check_parsed_module(merged, heads, &production_file, sources, reporter, None) {
+        match check_parsed_module(merged, heads, &production_file, sources, reporter, None, Through::Types) {
             Ok(checked) => assert!(!checked.reporter.has_errors(), "colocated merge reported an error"),
             Err(error) => panic!("colocated test file should see the private function: {error}"),
         }
@@ -5417,7 +5417,7 @@ mod test_file_visibility_tests {
         )
         .unwrap();
         let merged = merge_test_items(production_module, test_module);
-        match check_parsed_module(merged, heads, &production_file, sources, reporter, None) {
+        match check_parsed_module(merged, heads, &production_file, sources, reporter, None, Through::Types) {
             Ok(checked) => assert!(!checked.reporter.has_errors(), "colocated merge reported an error"),
             Err(error) => panic!("colocated test file should see the private function: {error}"),
         }
@@ -5426,10 +5426,35 @@ mod test_file_visibility_tests {
         let tests_dir_file = dir.join("tests").join("amount_test.paco");
         fs::write(&tests_dir_file, "use amount;\n\nfn call_helper() -> i64 {\n    amount::private_helper()\n}\n")
             .unwrap();
-        let tests_dir_error = match check_program_at(tests_dir_file, Some(dir.to_path_buf())) {
+        let tests_dir_error = match check_program_at(tests_dir_file, Some(dir.to_path_buf()), Through::Types) {
             Ok(_) => panic!("expected a visibility error, got success"),
             Err(error) => error,
         };
         assert!(tests_dir_error.contains("PACO-E0333"), "{tests_dir_error}");
+    }
+}
+
+#[cfg(test)]
+mod check_count_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The name of each module this thread checked.
+        pub(super) static CHECKED: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn a_program_with_compile_time_code_is_checked_once() {
+        let source = "module source;\n\nuse stdlib::time;\n\nconst SECONDS: i64 = comptime { 3 + 4 };\n\n\
+                      fn main() {\n    time::sleep(time::Duration::seconds(SECONDS as u64));\n}\n";
+        for check in [check_source, |source: &str| lower_source(source, paco_mir::Profile::Release)] {
+            CHECKED.take();
+            check(source).unwrap();
+            let mut checked = CHECKED.take();
+            checked.sort();
+            // The prelude has no `module` line.
+            assert_eq!(checked, [None, Some("source".to_string()), Some("time".to_string())]);
+        }
     }
 }

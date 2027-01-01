@@ -267,7 +267,7 @@ fn check(
     if is_whole && !passes.found.has_errors() {
         passes.run(|reporter| {
             std::mem::swap(reporter, &mut program.reporter);
-            let _ = evaluate_comptime(&mut program, crate::Through::Check);
+            let _ = evaluate_comptime(&mut program);
             std::mem::swap(reporter, &mut program.reporter);
         });
     }
