@@ -1,0 +1,42 @@
+module main;
+
+trait Factory {
+    fn make() -> Self;
+    fn value(&self) -> i64;
+
+    fn get() -> i64 {
+        Self::make().value()
+    }
+
+    fn twice() -> i64 {
+        let value: i64 = Self::get();
+        value * 2
+    }
+}
+
+struct One {}
+
+methods One: Factory {
+    fn make() -> One {
+        One {}
+    }
+
+    fn value(&self) -> i64 {
+        1
+    }
+}
+
+fn read<T: Factory>(_marker: &T) -> i64 {
+    T::get()
+}
+
+fn read_twice<T: Factory>(_marker: &T) -> i64 {
+    let value: i64 = T::twice();
+    value
+}
+
+fn main() {
+    let one = One {};
+    print(read(&one));
+    print(read_twice(&one));
+}
