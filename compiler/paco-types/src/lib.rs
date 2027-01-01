@@ -3185,6 +3185,9 @@ impl Program {
                 Item::Struct(decl) => {
                     let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
                     let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    for ty in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
+                        self.ty_from_ast(ty, &env, reporter);
+                    }
                     self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
                         self.check_params_declared(&decl.generics, &method.generics, &env, reporter);
@@ -3193,6 +3196,9 @@ impl Program {
                 Item::Enum(decl) => {
                     let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
                     let env = self.self_env(&decl.generics, self_ty, &decl.assoc_types);
+                    for ty in decl.assoc_types.iter().filter_map(|assoc| assoc.default.as_ref()) {
+                        self.ty_from_ast(ty, &env, reporter);
+                    }
                     self.check_params_declared(&[], &decl.generics, &env, reporter);
                     for method in &decl.methods {
                         self.check_params_declared(&decl.generics, &method.generics, &env, reporter);

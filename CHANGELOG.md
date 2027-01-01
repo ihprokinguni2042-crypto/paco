@@ -176,6 +176,9 @@ prints it.
 - A method of a number, `bool` or `char` that returns a borrow of `self` gives the address
   of the value it was called on, and no longer that of a copy that is gone
   ([#734](https://github.com/pacolang/paco/issues/734)).
+- `type Tangent = Gradient;` in a `struct` or an `enum` is an error when there is no type
+  `Gradient`. The compiler stopped with an internal error, or said nothing
+  ([#728](https://github.com/pacolang/paco/issues/728)).
 - A value can be read while a generator from one of its `&self` methods is alive, as in
   `for x in reader.items() { print(reader.left); }`. It was `PACO-E0604`
   ([#815](https://github.com/pacolang/paco/issues/815)).
