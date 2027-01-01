@@ -57,6 +57,43 @@ fn a_frame_larger_than_the_guard_page_does_not_step_over_it() {
     }
 }
 
+/// Runs `binary` with a limit on the stack of its main thread: without one
+/// (`ulimit -s unlimited`), `main` has no end to report. A limit below 8 MiB
+/// that the system does not let it raise stays.
+fn with_limited_stack(binary: &Path) -> Command {
+    if cfg!(unix) {
+        let mut command = Command::new("sh");
+        command.args(["-c", "ulimit -s 8192 2>/dev/null; exec \"$0\""]).arg(binary);
+        command
+    } else {
+        Command::new(binary)
+    }
+}
+
+#[test]
+fn main_and_a_chosen_stack_report_their_overflow() {
+    let deep = "module main;\n\nuse stdlib::task;\n\nfn deep(n: i64) -> i64 {\n    let kept = [n, n + 1];\n    \
+                if n == 0 { return 0; }\n    let below = deep(n - 1);\n    below + kept[1] - kept[0]\n}\n\n";
+    let of_main = format!("{deep}fn main() {{\n    print(deep(100000000));\n}}\n");
+    let of_task =
+        format!("{deep}fn main() {{\n    let _ = task::with_stack(131072, move || deep(100000000)).join();\n}}\n");
+    let cases = [
+        (of_main, "fatal: stack overflow in main (stack size "),
+        (
+            of_task,
+            "fatal: stack overflow in a task (stack size 131072 bytes); raise the size given to task::with_stack",
+        ),
+    ];
+    for flags in crate::backend_flag_sets() {
+        for (source, message) in &cases {
+            let dir = tempfile::tempdir().unwrap();
+            let output = with_limited_stack(&build(dir.path(), source, flags)).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(message), "{flags:?}: {:?}: {stderr}", output.status);
+        }
+    }
+}
+
 #[test]
 fn paco_run_rejects_an_invalid_task_stack_size() {
     let dir = tempfile::tempdir().unwrap();

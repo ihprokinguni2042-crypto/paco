@@ -48,9 +48,6 @@ fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Holds the deepest tree the parser accepts in an unoptimised `pacoc`.
-const STACK_SIZE: &str = "268435456";
-
 /// Every `.paco` file under `root`, in path order.
 fn paco_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -100,7 +97,6 @@ fn difference(pacoc: &Path, command: &str, file: &Path, prelude: &Prelude) -> Op
     let output = Command::new(pacoc)
         .args([command, path])
         .args(prelude.files.iter().filter(|_| command == "types"))
-        .env("PACO_TASK_STACK", STACK_SIZE)
         .output()
         .expect("pacoc should run");
     let printed = [String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)];

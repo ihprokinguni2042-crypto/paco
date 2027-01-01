@@ -764,6 +764,7 @@ pub unsafe extern "C" fn paco_rt_main(argc: i32, argv: *const *const u8, _envp: 
     let args = unsafe { program_args(argc, argv) };
     let _ = ARGS.set(args);
     crate::paco_rt_init();
+    paco_runtime::watch_main_thread();
     // SAFETY: the program linked with this runtime defines `__paco_entry` as
     // its compiled entry point, taking nothing and returning `i64` (a test
     // build on Windows routes it to `paco_rt_no_program`, the same shape).

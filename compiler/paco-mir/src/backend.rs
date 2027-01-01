@@ -36,7 +36,7 @@ pub const PANIC_MESSAGES: [&str; 10] = [
 ];
 
 /// The builtins a call to which becomes a call to the runtime's `paco_<name>`.
-pub const RUNTIME_INTRINSICS: [&str; 81] = [
+pub const RUNTIME_INTRINSICS: [&str; 82] = [
     "string_len_bytes",
     "string_next_char_boundary",
     "string_char_at",
@@ -81,6 +81,7 @@ pub const RUNTIME_INTRINSICS: [&str; 81] = [
     "rt_scope_wait",
     "rt_scope_close",
     "rt_cancelled",
+    "rt_next_stack",
     "rt_wait_fd",
     "rt_exit",
     "rt_tcp_listen",

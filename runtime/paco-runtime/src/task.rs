@@ -153,8 +153,7 @@ where
 {
     let yielder = Arc::new(AtomicUsize::new(0));
     let slot = yielder.clone();
-    let stack = new_stack();
-    let frame = StackFrame::new(&stack);
+    let (stack, frame) = new_stack(crate::locals::with(|locals| locals.next_stack.take()));
     let coroutine = TaskCoroutine::with_stack(stack, move |yielder: &Yielder<(), ()>, ()| {
         let ptr = yielder as *const Yielder<(), ()> as *const ();
         slot.store(ptr as usize, Ordering::Release);
@@ -187,7 +186,7 @@ pub(crate) fn resume(task: &TaskRef) -> TaskPoll {
             let finished = guard.take();
             drop(guard);
             if let Some(Unfinished { coroutine, completion, .. }) = finished {
-                recycle_stack(coroutine.into_stack());
+                recycle_stack(coroutine.into_stack(), &task.stack);
                 completion.finish();
             }
             TaskPoll::Finished

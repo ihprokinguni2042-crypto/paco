@@ -133,8 +133,27 @@ fn main() {
   `timeout(d) =>` runs when none was ready for `d`.
 - When several arms are ready, one is chosen at random.
 
-A task's stack is fixed at 1 MiB, and overflowing it ends the program. Don't recurse
-without a bound; `PACO_TASK_STACK=<bytes>` changes the size.
+A task's stack is fixed at 1 MiB, and overflowing it, or that of `main`, ends the
+program. Don't recurse without a bound. Work that has to recurse deeper goes in a task
+with a stack of its own (`use stdlib::task`):
+
+```paco
+module main;
+
+use stdlib::task;
+
+fn depth(n: i64) -> i64 {
+    if n == 0 { 0 } else { depth(n - 1) + 1 }
+}
+
+fn main() {
+    let found = task::with_stack(67108864, move || depth(100000)).join();
+    print(found.unwrap_or(0));
+}
+```
+
+The size is address space: only the pages that the work reaches use memory.
+`PACO_TASK_STACK=<bytes>` changes the size of every other task.
 
 ## Shared state
 
