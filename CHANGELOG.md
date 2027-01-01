@@ -8,6 +8,11 @@ prints it.
 
 ## [Unreleased]
 
+### Removed
+
+- `paco doc`, which only said that it wasn't implemented. It is an unknown command now
+  ([#840](https://github.com/pacolang/paco/issues/840)).
+
 ### Changed
 
 - **Breaking:** `Hash` is `fn hash(&self, seed: u64) -> u64`. A type that writes its own

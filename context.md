@@ -77,4 +77,4 @@
 |---|---|
 | Does a large constant table need an immutable `static` with a stable address, rather than substitution at each use? | none yet |
 | Is Paco actually easy for a model to write? No measurement exists. | [#291](https://github.com/pacolang/paco/issues/291) |
-| What replaces the `paco doc` stub: how is a module's public API read without its source? | [#282](https://github.com/pacolang/paco/issues/282) |
+| How is a module's public API read without its source, now that there is no `paco doc` ([#840](https://github.com/pacolang/paco/issues/840))? | [#282](https://github.com/pacolang/paco/issues/282) |

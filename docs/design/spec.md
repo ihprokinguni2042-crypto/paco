@@ -2990,8 +2990,6 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
 - `--deny-warnings` — `paco check`, `build`, `run` and `test` print the warnings and
   fail when there is one, without making or running a program.
 - `paco --version` — the version the compiler, runtime and stdlib share.
-- `paco doc` — documentation from comments: planned, not yet implemented (the
-  subcommand says so; `context.md` tracks it as an open question).
 - **Decentralized dependencies**: a dependency is the URL of its source repository
   pinned to a version-control tag (semantic versioning). There is no central
   registry. The manifest is `paco.mod` with a lock file; external modules are
