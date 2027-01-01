@@ -28,6 +28,9 @@ fn main() {
 Call it inside `comptime { ... }`, which is an expression. An overflow or a panic there
 is a compile error.
 
+A literal in the block takes the type that the context expects of it, as in any other
+block: in `const MASK: u8 = comptime { 15 * 16 };`, the numbers are `u8`.
+
 ## Generating code
 
 The second is a function that reads a type and returns code. A trait names its function

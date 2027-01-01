@@ -156,6 +156,8 @@ prints it.
 
 ### Fixed
 
+- A `comptime` block has the type that its context expects: `const B: u64 = comptime { 3 + 4 };`
+  was a type mismatch ([#805](https://github.com/pacolang/paco/issues/805)).
 - A method of a block such as `methods<dim N> Holder<(Cells<N>, f32)>` gets the value of
   `N`. It got `-1` when `N` was only known at run time
   ([#796](https://github.com/pacolang/paco/issues/796)).
