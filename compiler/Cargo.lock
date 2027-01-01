@@ -741,7 +741,6 @@ name = "paco-borrow"
 version = "0.1.0-rc.1"
 dependencies = [
  "paco-diag",
- "paco-hir",
  "paco-resolve",
  "paco-span",
  "paco-syntax",
@@ -821,7 +820,6 @@ dependencies = [
  "paco-codegen-llvm",
  "paco-comptime",
  "paco-diag",
- "paco-hir",
  "paco-link",
  "paco-match",
  "paco-mir",
@@ -835,15 +833,6 @@ dependencies = [
  "tempfile",
  "toml",
  "twox-hash",
-]
-
-[[package]]
-name = "paco-hir"
-version = "0.1.0-rc.1"
-dependencies = [
- "paco-diag",
- "paco-span",
- "paco-syntax",
 ]
 
 [[package]]
@@ -881,7 +870,6 @@ dependencies = [
  "libm",
  "paco-borrow",
  "paco-diag",
- "paco-hir",
  "paco-resolve",
  "paco-span",
  "paco-syntax",
@@ -894,7 +882,6 @@ name = "paco-resolve"
 version = "0.1.0-rc.1"
 dependencies = [
  "paco-diag",
- "paco-hir",
  "paco-span",
  "paco-syntax",
 ]
@@ -953,7 +940,6 @@ name = "paco-types"
 version = "0.1.0-rc.1"
 dependencies = [
  "paco-diag",
- "paco-hir",
  "paco-match",
  "paco-resolve",
  "paco-span",

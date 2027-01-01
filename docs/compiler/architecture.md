@@ -17,7 +17,7 @@
   and the standard library.
 - **§3** is the top-level pipeline. Every other section refines one of its boxes.
 - **§4** is the crate layout — the physical realization of the pipeline in Rust.
-- **§5–§16** walk the pipeline phase by phase: lexer, parser, AST, HIR, name
+- **§5–§16** walk the pipeline phase by phase: lexer, parser, AST, derives, name
   resolution, type and trait check, pattern exhaustiveness, ownership and
   borrow check, the Paco IR, `comptime`, codegen, linking and the runtime ABI.
 - **§17–§19** cover the cross-cutting infrastructure: diagnostics, incremental
@@ -26,8 +26,8 @@
 - **§21** notes the architectural consequences of two later decisions.
 
 Conventions: **MUST**, **SHOULD**, **MAY** follow RFC 2119, matching
-`requirements.md`. The text uses *HIR* and *MIR* as short names for the two
-typed intermediate representations introduced in §10.
+`requirements.md`. The text uses *MIR* as the short name of the intermediate
+representation introduced in §13.
 
 ---
 
@@ -84,7 +84,7 @@ through the pipeline, only privileged module paths (`stdlib::…`).
 
 ## 3. Pipeline overview
 
-Source flows through the compiler in nine numbered stages. Each stage has a
+Source flows through the compiler in numbered stages. Each stage has a
 single responsibility, a typed input, and a typed output. No stage reaches
 backward.
 
@@ -95,22 +95,22 @@ backward.
   [1] Lexer ─────────────────► token stream  (with spans)
         │
         ▼
-  [2] Parser ────────────────► AST           (concrete syntax, with spans)
+  [2] Parser ────────────────► AST           (syntax, with spans and node numbers)
         │
         ▼
-  [3] AST lowering ──────────► HIR           (desugared, name-resolved)
+  [3] Derive expansion ──────► AST           (with the items the derives generate)
         │
         ▼
-  [4] Type & trait check ────► HIR + types   (every node carries a Ty)
+  [4] Name resolution ───────► AST           (rejects unknown names)
         │
         ▼
-  [5] Pattern exhaustiveness ► HIR + types   (annotated; rejects non-exhaustive)
+  [5] Type & trait check ────► AST + types   (and, per `match`, exhaustiveness)
         │
         ▼
-  [6] Ownership & borrow ────► HIR + types + borrows
-        │                       (lifetime inference; lints emitted)
+  [6] Ownership & borrow ────► AST + types + drop plan
+        │
         ▼
-  [7] HIR → MIR lowering ────► MIR (Paco IR) (CFG, SSA, explicit destructors)
+  [7] AST → MIR lowering ────► MIR (Paco IR) (CFG, explicit destructors)
         │
         ├─────────────────────► comptime evaluator (§14)
         │
@@ -130,21 +130,28 @@ stage may emit a `Diagnostic` (§17) without aborting the pipeline. The driver
 decides when accumulated errors force a halt (typically: after each stage, if
 any *error*-severity diagnostic was emitted).
 
-The architecture keeps **two** typed IRs (HIR and MIR) rather than one. The HIR
-preserves source structure for diagnostics and for the borrow checker (which
-benefits from named bindings and lexical scopes). The MIR is a linear CFG
-suitable for codegen and for the `comptime` interpreter. Lowering HIR → MIR is
-the point where implicit constructs — destructors, autoref, method dispatch —
-become explicit instructions.
+Stages 3 to 7 read the same tree, the AST. The driver prepares it once every
+module is parsed: an array length that names a constant becomes a number, and
+types with the same name in different modules get names that differ. A diagnostic
+still shows the name in the source. After that, each stage leaves what it found
+out in tables beside the tree, indexed by node (§6), and never changes the tree.
+Only stage 3 adds to it. To run the function of a derive, stage 3 takes the
+compile-time functions it needs through stages 4 to 7 first, and evaluates it
+(§14). The module goes through those stages later, with the items it got.
+
+The AST keeps the scopes of the source, which the diagnostics and the borrow
+checker need. The MIR is a linear CFG suitable for
+codegen and for the `comptime` interpreter. Lowering to it is the point where
+implicit constructs (destructors, autoref, method dispatch) become explicit
+instructions.
 
 ---
 
 ## 4. Crate layout
 
 The compiler is a Rust workspace. The split is by responsibility, not by phase:
-keeping `paco-parse` and `paco-lex` separate from `paco-hir` would couple them
-to the AST in a way that makes incremental work harder. The chosen granularity
-is "one crate per stable interface".
+the lexer, the parser and the AST are one crate, because the AST is what the
+others depend on. The chosen granularity is "one crate per stable interface".
 
 ```
 compiler/
@@ -169,12 +176,11 @@ compiler/
 │       ├── lex.rs             # lexer
 │       ├── ast.rs             # AST node types + visitors
 │       └── parse.rs           # parser with error recovery
-├── paco-hir/                  # HIR types + AST→HIR lowering + name resolution
-├── paco-resolve/              # module graph, scope tables, path resolution
-├── paco-types/                # Ty, type checker, trait solver, inference engine
+├── paco-resolve/              # unknown names, and which local each name is
 ├── paco-match/                # exhaustiveness and reachability for `match`
+├── paco-types/                # Ty, type checker, trait solver, inference engine
 ├── paco-borrow/               # ownership, borrow check, lifetime inference
-├── paco-mir/                  # Paco IR definition + HIR→MIR lowering
+├── paco-mir/                  # Paco IR definition + AST→MIR lowering
 ├── paco-comptime/             # `comptime` interpreter over MIR
 ├── paco-codegen-cranelift/    # MIR → Cranelift IR; dev builds
 ├── paco-codegen-llvm/         # MIR → LLVM IR via inkwell; release builds
@@ -186,8 +192,7 @@ Three rules govern this layout:
 
 - **Layered dependencies only.** Each crate may depend on crates listed above it
   in the diagram and on `paco-span` / `paco-diag` (which everyone uses), but
-  never on a crate below. `paco-hir` does not know about MIR; `paco-types` does
-  not know about codegen.
+  never on a crate below. `paco-types` does not know about MIR or codegen.
 - **Codegen crates are siblings, not subtypes.** They consume the same MIR and
   emit the artifacts their respective backends require. The driver picks one.
 - **`paco-driver` is the only crate that links a binary.** Everything else is a
@@ -285,6 +290,11 @@ are still token sequences. This is intentional — it keeps the parser one job
 (produce concrete syntax), and it keeps the AST cheap to construct in error
 paths where the rest of the pipeline will be skipped.
 
+**Sugar.** The parser itself writes some forms with others, and no later pass
+knows about them: `if let` is a `match` with a `_` arm, `while let` is a `loop`
+around a `match` that leaves in its `_` arm, and a `for` is a loop over a
+variable that the parser declares.
+
 **Visitor infrastructure.** `paco-syntax` exposes both an immutable visitor
 (`Visit`) and a folding visitor (`MutVisit`) generated by a small macro. Phases
 that only want to read (the formatter, doc generation) use `Visit`; phases that
@@ -292,54 +302,38 @@ rewrite (desugaring, attribute expansion) use `MutVisit`.
 
 ---
 
-## 8. HIR — High-level Intermediate Representation (`paco-hir`)
+## 8. Derive expansion (`paco-driver`)
 
-**Input:** AST + module graph from `paco-resolve`.
-**Output:** HIR — a typed-shape, name-resolved, desugared tree.
+**Input:** the AST of a module and of its imports.
+**Output:** the same AST, with the items that its `#[derive(...)]`s generate.
 
-The HIR is structurally similar to the AST but with four differences:
-
-1. **Names are resolved.** Every identifier reference carries a `DefId` (for
-   items) or a `BindingId` (for locals). The string is gone.
-2. **Desugaring is done.** `if let`, `while let`, `for x in xs`, the `?`
-   operator, range expressions, and method-call syntax all reduce to a smaller
-   core. Method calls become trait-resolved function calls at type-check time.
-3. **Implicit nodes become explicit.** Method receivers (`&self`, `&mut self`,
-   `self`) become regular parameters with explicit types. Receiverless
-   functions inside a `struct` block are not methods; they are associated
-   functions, resolved through the type's namespace.
-4. **Attributes are interpreted.** `#[derive(...)]` expands into trait
-   satisfactions to check; `#[test]`, `#[bench]`, `#[should_panic]` are recorded for
-   the test harness; `#[allow(name)]` silences a lint in the item it is on.
-
-The HIR is where the borrow checker (§12) does its work. Keeping lexical
-structure intact in HIR — rather than lowering straight to MIR — matters because
-borrow check is easier to express and to explain when scopes are visible.
+A trait says how to derive it with `#[derivable(fn_name)]`, where `fn_name` is a
+`comptime fn` of the trait's module. For each trait in a `#[derive(...)]`, the
+driver runs that function on the annotated type with the evaluator (§14) and
+adds the item it returns to the module. This runs before name resolution, so the
+later stages check generated code as they check any other.
 
 ---
 
 ## 9. Name resolution and the module graph (`paco-resolve`)
 
-Name resolution runs after parsing and before HIR construction. It owns three
-data structures:
+Loading the modules is the driver's work: it follows the `use` declarations from
+the entry file, and finds each path in `stdlib`, in the project, or in a
+dependency that `paco.mod` lists
+([RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md)). Modules that import each other are an error.
 
-- **The module graph.** A directed graph of modules built by walking `use`
-  declarations. Cycles are an error. The root is the compilation root (a
-  binary or library crate in the `paco.mod` sense).
-- **Per-scope symbol tables.** A scope is a function body, a block, a `match`
-  arm, an `iter` body, or an item-level scope. Shadowing within a scope is
-  allowed (`let x = ...; let x = ...;`, spec §2). Each `let` produces a fresh
-  `BindingId`.
-- **The item table.** A map `DefId → Item` covering every fn, struct, enum,
-  trait, and associated function across all loaded modules. The table is the
-  authoritative source for cross-module lookups.
+`paco-resolve` then does two things with a module:
 
-**Path resolution.** A `Path` like `stdlib::io::read_file` resolves left-to-right
-through the item table, with `stdlib` reserved for the standard library and other
-URL-shaped roots (`example.com/team/json`) resolved via the dependency graph
-from `paco.mod`. During Phases 0–6 the dependency tooling is deferred
-([RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md)); paths to external packages resolve through local relative directories
-configured in `paco.mod`.
+- **It rejects unknown names.** It walks each function with the names of the
+  module, of its imports and of the scopes around each expression.
+- **It tells the locals apart.** Every binding gets a `LocalId`, and `Locals`
+  says which one each occurrence of a name is. Shadowing within a scope is
+  allowed (`let x = ...; let x = ...;`, spec §2), and each `let` is a local of
+  its own. The type checker keeps the table, and the borrow checker and the
+  lowering read it from there.
+
+What a path like `io::read_file` names is found by the type checker, which has
+the declarations of the imported modules.
 
 **Implicit trait satisfaction ([RFC 0004, traits](https://github.com/pacolang/rfcs/blob/main/text/0004-traits.md), spec §6).** Name resolution does *not*
 record which traits a type satisfies. That is a typing question, deferred to
@@ -349,21 +343,21 @@ record which traits a type satisfies. That is a typing question, deferred to
 
 ## 10. Type and trait checking (`paco-types`)
 
-**Input:** HIR.
-**Output:** HIR annotated with `Ty` on every expression and pattern, plus a
-trait obligation table.
+**Input:** the AST of a module, and of the modules it imports.
+**Output:** a `TypedModule`: the type of each expression and pattern, and what
+each call, coercion and capture came to be, in tables indexed by node (§6).
 
 ### 10.1 Type representation
 
-A `Ty` is a small enum: primitive (`i32`, `f64`, `bool`, `char`, `string`,
-`u8`), tuple, slice (`[]T`), borrow (`&T`, `&mut T`, with an inferred
-lifetime variable), reference-counted (`Rc<T>`, `Arc<T>`), function, dyn-trait,
-or a generic application (`Vec<T>`, `Result<T, E>`). Type variables are
-represented by interned `TyVid`s.
+A `Type` is an enum: a primitive (`i32`, `f64`, `bool`, `char`, `string`,
+`()`), a struct or an enum with its type arguments (`Vec<T>`, `Rc<T>` and
+`Result<T, E>` are among these), a borrow (`&T`, `&mut T`), a raw pointer, a
+`dyn Trait`, a slice (`[]T`), an array, a tuple, a function, a type parameter,
+by its name, or a dimension (§10.4.1). `Unknown` stands for a type not known
+yet, and `Error` for one already reported.
 
-Types are **interned** in a per-compilation arena. Equality is pointer equality
-on the interned handle. This is what lets the type checker hash and compare
-types in tight loops cheaply.
+A `Type` is a tree of owned values: two are equal when their trees are. Only
+the dimensions inside it are interned.
 
 ### 10.2 Inference
 
@@ -456,8 +450,8 @@ MIR carries the distinction (§12.3).
 
 ## 11. Pattern checking (`paco-match`)
 
-**Input:** HIR + types.
-**Output:** annotated `match` expressions; diagnostics for non-exhaustive or
+**Input:** the patterns of a `match`, and the type of its value.
+**Output:** diagnostics for non-exhaustive or
 unreachable arms.
 
 The algorithm is the standard usefulness-based check (Maranget). It treats a
@@ -498,7 +492,7 @@ Every value has exactly one owner. Moves transfer the owner and invalidate the
 source. Use-after-move is an error.
 
 Concretely, `paco-borrow` runs a definite-assignment-style dataflow over the
-HIR: each binding is *initialized*, *moved-out*, or *partially-moved*. Reading
+AST: each binding is *initialized*, *moved-out*, or *partially-moved*. Reading
 a moved binding is the canonical `PACO-E0501` error.
 
 This sub-phase requires no lifetime reasoning and is therefore implementable
@@ -512,7 +506,7 @@ before borrowing exists in the language at all.
   or exactly one mutable loan.
 - A loan is invalidated when its lifetime ends.
 
-The check is implemented as a flow-sensitive analysis on the HIR's lexical
+The check is implemented as a flow-sensitive analysis on the AST's lexical
 structure. The borrow checker emits the numbered ownership and borrowing
 diagnostics listed in AGENTS.md §5 (`PACO-E0501`–`PACO-E0505`,
 `PACO-E0601`–`PACO-E0608`).
@@ -540,9 +534,9 @@ elision rules, deeper inference through trait objects). Per
 [RFC 0001, ownership and borrowing](https://github.com/pacolang/rfcs/blob/main/text/0001-ownership-and-borrowing.md), the
 escalation order is: explicit checking first, inference heuristics second.
 
-> Rationale for keeping borrow check on HIR rather than MIR. MIR is linearized
+> Rationale for keeping borrow check on the AST rather than MIR. MIR is linearized
 > and renamed; its diagnostics, when wrong, are unfixable by the user without a
-> mental decompile. HIR keeps source names and lexical structure visible, which
+> mental decompile. The AST keeps source names and lexical structure visible, which
 > matters because lifetime errors are the errors users see most painfully.
 
 ### 12.4 Concurrency safety
@@ -556,7 +550,8 @@ sync` error (AGENTS.md §5).
 
 ## 13. Paco IR (MIR) (`paco-mir`)
 
-**Input:** HIR + types + borrow results.
+**Input:** the AST, its `TypedModule`, and the `DropPlan` of the borrow checker:
+which locals to drop where each scope ends.
 **Output:** MIR — a linear, typed control-flow graph.
 
 The MIR is the centerpiece of the architecture. Both backends consume it; the
@@ -584,9 +579,9 @@ trivially built from this shape) and keeps lowering simple.
 ### 13.2 What the MIR makes explicit
 
 The whole purpose of having a MIR is to make implicit things visible. Each of
-the following implicit-in-HIR constructs becomes an explicit MIR instruction:
+the following constructs, implicit in the AST, becomes an explicit MIR instruction:
 
-| Implicit in HIR              | Explicit in MIR                                  |
+| Implicit in the AST          | Explicit in MIR                                  |
 |------------------------------|--------------------------------------------------|
 | End-of-scope cleanup         | `Drop(local)` terminator                         |
 | Method call `x.f(a)`         | `Call(f_resolved, [&x, a])`                      |
@@ -770,15 +765,15 @@ language users write, restricted to a deterministic, sandboxed subset:
   entry points wrap. A differential test compares `comptime { f(x) }` with
   `f(x)` at run time over the comptime subset (§19).
 
-It evaluates `comptime` blocks, `comptime fn` calls and `#[derive]` expansion
-for every command (`check`, `run`, `build`), after borrow checking and before
-code generation; results are substituted as constants and `Code` values
-re-enter the pipeline. It is the only interpreter in the compiler: programs
+It evaluates `comptime` blocks and `comptime fn` calls for every command
+(`check`, `run`, `build`), after borrow checking and before code generation, and
+results are substituted as constants. The functions of the derives run earlier
+(§8), and the `Code` values they give re-enter the pipeline. It is the only interpreter in the compiler: programs
 never run on it, which keeps it small — it needs only what the
 sandbox allows.
 
 > The evaluator does *not* re-typecheck generated code. `Code` values returned
-> from `comptime` re-enter the pipeline at HIR-lowering, so the type checker
+> from a derive join the AST before name resolution (§8), so the type checker
 > sees them. This avoids the "evaluator and compiler disagree on what the code
 > means" failure mode.
 
@@ -1546,8 +1541,8 @@ The phases of `requirements.md` §4 map onto the crates above as follows.
 | Phase | What ships                                                | Crates touched                                             |
 |-------|-----------------------------------------------------------|------------------------------------------------------------|
 | 0     | Workspace, CI, empty stubs.                               | All — but only skeletons.                                  |
-| 1     | "Hello world" and factorial via interpreter.              | `paco-syntax`, `paco-hir`, `paco-resolve`, `paco-types` (minimal), `paco-mir` (minimal), `paco-eval` (since removed), `paco-driver`, `paco-diag`. |
-| 2     | Structs, enums, methods, static typing.                   | `paco-types`, `paco-hir` (full).                           |
+| 1     | "Hello world" and factorial via interpreter.              | `paco-syntax`, `paco-resolve`, `paco-types` (minimal), `paco-mir` (minimal), `paco-eval` (since removed), `paco-driver`, `paco-diag`. |
+| 2     | Structs, enums, methods, static typing.                   | `paco-types`.                                              |
 | 2b    | Modules, `pub`, `const`, reduced-precision floats, `extern` declarations. | `paco-syntax` (lexer/parser), `paco-resolve` (module graph, visibility), `paco-types` (float types). |
 | 3     | `match` with exhaustiveness, `if let`, `while let`.       | `paco-match`.                                              |
 | 4     | Ownership + move + RAII (no borrowing yet).               | `paco-borrow` (sub-phase §12.1), `paco-mir` (`Drop`).      |
@@ -1555,7 +1550,7 @@ The phases of `requirements.md` §4 map onto the crates above as follows.
 | 6     | Traits, implicit satisfaction, generics, `dyn`, operators.| `paco-types` (trait solver), `paco-mir` (monomorphization).|
 | 7     | Cranelift codegen; `paco run` compiles and executes.| `paco-codegen-cranelift`, `paco-link`.                     |
 | 8     | Runtime: scheduler, channels, `select`, `iter`.           | `runtime/`, plus MIR support for `spawn`/channels.         |
-| 9     | `comptime` (full), `#[derive]`.                             | `paco-comptime` (MIR interpreter), `paco-hir` (attribute expansion). |
+| 9     | `comptime` (full), `#[derive]`.                             | `paco-comptime` (MIR interpreter), `paco-driver` (derive expansion). |
 | 10    | LLVM backend for `--release`, cross-compilation.          | `paco-codegen-llvm`, `paco-link` (target selection).       |
 | 11    | `paco fmt`, `paco test`, `paco doc`, LSP.                 | `paco-driver` (subcommands), `paco-syntax` (trivia).       |
 | 12    | Standard library (`stdlib/`).                                   | (in Paco, not Rust.)                                       |

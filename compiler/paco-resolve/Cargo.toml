@@ -7,7 +7,6 @@ license.workspace = true
 
 [dependencies]
 paco-diag.workspace = true
-paco-hir.workspace = true
 paco-span.workspace = true
 paco-syntax.workspace = true
 

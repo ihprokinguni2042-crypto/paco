@@ -3501,7 +3501,7 @@ pub fn check_generated_item(
 /// `phase-9-comptime` Decision 8, tasks 6.2/6.3: expands every
 /// `#[derive(Trait, ...)]` found on a struct/enum in `module` — for each
 /// trait named, looks up its `#[derivable(fn_name)]` registration
-/// (`paco_hir::derivable_traits`), runs `fn_name(the annotated type)` at
+/// (`derivable_traits`), runs `fn_name(the annotated type)` at
 /// compile time (`paco-comptime`, sandboxed like any other comptime
 /// evaluation), and splices the resulting `Code`'s own item into the
 /// module. Once every derive has been
@@ -3594,6 +3594,24 @@ fn dependency_order(discovered: &[DiscoveredFile]) -> Vec<usize> {
     order
 }
 
+/// Each trait of `module` with a `#[derivable(fn_name)]`, and the `comptime fn`
+/// it names, which generates an implementation of the trait.
+fn derivable_traits(module: &Module) -> HashMap<String, String> {
+    module
+        .items
+        .iter()
+        .filter_map(|item| {
+            let Item::Trait(decl) = item else { return None };
+            let attr = decl.attrs.iter().find(|attr| attr.name == "derivable")?;
+            let [AttributeArg::Path(path, _)] = attr.args.as_slice() else {
+                return None;
+            };
+            let [fn_name] = path.as_slice() else { return None };
+            Some((decl.name.clone(), fn_name.clone()))
+        })
+        .collect()
+}
+
 /// The items that the `#[derive(..)]`s of `module` generate.
 fn derived_items(
     module: &Module,
@@ -3604,12 +3622,12 @@ fn derived_items(
     // `#[derivable(..)]` most often lives on a prelude trait declaration
     // (e.g. `Display`), not the user's own module, so every import's own
     // traits are scanned too, not just `module`'s.
-    let mut derivable: HashMap<String, (String, Vec<String>)> = paco_hir::derivable_traits(module)
+    let mut derivable: HashMap<String, (String, Vec<String>)> = derivable_traits(module)
         .into_iter()
         .map(|(trait_name, fn_name)| (trait_name.clone(), (fn_name, vec![trait_name])))
         .collect();
     for (qualifier, imported) in imports {
-        derivable.extend(paco_hir::derivable_traits(imported).into_iter().map(|(trait_name, fn_name)| {
+        derivable.extend(derivable_traits(imported).into_iter().map(|(trait_name, fn_name)| {
             let (fn_name, trait_path) = if qualifier.is_empty() {
                 let prefix = imported.name.as_ref().map_or("core", |decl| decl.name.as_str());
                 (format!("{prefix}::{fn_name}"), vec![trait_name.clone()])
@@ -5456,5 +5474,29 @@ mod check_count_tests {
             // The prelude has no `module` line.
             assert_eq!(checked, [None, Some("source".to_string()), Some("time".to_string())]);
         }
+    }
+}
+
+#[cfg(test)]
+mod derivable_tests {
+    use super::*;
+
+    fn derivable(source: &str) -> HashMap<String, String> {
+        let mut sources = SourceMap::new();
+        let file = sources.add_file("main.paco", source);
+        let mut reporter = Reporter::new();
+        let tokens = lex(source, file, &mut reporter);
+        derivable_traits(&parse_unplaced(&tokens, &mut reporter).expect("the source parses"))
+    }
+
+    #[test]
+    fn a_derivable_trait_names_its_function() {
+        let traits = derivable("#[derivable(derive_display)]\ntrait Display { fn fmt(&self) -> string; }");
+        assert_eq!(traits, HashMap::from([("Display".to_string(), "derive_display".to_string())]));
+    }
+
+    #[test]
+    fn a_trait_without_the_attribute_is_not_derivable() {
+        assert!(derivable("trait Display { fn fmt(&self) -> string; }").is_empty());
     }
 }
