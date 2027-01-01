@@ -1,0 +1,31 @@
+module main;
+
+// A `comptime` block passes the type its context expects to the value at its
+// end, as any other block does.
+
+const A: u64 = 3 + 4;
+const B: u64 = comptime { 3 + 4 };
+const C: f32 = comptime { 1.5 * 2.0 };
+const D: u8 = comptime { if 3 > 2 { 200 } else { 100 } };
+
+struct Sized { bytes: u16 }
+
+fn half(n: i32) -> i32 { n / 2 }
+fn in_return() -> u32 { comptime { let base: u32 = 40; base + 2 } }
+
+fn main() {
+    print(A + B);
+    print(C);
+    print(D);
+    let local: i8 = comptime { -(100 + 27) };
+    print(local);
+    print(half(comptime { 20 + 2 }));
+    print(in_return());
+    print(Sized { bytes: comptime { 60_000 } }.bytes);
+    let (small, real): (u8, f32) = comptime { (7, 0.5) };
+    print(small);
+    print(real);
+    let none: Option<u8> = comptime { None };
+    print(none.is_none());
+    print(comptime { 3 + 4 });
+}

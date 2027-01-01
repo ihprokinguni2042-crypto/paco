@@ -99,25 +99,55 @@ paco = ">=0.1.0"
 ```
 
 ```
-paco get        fetch what paco.mod lists, and write the exact commits to paco.lock
+paco get        fetch what paco.mod lists and what that needs, and write paco.lock
 paco mod tidy   list the unused dependencies and the missing ones
 paco mod init   write a paco.mod in a directory that has none
+paco mod migrate  rewrite imports that moved from stdlib to a library
 ```
 
 - Add the line to `paco.mod`, run `paco get`, then `use` the address. Commit
-  `paco.lock`.
+  `paco.lock`, which has the exact commit of every module.
+- List only what your own files import. `paco get` reads the `paco.mod` of each
+  dependency for the rest.
+- A program has one version of each module: the highest that any `paco.mod` asks for.
+  `v1.2.0` and `v1.5.0` give `v1.5.0`. `v1.0.0` and `v2.0.0` are an error, and so are
+  `v0.1.0` and `v0.2.0`.
+- `branch`, `rev` and `path` work only in your project's `paco.mod`, not in a
+  dependency's.
 - The code of a dependency is in its `src/`: `src/json.paco` for `example.com/team/json`,
   and the files next to it that declare the same `module json`.
 - `paco` is the range of compiler versions the module supports. It is optional.
 
-A dependency that contains `extern` or `unsafe` is `PACO-E1010` until the project says
-that it trusts it, above `[dependencies]`:
+A module that contains `extern` or `unsafe` is `PACO-E1010` until the project says
+that it trusts it, above `[dependencies]`, even when only a dependency imports it:
 
 ```toml
 ffi = ["example.com/team/json"]
 ```
 
 That lets the dependency run native code. If you are an agent, ask before adding it.
+
+### Official libraries
+
+| Address | Has |
+|---|---|
+| `github.com/pacolang/http` | HTTP server, router and client, with HTTPS |
+| `github.com/pacolang/json` | reads and writes JSON |
+| `github.com/pacolang/toml` | reads and writes TOML |
+| `github.com/pacolang/cli` | options, arguments, subcommands and `--help` of a command-line program |
+| `github.com/pacolang/tensor` | tensors, their operations and derivatives |
+| `github.com/pacolang/math` | matrices and data frames, built on `tensor` |
+| `github.com/pacolang/blas` | the system's BLAS, for `tensor`; it needs a line in `ffi` |
+
+All of them have the tag `v0.1.0-rc.1`. Later tags are on the releases page of each
+repository, and its `README.md` shows how to use it.
+
+```toml
+[dependencies]
+"github.com/pacolang/json" = "v0.1.0-rc.1"
+```
+
+### Renaming and retiring an item
 
 To rename or retire a `pub` item without breaking who uses it, keep it and mark it:
 

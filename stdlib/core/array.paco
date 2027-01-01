@@ -127,10 +127,10 @@ pub methods<T: Eq, const N: i64> [T; N] {
 
 pub methods<T: Hash, const N: i64> [T; N] {
     /// A hash of every element in order.
-    pub fn hash(&self) -> u64 {
-        let mut hash = N.hash();
+    pub fn hash(&self, seed: u64) -> u64 {
+        let mut hash = N.hash(seed);
         for i in 0..N {
-            hash = (hash, self[i].hash()).hash();
+            hash = (hash, self[i].hash(seed)).hash(seed);
         }
         hash
     }

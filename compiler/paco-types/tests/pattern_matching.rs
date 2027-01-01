@@ -1,6 +1,6 @@
 use paco_diag::Reporter;
 use paco_span::SourceMap;
-use paco_syntax::{lex::lex, parse::parse_module};
+use paco_syntax::{lex::lex, parse::parse_into};
 use paco_types::{check_module, check_module_with_imports};
 
 #[test]
@@ -252,7 +252,7 @@ fn check_source(source: &str) -> Option<String> {
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = match parse_module(&tokens, &mut reporter) {
+    let module = match parse_into(&mut sources, &tokens, &mut reporter) {
         Ok(module) if !reporter.has_errors() => module,
         _ => return Some(reporter.emit_to_string(&sources)),
     };
@@ -287,7 +287,7 @@ fn check_source_with_prelude(source: &str) -> Option<String> {
         let file = sources.add_file(name, text);
         let tokens =
             lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-        parse_module(&tokens, &mut reporter).expect("the prelude and the test source should parse")
+        parse_into(&mut sources, &tokens, &mut reporter).expect("the prelude and the test source should parse")
     };
     let option = parse("option.paco", include_str!("../../../stdlib/core/option.paco"));
     let result = parse("result.paco", include_str!("../../../stdlib/core/result.paco"));
@@ -367,7 +367,7 @@ fn a_missing_variant_nested_in_err_is_reported_whole() {
 
     assert_eq!(
         error.trim_end(),
-        "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `Result::Err(E::B(_))`"
+        "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `Result::Err(E::B(_))`\n  fix (placeholder): add the missing arm"
     );
 }
 
@@ -383,7 +383,10 @@ fn a_missing_variant_nested_in_a_user_enum_is_reported_whole() {
     ))
     .expect("expected a non-exhaustive match error");
 
-    assert_eq!(error.trim_end(), "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `W::One(E::B(_))`");
+    assert_eq!(
+        error.trim_end(),
+        "error[PACO-E0401] main.paco:5:5: non-exhaustive match: missing `W::One(E::B(_))`\n  fix (placeholder): add the missing arm"
+    );
 }
 
 #[test]

@@ -2,8 +2,9 @@
 //! task"): the checks inside one function, and the ones a type parameter
 //! postpones to the call that instantiates it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use paco_span::Definition;
 use paco_syntax::ast::{base_method_name, split_method_symbol};
 use paco_types::{Callee, GenericCall, TaskTypes, Type, TypedModule, UnsafeKind, UnsafePath};
 
@@ -33,6 +34,30 @@ pub struct TaskSummary {
     /// Each function and `Type::method` declared here, with a method's `Self`.
     items: HashMap<String, Option<Type>>,
     needs: Needs,
+    /// See [`TaskLinks::functions`].
+    linked: HashSet<Definition>,
+}
+
+/// What [`check_task_needs`] found to go from one function to another.
+#[derive(Debug, Default)]
+pub struct TaskLinks {
+    items: BTreeSet<(usize, String)>,
+    functions: HashSet<Definition>,
+}
+
+impl TaskLinks {
+    /// The items, by module, whose type parameters have to be something.
+    pub fn items(&self) -> &BTreeSet<(usize, String)> {
+        &self.items
+    }
+
+    /// The functions that a check of only some of the program can't leave
+    /// out, because what they say reaches another: those that need something
+    /// of their type parameters, that call one of [`TaskLinks::items`], or
+    /// that count towards an instantiation limit.
+    pub fn functions(&self) -> &HashSet<Definition> {
+        &self.functions
+    }
 }
 
 /// Per item, what its type parameters have to be, with the place a value
@@ -61,11 +86,18 @@ impl TaskSummary {
                 items.insert(item_key(method, typed), typed.self_type_of(method).cloned());
             }
         }
-        Self { types: typed.task_types().clone(), calls: typed.generic_calls().to_vec(), items, needs: HashMap::new() }
+        Self {
+            types: typed.task_types().clone(),
+            calls: typed.generic_calls().to_vec(),
+            items,
+            needs: HashMap::new(),
+            linked: typed.instantiating().clone(),
+        }
     }
 
     fn require(&mut self, item: &str, need: fn(String) -> Need, params: HashSet<String>, span: Span) {
         for param in params {
+            self.linked.insert(span.anchor());
             let needs = self.needs.entry(item.to_string()).or_default();
             needs.entry(need(param.clone())).or_insert((span, param));
         }
@@ -111,7 +143,7 @@ pub(super) fn check_object_coercions(
 ) {
     struct Coercions<'a> {
         typed: &'a TypedModule<'a>,
-        program: &'a Program,
+        program: &'a Program<'a>,
         reporter: &'a mut Reporter,
     }
     impl Visit for Coercions<'_> {
@@ -119,7 +151,7 @@ pub(super) fn check_object_coercions(
             walk_expr(self, expr);
             let Some(coercion) = self.typed.coercion(expr) else { return };
             let (Some((owner, _)), Some(Type::Struct(_, args))) =
-                (paco_types::dyn_owner(&coercion.target), self.program.expr_types.get(&std::ptr::from_ref(expr)))
+                (paco_types::dyn_owner(&coercion.target), self.program.expr_types.get(expr))
             else {
                 return;
             };
@@ -209,7 +241,7 @@ fn require_owned(ty: &Type, span: Span, program: &Program) {
 /// Checks what a new `cell` holds: `set` and `update` change it through a
 /// `&self`, so a borrow put into it would be a store nothing here sees.
 pub(super) fn check_cell_content(cell: &str, value: &Expr, program: &Program, reporter: &mut Reporter) {
-    let Some(ty) = program.expr_types.get(&std::ptr::from_ref(value)) else { return };
+    let Some(ty) = program.expr_types.get(value) else { return };
     if program.tasks.borrow().types.holds_borrow_or_fn(ty) {
         reporter.push(paco_types::cell_holds_borrow(cell, ty, expr_span(value)));
         return;
@@ -241,12 +273,12 @@ pub(super) fn check_value_crossing(
         return;
     }
     let name = paco_syntax::fmt::format_expr(expr);
-    if let Some(direct) = bare_reference(expr, program, state) {
+    if let Some(direct) = bare_reference(expr, program) {
         report_bare_reference(&name, direct, expr_span(expr), reporter);
         return;
     }
     check_borrowed_captures(expr, span, program, state, reporter);
-    if let Some(ty) = program.expr_types.get(&(expr as *const Expr)) {
+    if let Some(ty) = program.expr_types.get(expr) {
         require_owned(ty, expr_span(expr), program);
         let why = (span, "crosses into this task".to_string());
         check_type_crossing(ty, &name, expr_span(expr), Some(why), program, reporter);
@@ -264,7 +296,7 @@ struct Capture {
 }
 
 struct Captures<'p> {
-    program: &'p Program,
+    program: &'p Program<'p>,
     state: &'p OwnershipState,
     found: BTreeMap<String, Capture>,
 }
@@ -272,9 +304,9 @@ struct Captures<'p> {
 impl Visit for Captures<'_> {
     fn visit_expr(&mut self, expr: &Expr) {
         if let Some(binding) = self.state.get(expr) {
-            let borrow = bare_reference(expr, self.program, self.state);
-            let ty = self.program.expr_types.get(&(expr as *const Expr)).cloned();
-            let borrowed_self = binding.name == "self" && matches!(binding.ty, Some(Ty::Borrow { .. }));
+            let borrow = bare_reference(expr, self.program);
+            let ty = self.program.expr_types.get(expr).cloned();
+            let borrowed_self = binding.name == "self" && matches!(binding.ty, Some(Type::Borrow { .. }));
             let capture = Capture { borrow, borrowed_self, ty, used_at: expr_span(expr) };
             self.found.entry(binding.name.clone()).or_insert(capture);
         }
@@ -338,7 +370,7 @@ pub(super) fn check_scoped_captures(
             check_type_crossing(&ty, &name, span, Some(why), program, reporter);
         }
     }
-    if let Some(ty) = program.expr_types.get(&std::ptr::from_ref(body)) {
+    if let Some(ty) = program.expr_types.get(body) {
         let name = ty.name();
         let why = (span, format!("the task returns `{name}`"));
         check_type_crossing(ty, &name, span, Some(why), program, reporter);
@@ -355,7 +387,7 @@ pub(super) fn check_move_captures(
     state: &OwnershipState,
     reporter: &mut Reporter,
 ) {
-    if program.crossed.borrow().contains(&std::ptr::from_ref(closure)) {
+    if program.crossed.borrow().contains(closure) {
         return;
     }
     for (name, capture) in captures(body, program, state) {
@@ -388,8 +420,8 @@ pub(super) fn check_move_captures(
 
 /// Checks the value `join` hands back from the task that runs `work`.
 pub(super) fn check_result_crossing(work: &Expr, span: Span, program: &Program, reporter: &mut Reporter) {
-    let result = match (work, program.expr_types.get(&(work as *const Expr))) {
-        (Expr::Closure { body, .. }, _) => program.expr_types.get(&(body.as_ref() as *const Expr)),
+    let result = match (work, program.expr_types.get(work)) {
+        (Expr::Closure { body, .. }, _) => program.expr_types.get(body.as_ref()),
         (_, Some(Type::Fn(_, result, ..))) if !matches!(work, Expr::Call { .. } | Expr::MethodCall { .. }) => {
             Some(result.as_ref())
         }
@@ -408,7 +440,7 @@ pub(super) fn check_channel_crossing(call: &Expr, program: &Program, reporter: &
     if !matches!(callee.as_ref(), Expr::Ident(name, _) if name == "channel") {
         return;
     }
-    if let Some(Type::Tuple(ends)) = program.expr_types.get(&(call as *const Expr))
+    if let Some(Type::Tuple(ends)) = program.expr_types.get(call)
         && let Some(Type::Struct(sender, element)) = ends.first()
         && sender == "Sender"
         && let [element] = element.as_slice()
@@ -422,10 +454,10 @@ pub(super) fn check_channel_crossing(call: &Expr, program: &Program, reporter: &
 }
 
 /// Checks a value given to `Sender::send`.
-pub(super) fn check_sent_value(value: &Expr, program: &Program, state: &OwnershipState, reporter: &mut Reporter) {
-    if let Some(direct) = bare_reference(value, program, state) {
+pub(super) fn check_sent_value(value: &Expr, program: &Program, reporter: &mut Reporter) {
+    if let Some(direct) = bare_reference(value, program) {
         report_bare_reference(&paco_syntax::fmt::format_expr(value), direct, expr_span(value), reporter);
-    } else if let Some(ty) = program.expr_types.get(&(value as *const Expr)) {
+    } else if let Some(ty) = program.expr_types.get(value) {
         require_owned(ty, expr_span(value), program);
     }
 }
@@ -441,14 +473,16 @@ pub(super) fn report_bare_reference(name: &str, direct: bool, span: Span, report
 
 /// Checks what each function asked of its type parameters against every call
 /// that instantiates them, across all the modules of a program.
-pub fn check_task_needs(modules: &[TaskModule<'_>], reporter: &mut Reporter) {
+pub fn check_task_needs(modules: &[TaskModule<'_>], reporter: &mut Reporter) -> TaskLinks {
+    let linked = modules.iter().flat_map(|module| &module.tasks.linked).copied().collect();
     if modules.iter().all(|module| module.tasks.needs.is_empty()) {
-        return;
+        return TaskLinks { items: BTreeSet::new(), functions: linked };
     }
     let mut solver = Solver {
         modules,
         needs: modules.iter().map(|module| module.tasks.needs.clone()).collect(),
         found: BTreeMap::new(),
+        linked,
         changed: true,
     };
     while std::mem::take(&mut solver.changed) {
@@ -464,13 +498,17 @@ pub fn check_task_needs(modules: &[TaskModule<'_>], reporter: &mut Reporter) {
     for diagnostic in solver.found.into_values() {
         reporter.push(diagnostic);
     }
+    let items = solver.needs.iter().enumerate();
+    let items = items.flat_map(|(module, needs)| needs.keys().map(move |item| (module, item.clone()))).collect();
+    TaskLinks { items, functions: solver.linked }
 }
 
 struct Solver<'a> {
     modules: &'a [TaskModule<'a>],
     needs: Vec<Needs>,
     /// One diagnostic per call and message.
-    found: BTreeMap<(usize, usize, String), Diagnostic>,
+    found: BTreeMap<(Definition, usize, String), Diagnostic>,
+    linked: HashSet<Definition>,
     changed: bool,
 }
 
@@ -524,6 +562,7 @@ impl Solver<'_> {
         substitutions: &[(String, Type)],
     ) {
         let Some(needs) = self.needs[home].get(item).cloned() else { return };
+        self.linked.insert(call.span.anchor());
         for (need, origin) in needs {
             let (Need::TaskSafe(param)
             | Need::Owned(param)
@@ -566,7 +605,7 @@ impl Solver<'_> {
                 }
             };
             if let Some(diagnostic) = violation {
-                let key = (call.span.file_id().index(), call.span.start(), diagnostic.primary().message.clone());
+                let key = (call.span.anchor(), call.span.start(), diagnostic.primary().message.clone());
                 let label = match need {
                     Need::HiddenOwned(_) | Need::HiddenTaskSafe(_) => "is hidden behind a trait object here",
                     Need::CellContent(_) => "goes into a cell here",
@@ -596,6 +635,7 @@ impl Solver<'_> {
             on => on,
         };
         if let Type::Generic(param) = on {
+            self.linked.insert(call.span.anchor());
             self.add(module, &call.caller, Need::Method(param.clone(), name.to_string()), (call.span, param.clone()));
             return;
         }

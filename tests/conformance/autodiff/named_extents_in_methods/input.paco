@@ -1,0 +1,198 @@
+module main;
+
+use stdlib::autodiff;
+use stdlib::dims;
+
+struct Samples<dim N> {
+    data: []f32,
+    type Tangent = Slope<N>;
+
+    fn extent(&self, axis: i64) -> i64 {
+        self.data.len()
+    }
+
+    fn zero_tangent(&self) -> Slope<N> {
+        print("zero_tangent");
+        print(N);
+        Slope { data: slice_of_zeros<f32>(self.data.len()) }
+    }
+
+    fn move_by(&mut self, offset: &Slope<N>) {}
+}
+
+struct Slope<dim N> {
+    data: []f32,
+    type Tangent = Slope<N>;
+
+    fn zero_tangent(&self) -> Slope<N> {
+        Slope { data: slice_of_zeros<f32>(self.data.len()) }
+    }
+
+    fn move_by(&mut self, offset: &Slope<N>) {}
+
+    fn add(&self, other: &Slope<N>) -> Slope<N> {
+        print("add");
+        print(N);
+        let mut data = slice_of_zeros<f32>(self.data.len());
+        for i in 0..self.data.len() {
+            data[i] = self.data[i] + other.data[i];
+        }
+        Slope { data: data }
+    }
+}
+
+struct FirstPullback<dim N> {
+    size: i64,
+    type Seed = f32;
+    type Gradients = Slope<N>;
+
+    fn pullback(self, seed: f32) -> Slope<N> {
+        print("first pullback");
+        print(N);
+        let mut data = slice_of_zeros<f32>(self.size);
+        data[0] = seed;
+        Slope { data: data }
+    }
+}
+
+fn first_of<dim N>(s: &Samples<N>) -> f32 {
+    s.data[0]
+}
+
+#[derivative(of = first_of)]
+fn first_derivative<dim N>(s: &Samples<N>) -> (f32, FirstPullback<N>) {
+    (s.data[0], FirstPullback { size: s.data.len() })
+}
+
+struct TwicePullback<dim N> {
+    size: i64,
+    type Seed = Slope<N * 2>;
+    type Gradients = Slope<N>;
+
+    fn pullback(self, seed: Slope<N * 2>) -> Slope<N> {
+        print("twice pullback");
+        print(N);
+        let mut data = slice_of_zeros<f32>(self.size);
+        for i in 0..self.size {
+            data[i] = seed.data[i] + seed.data[i + self.size];
+        }
+        Slope { data: data }
+    }
+}
+
+// The samples, two times in a row.
+fn twice<dim N>(s: &Samples<N>) -> Samples<N * 2> {
+    let size = s.data.len();
+    let mut data = slice_of_zeros<f32>(size * 2);
+    for i in 0..size {
+        data[i] = s.data[i];
+        data[i + size] = s.data[i];
+    }
+    Samples { data: data }
+}
+
+#[derivative(of = twice)]
+fn twice_derivative<dim N>(s: &Samples<N>) -> (Samples<N * 2>, TwicePullback<N>) {
+    (twice(s), TwicePullback { size: s.data.len() })
+}
+
+// Two gradients of `s` meet: `add`.
+#[differentiable]
+fn two_uses<dim N>(s: Samples<N>) -> f32 {
+    first_of(&s) * 3.0 + first_of(&s)
+}
+
+// No gradient reaches `s`: `zero_tangent`.
+#[differentiable]
+fn unused<dim N>(s: Samples<N>, x: f32) -> f32 {
+    x
+}
+
+// The dimension of a value in the middle is computed.
+#[differentiable]
+fn of_twice<dim N>(s: Samples<N>) -> f32 {
+    let t = twice(&s);
+    first_of(&t) + first_of(&t)
+}
+
+// No gradient reaches `t`, but one reaches the call that made it.
+#[differentiable]
+fn twice_unused<dim N>(s: Samples<N>) -> f32 {
+    let t = twice(&s);
+    first_of(&s)
+}
+
+#[differentiable]
+fn helper<dim N>(s: &Samples<N>) -> f32 {
+    first_of(s)
+}
+
+// The gradients of two calls meet in the caller.
+#[differentiable]
+fn through_helper<dim N>(s: Samples<N>) -> f32 {
+    helper(&s) + helper(&s)
+}
+
+// The caller knows the extent and the helper doesn't.
+#[differentiable]
+fn fixed_through_helper(s: Samples<3>) -> f32 {
+    helper(&s) + helper(&s)
+}
+
+// Nothing names the extent, so the methods get -1.
+#[differentiable]
+fn anonymous(s: Samples<Dyn>, x: f32) -> f32 {
+    x
+}
+
+fn samples(size: i64) -> Samples<Dyn> {
+    Samples { data: slice_of_zeros<f32>(size) }
+}
+
+fn run() -> Result<(), dims::DimError> {
+    let s = samples(3);
+    let n = s.dim(0);
+    let one: f32 = 1.0;
+
+    print("-- two_uses");
+    let named: Samples<n> = samples(3).with_dims()?;
+    let (value, gradient) = autodiff::grad(two_uses, named);
+    print(gradient.data[0]);
+
+    print("-- unused");
+    let named: Samples<n> = samples(3).with_dims()?;
+    let (value, (of_s, of_x)) = autodiff::grad(unused, (named, one));
+    print(of_s.data[0]);
+
+    print("-- of_twice");
+    let named: Samples<n> = samples(3).with_dims()?;
+    let (value, gradient) = autodiff::grad(of_twice, named);
+    print(gradient.data[0]);
+
+    print("-- twice_unused");
+    let named: Samples<n> = samples(3).with_dims()?;
+    let (value, gradient) = autodiff::grad(twice_unused, named);
+    print(gradient.data[0]);
+
+    print("-- through_helper");
+    let named: Samples<n> = samples(3).with_dims()?;
+    let (value, gradient) = autodiff::grad(through_helper, named);
+    print(gradient.data[0]);
+
+    print("-- fixed_through_helper");
+    let fixed: Samples<3> = Samples { data: slice_of_zeros<f32>(3) };
+    let (value, gradient) = autodiff::grad(fixed_through_helper, fixed);
+    print(gradient.data[0]);
+
+    print("-- anonymous");
+    let (value, (of_s, of_x)) = autodiff::grad(anonymous, (samples(3), one));
+    print(of_s.data[0]);
+    Ok(())
+}
+
+fn main() {
+    match run() {
+        Ok(value) => print("ok"),
+        Err(error) => print(error.display()),
+    }
+}

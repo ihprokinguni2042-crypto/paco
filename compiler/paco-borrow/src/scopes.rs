@@ -14,25 +14,25 @@ const SCOPE_TASKS: &str = "<tasks>";
 #[derive(Debug)]
 pub(super) struct OpenScope {
     /// What `s` borrows.
-    param: LocalId,
-    tasks: LocalId,
+    param: OwnerId,
+    tasks: OwnerId,
     frame: Rc<ClosureFrame>,
 }
 
 impl OpenScope {
     fn is_outlived_by(&self, origin: &BorrowOrigin) -> bool {
-        !origin.local_escape && (origin.owner.is_given() || self.frame.outer.binding_by_id(origin.owner.id).is_some())
+        origin.owner.is_given() || self.frame.outer.binding_by_id(origin.owner.id).is_some()
     }
 }
 
-impl Program {
+impl Program<'_> {
     pub(super) fn scope_role(&self, closure: &Expr) -> Option<ScopeRole> {
-        self.scope_roles.get(&std::ptr::from_ref(closure)).copied()
+        self.scope_roles.get(closure).copied()
     }
 }
 
 impl OwnershipState {
-    pub(super) fn holds_scope_tasks(&self, id: LocalId) -> bool {
+    pub(super) fn holds_scope_tasks(&self, id: OwnerId) -> bool {
         self.open_scopes.iter().any(|scope| scope.tasks == id)
     }
 
@@ -41,19 +41,19 @@ impl OwnershipState {
     }
 
     /// Declares what the tasks of the `scope` call about to be checked borrow.
-    pub(super) fn declare_scope_tasks(&mut self, program: &Program) -> LocalId {
-        let id = program.hidden_local();
+    pub(super) fn declare_scope_tasks(&mut self, program: &Program) -> OwnerId {
+        let id = OwnerId::Tasks(program.next_owner());
         self.define_hidden(Owner::local(Some(id), SCOPE_TASKS.to_string()));
         id
     }
 
-    pub(super) fn end_scope_tasks(&mut self, tasks: LocalId) {
+    pub(super) fn end_scope_tasks(&mut self, tasks: OwnerId) {
         self.scopes.iter_mut().for_each(|scope| {
             scope.remove(&tasks);
         });
     }
 
-    pub(super) fn open_scope(&mut self, params: &[LocalId], tasks: LocalId, frame: Rc<ClosureFrame>) {
+    pub(super) fn open_scope(&mut self, params: &[OwnerId], tasks: OwnerId, frame: Rc<ClosureFrame>) {
         if let [param] = params {
             self.open_scopes.push(Rc::new(OpenScope { param: *param, tasks, frame }));
         }
@@ -61,7 +61,7 @@ impl OwnershipState {
 
     /// Adds to a scope's tasks what one of them borrows, and to the closure that
     /// starts it, for when the closure's own end is never reached.
-    pub(super) fn lend_to_tasks(&mut self, tasks: LocalId, borrow: BorrowBinding) {
+    pub(super) fn lend_to_tasks(&mut self, tasks: OwnerId, borrow: BorrowOrigin) {
         if let Some(frame) = &self.closure {
             frame.stored.borrow_mut().push((tasks, borrow.clone()));
         }
@@ -103,13 +103,13 @@ pub(super) fn note_spawn(receiver: &Expr, args: &[Expr], program: &Program, stat
 /// until the `scope` call returns.
 pub(super) fn check_task(
     closure: &Expr,
-    captures: &[(LocalId, CaptureMode)],
+    captures: &[(OwnerId, CaptureMode)],
     program: &Program,
     state: &mut OwnershipState,
     reporter: &mut Reporter,
 ) {
     let Expr::Closure { body, is_move, span, .. } = closure else { return };
-    let scopes = program.task_scopes.borrow().get(&std::ptr::from_ref(closure)).cloned().flatten();
+    let scopes = program.task_scopes.borrow().get(closure).cloned().flatten();
     let Some(scopes) = scopes else {
         if *is_move {
             check_move_captures(closure, body, *span, program, state, reporter);
@@ -136,14 +136,8 @@ pub(super) fn check_task(
                 reporter.push(borrows_inside_scope(&origin, *span, &scope));
                 return;
             }
-            let borrow = BorrowBinding {
-                owner: origin.owner,
-                mutable: origin.mutable,
-                created_at: *span,
-                last_use: forever_span(),
-                local_escape: false,
-                field_path: None,
-            };
+            let borrow =
+                BorrowOrigin { owner: origin.owner, mutable: origin.mutable, created_at: *span, field_path: None };
             state.lend_to_tasks(scope.tasks, borrow);
         }
     }
@@ -152,7 +146,7 @@ pub(super) fn check_task(
 /// Each local a closure captures by reference, and what every captured local
 /// borrows.
 pub(super) fn captured_origins(
-    captures: &[(LocalId, CaptureMode)],
+    captures: &[(OwnerId, CaptureMode)],
     created_at: Span,
     state: &OwnershipState,
 ) -> Vec<BorrowOrigin> {
@@ -162,13 +156,12 @@ pub(super) fn captured_origins(
         if matches!(mode, CaptureMode::Ref | CaptureMode::RefMut) {
             let owner = Owner::local(Some(*id), binding.name.clone());
             let mutable = *mode == CaptureMode::RefMut;
-            origins.push(BorrowOrigin { owner, mutable, created_at, local_escape: false, field_path: None });
+            origins.push(BorrowOrigin { owner, mutable, created_at, field_path: None });
         }
         origins.extend(binding.borrows.iter().map(|borrow| BorrowOrigin {
             owner: borrow.owner.clone(),
             mutable: borrow.mutable && *mode != CaptureMode::Ref,
             created_at: borrow.created_at,
-            local_escape: borrow.local_escape,
             field_path: None,
         }));
     }

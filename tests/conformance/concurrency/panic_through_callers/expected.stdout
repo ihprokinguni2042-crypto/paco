@@ -1,0 +1,20 @@
+drop middle
+drop outer
+a panic
+drop middle
+drop outer
+index 1 out of bounds for length 0
+drop middle
+drop outer
+division by zero
+drop middle
+drop outer
+a drop
+drop middle
+drop outer
+a panic
+drop middle
+drop outer
+a method
+drop waiting
+cancelled

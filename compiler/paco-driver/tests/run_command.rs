@@ -1,12 +1,17 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 fn paco(cache: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_paco"));
     command.args(args).env("PACO_CACHE", cache);
     command
 }
+
+/// The files in `index` for one program: the manifest of its binary, and what
+/// the build keeps for the next one.
+const INDEXED: usize = 2;
 
 /// The entries in `dir`, not counting the `.dwarf` line tables macOS keeps
 /// beside each cached binary (checked to match the binaries one to one).
@@ -20,6 +25,16 @@ fn entries(cache: &Path, dir: &str) -> usize {
         assert_eq!(dwarf.len(), if cfg!(target_os = "macos") { rest.len() } else { 0 }, "{rest:?} {dwarf:?}");
     }
     rest.len()
+}
+
+/// Waits until the entry of a program is in the cache. It gets there while the
+/// program runs, or after.
+fn wait_for_entry(cache: &Path) {
+    let start = Instant::now();
+    while entries(cache, "index") < INDEXED || entries(cache, "tmp") > 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "the entry was never written");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 const ARGS_PROGRAM: &str = "use stdlib::env;\nuse stdlib::io;\n\nfn main() -> i64 {\n    let args = env::args();\n    let mut i = 1;\n    while i < args.len() {\n        match args.get(i) {\n            Some(arg) => print(arg),\n            None => {}\n        }\n        i = i + 1;\n    }\n    io::print_err(\"done\");\n    3\n}\n";
@@ -73,8 +88,9 @@ fn paco_cache_selects_the_cache_directory() {
     let cache = dir.path().join("elsewhere");
     let run = paco(&cache, &["run", file.to_str().unwrap()]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
+    wait_for_entry(&cache);
     assert_eq!(entries(&cache, "bin"), 1);
-    assert_eq!(entries(&cache, "index"), 1);
+    assert_eq!(entries(&cache, "index"), INDEXED);
     assert!(
         !file.with_extension(std::env::consts::EXE_EXTENSION).exists(),
         "`paco run` writes nothing next to the source"
@@ -82,7 +98,7 @@ fn paco_cache_selects_the_cache_directory() {
 }
 
 #[test]
-fn concurrent_runs_of_the_same_program_share_one_complete_entry() {
+fn concurrent_runs_of_the_same_program_leave_one_complete_entry() {
     let (dir, file) = project("fn main() {\n    print(\"concurrent\");\n}\n");
     let cache = dir.path().join("cache");
     let children: Vec<_> = (0..8)
@@ -93,9 +109,29 @@ fn concurrent_runs_of_the_same_program_share_one_complete_entry() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), "concurrent\n");
     }
-    assert_eq!(entries(&cache, "index"), 1);
-    assert_eq!(entries(&cache, "bin"), 1);
-    assert_eq!(entries(&cache, "tmp"), 0, "no temporary files are left");
+    wait_for_entry(&cache);
+    assert_eq!(entries(&cache, "index"), INDEXED);
+    let programs = entries(&cache, "bin");
     let again = paco(&cache, &["run", file.to_str().unwrap()]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&again.stdout), "concurrent\n");
+    assert_eq!(entries(&cache, "bin"), programs, "the last run built nothing");
+}
+
+/// A program that a power failure may have cut has no manifest.
+#[test]
+fn a_program_without_its_manifest_is_built_again() {
+    let (dir, file) = project("fn main() {\n    print(1);\n}\n");
+    let cache = dir.path().join("cache");
+    let run = || paco(&cache, &["run", file.to_str().unwrap()]).output().unwrap().stdout;
+    assert_eq!(run(), b"1\n");
+    wait_for_entry(&cache);
+    for binary in fs::read_dir(cache.join("bin")).unwrap() {
+        fs::write(binary.unwrap().path(), "").unwrap();
+    }
+    fs::remove_dir_all(cache.join("index")).unwrap();
+    assert_eq!(run(), b"1\n");
+    wait_for_entry(&cache);
+    let programs = entries(&cache, "bin");
+    assert_eq!(run(), b"1\n");
+    assert_eq!(entries(&cache, "bin"), programs, "the last run built nothing");
 }

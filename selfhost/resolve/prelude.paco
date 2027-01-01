@@ -1,0 +1,32 @@
+module resolve;
+
+/// The functions and variants every module sees without an import, with the
+/// builtins the standard library calls.
+fn is_prelude_value(name: &string) -> bool {
+    match *name {
+        "print" | "panic" | "todo" | "Some" | "None" | "Ok" | "Err" | "channel" | "spawn_blocking" => true,
+        "slice_of_zeros" | "array_of_zeros" | "size_of" | "align_of" | "offset_of" => true,
+        "slice_sort_native" | "slice_take" | "value_replace" | "slice_as_ptr" | "slice_as_mut_ptr" => true,
+        "ptr_null" | "ptr_null_mut" | "splice_field" | "fields_of" | "variants_of" | "is_enum" => true,
+        "type_name" | "code_to_string" | "string_concat" | "string_join" | "string_join_borrowed" | "int_to_string" => true,
+        "uint_to_string" | "bool_to_string" | "float_to_string" | "float_to_fixed" => true,
+        "char_to_string" | "string_len_bytes" => true,
+        "string_char_at" | "string_next_char_boundary" | "string_byte_at" | "string_slice_utf8" => true,
+        "string_as_bytes" | "string_to_bytes" | "string_from_bytes" | "bytes_write_string" => true,
+        "string_hash" | "rt_hash_seed" | "string_parse_float" | "fs_read_to_string" | "fs_write_string" => true,
+        "stdin_read_to_string" | "stdin_read_line" | "stderr_write" | "stdout_write_string" => true,
+        "stdout_write_bytes" | "stdout_flush" | "stderr_write_string" | "arg_count" | "arg_at" => true,
+        "rt_sleep_ns" | "rt_monotonic_ns" | "rt_wall_ns" | "rt_scope_open" | "rt_scope_select" => true,
+        "rt_scope_limit" | "rt_scope_deadline" | "rt_scope_cancel" | "rt_scope_wait" | "rt_scope_close" => true,
+        "rt_cancelled" | "rt_next_stack" | "rt_wait_fd" | "rt_exit" | "rt_tcp_listen" | "rt_tcp_port" => true,
+        "rt_tcp_stop_listening" | "rt_tcp_connect" | "rt_tcp_accept" | "rt_tcp_read" => true,
+        "rt_tcp_read_string" | "rt_tcp_write" | "rt_tcp_set_deadline" | "rt_tcp_close" | "rt_tls_start" => true,
+        "rt_fs_read" | "rt_fs_write" | "rt_fs_list" | "rt_fs_create_dir" | "rt_fs_create_new_dir" => true,
+        "rt_fs_remove_file" | "rt_fs_remove_dir_all" | "rt_fs_rename" | "rt_fs_metadata" => true,
+        "rt_fs_canonical" | "rt_fs_set_executable" | "rt_process_run" | "rt_process_replace" => true,
+        "rt_env_var" | "rt_env_current_dir" | "rt_env_current_exe" | "rt_env_os" | "rt_env_arch" => true,
+        "rt_path_join" | "rt_path_is_absolute" | "rt_path_part" | "rt_path_split_list" => true,
+        "rt_os_error_kind" | "rt_os_error_message" => true,
+        _ => false,
+    }
+}

@@ -18,17 +18,10 @@ fn word(base: &Place, index: usize) -> Operand {
     Operand::Copy(Place::Field { base: Box::new(base.clone()), field: index.to_string() })
 }
 
-/// Whether `function` receives its `&self` as a value: a number, `bool` or
-/// `char` is.
-fn takes_self_by_value(concrete: &Type, function: &FnDecl) -> bool {
-    matches!(concrete, Type::Int(_) | Type::Float(_) | Type::Bool | Type::Char)
-        && matches!(function.params.first().map(|param| &param.ty), Some(Ty::Borrow { mutable: false, .. }))
-}
-
 impl Lowerer<'_> {
     /// `expr` as the trait object, or the view, `coercion` makes of it.
     pub(super) fn lower_dyn_coercion(&mut self, expr: &Expr, coercion: &Coercion) -> Operand {
-        let outer = self.uncoerced.replace(std::ptr::from_ref(expr));
+        let outer = std::mem::replace(&mut self.uncoerced, expr.node());
         let operand = self.lower_uncoerced(expr, coercion);
         self.uncoerced = outer;
         operand

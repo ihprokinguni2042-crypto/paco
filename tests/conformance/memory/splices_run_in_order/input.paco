@@ -1,0 +1,23 @@
+module main;
+
+// The splices of a quote run in order: a borrow that one gives away is not
+// used by the next.
+
+fn take(s: string) {}
+
+fn read(s: &string) -> i64 {
+    1
+}
+
+fn main() {
+    comptime {
+        let text = "old" + "value";
+        let other = "other" + "value";
+        let mut view = &text;
+        take(text);
+        let code = quote {
+            (#({ view = &other; 1 }), #(read(view)))
+        };
+    }
+    print("ok");
+}

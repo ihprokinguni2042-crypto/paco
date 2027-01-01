@@ -1,0 +1,131 @@
+module main;
+
+use stdlib::autodiff;
+use stdlib::dims;
+
+struct Grid<T, dim K> {
+    data: []f32,
+    other: []T,
+    type Tangent = Slope<K, T>;
+
+    fn extent(&self, axis: i64) -> i64 {
+        self.data.len()
+    }
+
+    fn zero_tangent(&self) -> Slope<K, T> {
+        print("zero_tangent");
+        print(K);
+        Slope { data: slice_of_zeros<f32>(self.data.len()), other: slice_of_zeros<T>(1) }
+    }
+
+    fn move_by(&mut self, offset: &Slope<K, T>) {}
+}
+
+struct Slope<dim K, T> {
+    data: []f32,
+    other: []T,
+    type Tangent = Slope<K, T>;
+
+    fn zero_tangent(&self) -> Slope<K, T> {
+        Slope { data: slice_of_zeros<f32>(self.data.len()), other: slice_of_zeros<T>(1) }
+    }
+
+    fn move_by(&mut self, offset: &Slope<K, T>) {}
+
+    fn add(&self, other: &Slope<K, T>) -> Slope<K, T> {
+        print("add");
+        print(K);
+        let mut data = slice_of_zeros<f32>(self.data.len());
+        for i in 0..self.data.len() {
+            data[i] = self.data[i] + other.data[i];
+        }
+        Slope { data: data, other: slice_of_zeros<T>(1) }
+    }
+}
+
+struct FirstPullback<dim K, dim Twice> {
+    size: i64,
+    type Seed = f32;
+    type Gradients = Slope<K, i64>;
+
+    fn pullback(self, seed: f32) -> Slope<K, i64> {
+        print("pullback");
+        print(K);
+        print(Twice);
+        let mut data = slice_of_zeros<f32>(self.size);
+        data[0] = seed;
+        Slope { data: data, other: slice_of_zeros<i64>(1) }
+    }
+}
+
+fn first_of<dim K>(s: &Grid<i64, K>) -> f32 {
+    s.data[0]
+}
+
+#[derivative(of = first_of)]
+fn first_derivative<dim K>(s: &Grid<i64, K>) -> (f32, FirstPullback<K, K * 2>) {
+    (s.data[0], FirstPullback { size: s.data.len() })
+}
+
+#[differentiable]
+fn in_loop<dim K>(s: Grid<i64, K>) -> f32 {
+    let mut total: f32 = 0.0;
+    for i in 0..3 {
+        total = total + first_of(&s);
+    }
+    total
+}
+
+#[differentiable]
+fn anonymous(s: Grid<i64, Dyn>) -> f32 {
+    first_of(&s) + first_of(&s)
+}
+
+#[differentiable]
+fn fixed(s: Grid<i64, 3>) -> f32 {
+    first_of(&s) + first_of(&s)
+}
+
+// The name belongs to the body: an extent that a `let` reads.
+#[differentiable]
+fn named_inside(s: Grid<i64, Dyn>) -> f32 {
+    let before = first_of(&s);
+    let n = s.dim(0);
+    let t: Grid<i64, n> = unsafe { s.assume_dims() };
+    before + first_of(&t)
+}
+
+fn grid(size: i64) -> Grid<i64, Dyn> {
+    Grid { data: slice_of_zeros<f32>(size), other: slice_of_zeros<i64>(1) }
+}
+
+fn run() -> Result<(), dims::DimError> {
+    let g = grid(3);
+    let n = g.dim(0);
+
+    print("-- in_loop");
+    let named: Grid<i64, n> = grid(3).with_dims()?;
+    let (value, gradient) = autodiff::grad(in_loop, named);
+    print(gradient.data[0]);
+
+    print("-- anonymous");
+    let (value, gradient) = autodiff::grad(anonymous, grid(3));
+    print(gradient.data[0]);
+
+    print("-- fixed");
+    let fixed_grid: Grid<i64, 3> = Grid { data: slice_of_zeros<f32>(3), other: slice_of_zeros<i64>(1) };
+    let (value, gradient) = autodiff::grad(fixed, fixed_grid);
+    print(gradient.data[0]);
+
+    print("-- named_inside");
+    let (value, gradient) = autodiff::grad(named_inside, grid(3));
+    print(gradient.data[0]);
+    Ok(())
+}
+
+fn main() {
+    match run() {
+        Ok(value) => print("ok"),
+        Err(error) => print(error.display()),
+    }
+}

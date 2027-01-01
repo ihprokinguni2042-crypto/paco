@@ -4,14 +4,15 @@ error[PACO-E0340] input.paco:11:19: `[value; N]` copies its value, and `string` 
   note: write each element, or build the values in a `Vec`
 error[PACO-E0302] input.paco:12:5: type mismatch: expected [i64; 3], found [i64; 2]
 error[PACO-E0302] input.paco:13:31: type mismatch: expected i64, found string
-error[PACO-E0302] input.paco:14:11: type mismatch: expected []i64, found [i64; 3]
+error[PACO-E0302] input.paco:14:17: type mismatch: expected []i64, found [i64; 3]
 error[PACO-E0314] input.paco:15:11: method `nope` not found for `[i64; 3]`
 error[PACO-E0338] input.paco:17:24: an array's length must be a constant `i64` that is not negative, found `n`
 error[PACO-E0338] input.paco:18:25: an array's length cannot be negative, found `-1`
-error[PACO-E0302] input.paco:19:11: type mismatch: expected [i64; 1], found [i64; 2]
+error[PACO-E0302] input.paco:19:21: type mismatch: expected [i64; 1], found [i64; 2]
 error[PACO-E0301] input.paco:20:11: type mismatch: `[T; N]::eq` expects &[i64; 3], found [i64; 2]
 error[PACO-E0340] input.paco:21:5: `[Q; 1]` does not satisfy `Display`; `print` requires it
   note: that needs `Q: Display`
 error[PACO-E0360] input.paco:22:17: cannot infer the element type of `[]`; add a type annotation
   note: an array that may grow is a `Vec`: `Vec::new()`
 error[PACO-E0307] input.paco:23:5: cannot assign through immutable binding or shared borrow
+  fix (review): declare `a` as `mut`

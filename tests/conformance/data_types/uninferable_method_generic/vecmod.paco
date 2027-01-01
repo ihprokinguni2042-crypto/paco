@@ -60,7 +60,7 @@ pub struct SumPullback<T: Numeric + Add + Copy, const D: int> {
 }
 
 #[derivative(of = T2::sum)]
-pub fn sum_derivative<T: Numeric + Add + Copy, const D: int>(t: T2<T, D>) -> (T, SumPullback<T, D>) {
+pub fn sum_derivative<T: Numeric + Add + Copy, const D: int>(t: &T2<T, D>) -> (T, SumPullback<T, D>) {
     (t.sum(), SumPullback { len: t.v.len() })
 }
 
@@ -85,7 +85,7 @@ pub struct AddScaledPullback<T: Numeric + Add + Copy, const D: int, const K: int
 
 #[derivative(of = T2::add_scaled)]
 pub fn add_scaled_derivative<T: Numeric + Add + Copy, const D: int, const K: int>(
-    a: T2<T, D>,
+    a: &T2<T, D>,
     b: &T2<T, D>,
 ) -> (T2<T, D>, AddScaledPullback<T, D, K>) {
     let mut out = T2<T, D>::zeros(a.v.len());

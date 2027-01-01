@@ -13,7 +13,7 @@ use paco_syntax::{
         Param, Pat, QuoteBody, SelectArm, Stmt, StructDecl, TraitDecl, Ty, UseDecl, UsePathKind, VariantFields,
     },
     lex::{Token, lex},
-    parse::parse_module,
+    parse::parse_unplaced,
 };
 
 #[allow(dead_code, reason = "the differential test includes this file as a module and calls `run`")]
@@ -50,7 +50,7 @@ pub fn run(command: &str, path: &str, source: &str) -> Result<String, String> {
     let tokens = lex(source, file, &mut reporter);
     let text = match command {
         "tokens" => dump_tokens(&tokens),
-        _ => parse_module(&tokens, &mut reporter).map(|module| dump_ast(&module)).unwrap_or_default(),
+        _ => parse_unplaced(&tokens, &mut reporter).map(|module| dump_ast(&module)).unwrap_or_default(),
     };
     if reporter.has_errors() { Err(reporter.emit_to_string(&sources)) } else { Ok(text) }
 }
@@ -329,6 +329,7 @@ impl Dump {
         for decl in assoc_types {
             self.open("assoc_types", "AssocTypeDecl", decl.span);
             self.text("name", &decl.name);
+            self.tys("bounds", &decl.bounds);
             if let Some(ty) = &decl.default {
                 self.ty("default", ty);
             }

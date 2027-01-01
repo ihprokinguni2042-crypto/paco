@@ -1,5 +1,5 @@
 fn main() {
     let mut seen: Set<(i64, f64)> = Set::new();
     seen.insert((1, 2.0));
-    print((1, 2.5).hash());
+    print((1, 2.5).hash(7));
 }

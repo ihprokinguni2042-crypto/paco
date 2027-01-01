@@ -85,10 +85,11 @@ fn json_carries_the_same_text_and_the_overview_its_topics() {
     assert!(errors.get("topics").is_none(), "{errors}");
 }
 
-/// A fenced `paco` block, and the code its info string says it fails with.
+/// A fenced `paco` block, and the code its info string says `paco check` gives.
 struct Example {
     line: usize,
-    error: Option<String>,
+    code: Option<String>,
+    fails: bool,
     source: String,
 }
 
@@ -99,25 +100,24 @@ fn examples(page: &str) -> Vec<Example> {
         let Some(info) = line.strip_prefix("```") else { continue };
         let source: String =
             lines.by_ref().map(|(_, line)| line).take_while(|line| *line != "```").flat_map(|l| [l, "\n"]).collect();
-        let error = match info {
-            "paco" => None,
-            _ if info.starts_with("paco") => {
-                let code = info.strip_prefix("paco,error=").unwrap_or_else(|| panic!("line {}: `{info}`", index + 1));
-                Some(format!("PACO-{code}"))
-            }
+        let (code, fails) = match info.split_once('=') {
+            None if info == "paco" => (None, false),
+            Some(("paco,error", code)) => (Some(format!("PACO-{code}")), true),
+            Some(("paco,warning", code)) => (Some(format!("PACO-{code}")), false),
+            _ if info.starts_with("paco") => panic!("line {}: `{info}`", index + 1),
             _ => continue,
         };
-        found.push(Example { line: index + 1, error, source });
+        found.push(Example { line: index + 1, code, fails, source });
     }
     found
 }
 
-/// Every example of `topic` compiles without a warning, or fails with exactly
-/// the code it names.
+/// Every example of `topic` compiles without a warning, or has exactly the
+/// error or the warning it names.
 fn check_examples(topic: Option<&str>) {
     let dir = tempfile::tempdir().expect("a scratch directory");
     let name = topic.unwrap_or("overview");
-    for Example { line, error, source } in examples(&page(dir.path(), topic)) {
+    for Example { line, code, fails, source } in examples(&page(dir.path(), topic)) {
         let is_test = source.contains("#[test]") || source.contains("#[bench]");
         let example = dir.path().join(line.to_string());
         std::fs::create_dir(&example).expect("a directory for the example");
@@ -130,8 +130,8 @@ fn check_examples(topic: Option<&str>) {
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter_map(|object| object["code"].as_str().map(str::to_string))
             .collect();
-        assert!(codes.iter().eq(error.iter()), "{name}, line {line}: expected {error:?}\n{stdout}{source}");
-        assert_eq!(output.status.success(), error.is_none(), "{name}, line {line}\n{stdout}{source}");
+        assert!(codes.iter().eq(code.iter()), "{name}, line {line}: expected {code:?}\n{stdout}{source}");
+        assert_eq!(output.status.success(), !fails, "{name}, line {line}\n{stdout}{source}");
     }
 }
 

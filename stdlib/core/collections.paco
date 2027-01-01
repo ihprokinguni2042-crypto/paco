@@ -103,6 +103,17 @@ pub struct Vec<T> {
         self.get(self.len - 1)
     }
 
+    /// Like `first`, for changing the element in place.
+    pub fn first_mut(&mut self) -> Option<&mut T> {
+        self.get_mut(0)
+    }
+
+    /// Like `last`, for changing the element in place.
+    pub fn last_mut(&mut self) -> Option<&mut T> {
+        let last = self.len - 1;
+        self.get_mut(last)
+    }
+
     pub fn len(&self) -> i64 {
         self.len
     }
@@ -137,6 +148,19 @@ pub struct Vec<T> {
         for value in other {
             self.push(value);
         }
+    }
+
+    /// Keeps the elements for which `keep` is true, in order, and drops the
+    /// others.
+    pub fn retain(&mut self, keep: fn(&T) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.len {
+            if keep(&self.data[i]) {
+                self.swap(kept, i);
+                kept += 1;
+            }
+        }
+        self.truncate(kept);
     }
 
     /// Reverses the order of the elements in place.
@@ -324,6 +348,8 @@ pub struct Map<K, V> {
     /// Removed slots still on probe paths; `len + holes` is the table's real
     /// occupancy, which drives growth so a table of tombstones cannot fill.
     holes: i64,
+    /// What the keys are hashed with, chosen with the first table.
+    seed: u64,
 
     pub fn new() -> Self {
         Map {
@@ -332,12 +358,36 @@ pub struct Map<K, V> {
             used: slice_of_zeros<bool>(0),
             deleted: slice_of_zeros<bool>(0),
             len: 0,
-            holes: 0
+            holes: 0,
+            seed: 0
         }
     }
 
     pub fn len(&self) -> i64 {
         self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Drops every key and value; the capacity stays.
+    pub fn clear(&mut self) {
+        for i in 0..self.used.len() {
+            if self.used[i] {
+                self.used[i] = false;
+                self.deleted[i] = true;
+                self.holes = self.holes + 1;
+                self.len = self.len - 1;
+                let _ = slice_take(&mut self.keys, i);
+                let _ = slice_take(&mut self.values, i);
+            }
+        }
+        // A key that a `drop` left behind by panicking needs the marks until here.
+        for i in 0..self.deleted.len() {
+            self.deleted[i] = false;
+        }
+        self.holes = 0;
     }
 
     /// A borrow of each key and value, in no particular order: what
@@ -576,18 +626,29 @@ pub methods<K: Hash + Eq, V> Map<K, V> {
     }
 
     fn slot_of(&self, key: &K) -> i64 {
-        slot_in(&self.keys, &self.used, &self.deleted, key)
+        slot_in(&self.keys, &self.used, &self.deleted, key, self.seed)
     }
 
+    /// Moves the entries to a table without tombstones, twice the size unless
+    /// the tombstones are what filled this one.
     fn grow(&mut self) {
-        let capacity = if self.keys.len() == 0 { 8 } else { self.keys.len() * 2 };
+        // A table made in `comptime` has the fixed seed until it grows here.
+        self.seed = rt_hash_seed();
+        let slots = self.keys.len();
+        let capacity = if slots == 0 {
+            8
+        } else if self.len * 4 <= slots {
+            slots
+        } else {
+            slots * 2
+        };
         let mut keys: []K = slice_of_zeros<K>(capacity);
         let mut values: []V = slice_of_zeros<V>(capacity);
         let mut used: []bool = slice_of_zeros<bool>(capacity);
         let mut deleted: []bool = slice_of_zeros<bool>(capacity);
         for i in 0..self.used.len() {
             if self.used[i] {
-                let slot = slot_in(&keys, &used, &deleted, &self.keys[i]);
+                let slot = slot_in(&keys, &used, &deleted, &self.keys[i], self.seed);
                 used[slot] = true;
                 keys[slot] = slice_take(&mut self.keys, i);
                 values[slot] = slice_take(&mut self.values, i);
@@ -618,16 +679,16 @@ pub methods<K: Clone, V: Clone> Map<K, V> {
             }
             deleted[i] = self.deleted[i];
         }
-        Map { keys: keys, values: values, used: used, deleted: deleted, len: self.len, holes: self.holes }
+        Map { keys: keys, values: values, used: used, deleted: deleted, len: self.len, holes: self.holes, seed: self.seed }
     }
 }
 
 /// The slot of a power-of-two table holding `key`, or the slot where an
 /// insertion belongs: the first tombstone on the probe path, else the first
 /// empty slot.
-fn slot_in<K: Hash + Eq>(keys: &[]K, used: &[]bool, deleted: &[]bool, key: &K) -> i64 {
+fn slot_in<K: Hash + Eq>(keys: &[]K, used: &[]bool, deleted: &[]bool, key: &K, seed: u64) -> i64 {
     let mask = keys.len() - 1;
-    let mut slot = (hash_of(key) & (mask as u64)) as i64;
+    let mut slot = (key.hash(seed) & (mask as u64)) as i64;
     let mut first_deleted: i64 = -1;
     while used[slot] || deleted[slot] {
         if used[slot] && keys[slot] == *key {
@@ -654,6 +715,15 @@ pub struct Set<T> {
 
     pub fn len(&self) -> i64 {
         self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Drops every element; the capacity stays.
+    pub fn clear(&mut self) {
+        self.items.clear()
     }
 
     /// A borrow of each element, in no particular order: what `for x in &s`
@@ -752,6 +822,10 @@ pub struct StringBuf {
         self.len
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     pub fn to_string(&self) -> string {
         match string_from_bytes(&self.bytes, 0, self.len) {
             Some(s) => s,
@@ -774,8 +848,9 @@ pub struct StringBuf {
                 new_cap = new_cap * 2;
             }
             let mut grown: []u8 = slice_of_zeros<u8>(new_cap);
-            for i in 0..self.len {
-                grown[i] = self.bytes[i];
+            let used = &self.bytes[0..self.len];
+            for i in 0..used.len() {
+                grown[i] = used[i];
             }
             self.bytes = grown;
         }
@@ -816,10 +891,10 @@ pub methods<T: Eq> Vec<T> {
 
 pub methods<T: Hash> Vec<T> {
     /// A hash of the length and of every element in order.
-    pub fn hash(&self) -> u64 {
-        let mut hash = self.len.hash();
+    pub fn hash(&self, seed: u64) -> u64 {
+        let mut hash = self.len.hash(seed);
         for i in 0..self.len {
-            hash = (hash, self.data[i].hash()).hash();
+            hash = (hash, self.data[i].hash(seed)).hash(seed);
         }
         hash
     }
@@ -851,11 +926,15 @@ pub methods<T: Clone> Vec<T> {
     }
 }
 
-pub methods Vec<string> {
-    /// The strings in order with `sep` between them:
-    /// `["a", "b"].join(&", ")` is `"a, b"`. An empty `Vec` gives `""`.
-    pub fn join(&self, sep: &string) -> string {
+methods Vec<string>: Join {
+    fn join(&self, sep: &string) -> string {
         string_join(&self.data[0..self.len], sep)
+    }
+}
+
+methods Vec<&string>: Join {
+    fn join(&self, sep: &string) -> string {
+        string_join_borrowed(&self.data[0..self.len], sep)
     }
 }
 
@@ -865,6 +944,12 @@ pub methods<T> Vec<T> {
     /// number otherwise. Stable, O(n log n).
     pub fn sort_by(&mut self, compare: fn(&T, &T) -> i64) {
         sort_prefix_by(&mut self.data, self.len, compare);
+    }
+
+    /// Sorts by what `key` gives for each element. Stable, O(n log n); `key`
+    /// runs twice for each comparison.
+    pub fn sort_by_key<K: Ord>(&mut self, key: fn(&T) -> K) {
+        self.sort_by(|a, b| key(a).cmp(&key(b)));
     }
 }
 

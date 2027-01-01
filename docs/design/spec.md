@@ -149,7 +149,8 @@ is evaluated: `f(x, bump(&mut x))` passes the value `x` had before `bump` ran.
    both operands, so the right one cannot change the left (rule 8).
 2. A call evaluates the callee, then the receiver, then the arguments left to
    right. A `&mut self` receiver's place is evaluated first, but its borrow
-   starts at the call, so `v.push(v.len())` is accepted.
+   starts at the call, so `v.push(v.len())` is accepted. The call reads the
+   receiver then, so what the arguments leave in it has to be alive.
 3. `place = value` evaluates the place's sub-expressions (the index in
    `v[i]`), then `value`, then stores. `place op= value` evaluates the place's
    sub-expressions once, then `value`, then reads the place, applies the
@@ -157,7 +158,9 @@ is evaluated: `f(x, bump(&mut x))` passes the value `x` had before `bump` ran.
    the store: in `*f(&mut v) = value`, `value` cannot change `v` (`PACO-E0604`).
 4. A struct, enum or union literal evaluates its field expressions in the
    order written, not declaration order. Tuples and arrays evaluate elements
-   left to right; `[value; N]` evaluates `value` once.
+   left to right; `[value; N]` evaluates `value` once. What one of them borrows
+   is held while the later ones run, as with call arguments, so `(&x, { x = y;
+   0 })` is `PACO-E0607`.
 5. `a[i]` evaluates `a`, then `i`, then checks bounds. `a..b` evaluates `a`,
    then `b`.
 6. The address of a place is computed, and its bounds checked, at the read,
@@ -169,7 +172,10 @@ is evaluated: `f(x, bump(&mut x))` passes the value `x` had before `bump` ran.
    order of creation. A temporary lives until the end of the statement that
    created it; a condition temporary is dropped before the body runs, and a
    `match` scrutinee temporary lives until the end of the `match`, and one in
-   the header of a `for` until the end of the loop.
+   the header of a `for` until the end of the loop. The last expression of a
+   block and the body of an arm are a statement of that block or arm: their
+   temporaries are dropped when it ends, before its locals, which they may borrow.
+   `return`, `break`, `continue` and `?` drop in the same order.
 8. A borrow that stays live while a later operand runs is the ordinary borrow
    conflict (`PACO-E0604`).
 
@@ -262,7 +268,8 @@ its own pattern bound, since the guard may still reject the arm. `print`, the
 
 `let b = a;` moves a `&mut T` binding. Passing one as an argument or using it as
 a receiver reborrows it for the call, so it stays usable afterwards: with
-`v: &mut Vec<i64>`, `g(v); g(v);` is accepted.
+`v: &mut Vec<i64>`, `g(v); g(v);` is accepted, also when the parameter of `g` is a
+`&Vec<i64>`. A variable or a field of type `&T` takes `&*v`.
 
 To take a value out of a place that cannot be moved from, such as a field
 reached through `&mut`, put another one in: `mem::replace(&mut self.name, name)`
@@ -409,6 +416,23 @@ struct Lexer {
   the call stores the borrow in another argument, as `all.push(part)` does.
 - A closure captures whole variables, and moving a field out of a variable moves
   the variable (`PACO-E0606`).
+- A borrow is in use at a point when some path from there uses what holds it,
+  before that has another value. The paths are those of `return`, `break`,
+  `continue` and `?`, each arm of a `match` or a `select`, and the way back to the
+  start of a loop:
+
+  ```paco
+  fn pick(text: string) -> Option<string> {
+      let view = &text;
+      if long(view) {
+          return Some(text);   // accepted: no path from here uses `view`
+      }
+      if long(view) { None } else { Some("x") }
+  }
+  ```
+
+  What an operand holds is in use until the other operands of its expression have
+  run.
 - A borrow that one iteration of a loop leaves in a variable from outside the
   loop is still live when the next iteration starts.
 - A borrow that a call of a closure leaves in a variable the closure captures is
@@ -444,10 +468,13 @@ struct Lexer {
 A function used as a value has one of two types, `fn(A) -> R` and
 `move fn(A) -> R`: see "Closures" below.
 
-A call can store one argument in another. When it passes a `&mut H` and `H` can
-hold a borrow, every borrow in the other arguments counts as held by the `H`
-afterwards, so `register(&mut handlers, || *r + 1)` keeps what `r` points at
-borrowed for as long as `handlers` is used (`PACO-E0602`).
+A call can store one argument in another. When it passes a `&mut H` and `H` has
+room for a borrow of what another argument is, holds or points to, the borrows in
+that argument count as held by the `H` afterwards, so
+`register(&mut handlers, || *r + 1)` keeps what `r` points at borrowed for as long
+as `handlers` is used (`PACO-E0602`). The types tell what there is room for: a
+struct whose only borrow is a `&string` never keeps a `&mut i64`. One that holds a
+function value, a `&dyn Trait` or a raw pointer has room for any borrow.
 
 ### Lifetime inference
 
@@ -620,8 +647,11 @@ Calls:
       in a captured variable or through another parameter;
     - where a function's parameter has the type `fn(&A) -> R` or
       `fn(&mut A) -> R`, with `R` a type parameter of that function, a call cannot
-      instantiate `R` with a type that holds a borrow. `fn(A) -> R` is not
-      affected: there the callee passes on a value it was given.
+      instantiate `R` with a type that holds a borrow, also when the callback
+      reaches it through other generic code, which is checked once the types are
+      known. `fn(A) -> R` is not affected: there the callee passes on a value it
+      was given. So the function may change what it lent while it still holds the
+      result: `let r = f(&mut self); self.depth -= 1; r`.
 
 Tasks:
 
@@ -675,7 +705,9 @@ fn eval(e: &Expr) -> i64 {
 2. `Box::new(value)` makes a box and `b.into_inner()` takes the value back out.
 3. A box is used like the value in it. Field access, method calls and indexing
    see through it, and where a type is expected `&Box<T>` is accepted as `&T` and
-   `&mut Box<T>` as `&mut T`. Changing the value, or calling a `&mut self` method
+   `&mut Box<T>` as `&mut T`. In the same places `&Rc<T>` and `&Arc<T>` are accepted
+   as `&T`, and pointers inside pointers are all looked through, so `&Arc<Box<T>>` is
+   a `&T` too. An `Rc<dyn Trait>` or `Arc<dyn Trait>` is not. Changing the value, or calling a `&mut self` method
    on it, needs a `mut` binding of the box (`PACO-E0307`).
 4. `*b` is the value itself, a place of type `T`. `*b = v` replaces it.
    `let x = *b;` moves it out and uses the box up, like `into_inner`, when `b` is
@@ -808,7 +840,9 @@ owning it:
   `for` creates lives until the loop ends, so `for line in read()?.lines()` works.
 
 A borrow of a temporary can't be kept past that statement: `let r = &(a + b)` and
-`fn f() -> &string { &make() }` are `PACO-E0601`. A string literal, and a
+`fn f() -> &string { &make() }` are `PACO-E0601`. Neither can the value of a block
+or of an arm borrow one of its locals or temporaries, even if the next call is all
+that reads it: `show({ make().name() })` is `PACO-E0601` too. A string literal, and a
 constant that is one, is not a temporary: it lives as long as the program, so
 `&"text"` may be bound, stored and returned.
 
@@ -819,6 +853,10 @@ part and leaves the binding unusable; its other parts are still dropped with
 it. The parts of a type with its own `Drop` can't be moved out one by one
 (`PACO-E0503`). An arm whose guard is false gives back what its pattern bound,
 so the next arm still finds the whole value. A panic runs the drops of every frame it unwinds (§8).
+
+`drop(value)`, from the prelude, moves a value in and drops it there, before the end of its
+scope. `&mut` of a temporary, as in `fill(&mut Vec::new())`, borrows it until the end of the
+statement, like `&`; `&mut` of a constant is `PACO-E0307`.
 
 A type opts into custom cleanup with the prelude trait `Drop`:
 
@@ -1042,6 +1080,10 @@ and `Eq`; the closures are plain `fn(..) -> ..` parameters:
 | `and_then(f: fn(T) -> Option<U>) -> Option<U>` | `and_then(f: fn(T) -> Result<U, E>) -> Result<U, E>` |
 | `ok_or(err: E) -> Result<T, E>` | `map_err(f: fn(E) -> F) -> Result<T, F>` |
 | `ok_or_else(f: fn() -> E) -> Result<T, E>` | `ok() -> Option<T>` |
+| `or(other: Option<T>) -> Option<T>` | `err() -> Option<E>` |
+| `or_else(f: fn() -> Option<T>) -> Option<T>` | `or_else(f: fn(E) -> Result<T, F>) -> Result<T, F>` |
+| `filter(f: fn(&T) -> bool) -> Option<T>` | |
+| `is_some_and(f: fn(T) -> bool) -> bool` | |
 
 ```paco
 let port = env_var("PORT").and_then(|s| s.parse_int()).unwrap_or(8080);
@@ -1051,6 +1093,27 @@ let cfg = read_file(path).map_err(|e| ConfigError::Io(e))?;
 Decision: **no implicit panics.** `panic` exists, but only for unrecoverable bugs
 (invariant violations), never for normal control flow. It takes at most one
 argument, which must satisfy `Display` and is only read, as by `print`.
+
+### Unfinished code
+
+`todo()` stands for code that is not written yet. It takes the same argument as
+`panic`, and gives no value, so it is valid where any type is expected:
+
+```paco
+fn area(w: i64, h: i64) -> i64 {
+    todo("multiply them")
+}
+```
+
+1. `paco check`, `build`, `run` and `test` report each one as the warning
+   `PACO-L0004`. Its notes have the type that the place needs, when something in the
+   program decides it, and the names in scope with their types, up to 16.
+2. Reaching one panics with `not implemented`, or `not implemented: ` and the message.
+3. `paco build --release` refuses a program with one, in a dependency too:
+   `PACO-E1011`. It is not a lint, so `#[allow]` can't hide it.
+4. `paco query todos` lists them.
+
+`todo` is a function of the prelude, not a keyword: a program may declare its own.
 
 ### Automatic error conversion (`From<T>`)
 
@@ -1343,7 +1406,10 @@ called: the order of the imports never chooses.
 different bounds. A bound may fix an associated type: `I: Iter<Item = i64>` accepts an
 iterator whose `Item` is `i64`, and `Item = Self::Item` or `Item = B::Item` names the
 associated type of another parameter. A `where` clause may bound an associated type
-as well: `where I::Item: Ord`. A field of a struct or enum may have such a type,
+as well: `where I::Item: Ord`. A trait may bound its own, `type Node: Eq + Hash;`: a type
+satisfies the trait only with a `Node` that satisfies them, and wherever `G: Graph` holds,
+`G::Node: Eq + Hash` does too, with no `where`. This reaches one level: what the traits of
+those bounds require of their own associated types takes a `where`. A field of a struct or enum may have such a type,
 `last: Option<I::Item>`. The bounds of a struct or enum hold wherever its type is written
 or a value of it is built (`PACO-E0340`).
 
@@ -1354,8 +1420,10 @@ and the floats, `Hash` on the same types except the floats, and `Display` and `C
 on all of them. A tuple satisfies `Eq`, `Ord`, `Hash`, `Clone` or `Display` when each of
 its elements does: `cmp` is that of the first elements that differ, and `clone` clones
 the elements in order. The methods of `Eq`, `Ord`, `Hash` and `Display` can be called on
-them directly (`a.cmp(&b)`) or through a bound; `cmp` on a primitive is -1, 0 or 1, and on floats it
-follows the IEEE total order, as `sort()` does. Calling a method through a reference looks through to the referent
+them directly (`a.cmp(&b)`) or through a bound; `cmp` on a primitive is -1, 0 or 1. On floats
+it orders the numbers as the IEEE total order does (`-inf`, the negative numbers, `-0.0`,
+`0.0`, the positive numbers, `inf`) and puts every NaN after `inf`, whatever its sign and
+payload; two NaNs give 0. `==` and `<` are not affected. Calling a method through a reference looks through to the referent
 (`r.clone()` on a `&User` gives a `User`). A bound is stricter, and a reference type
 satisfies only these:
 
@@ -1396,6 +1464,8 @@ takes the iterator and gives another; a consumer walks it.
 |---|---|---|
 | `map<U>(self, f: fn(Self::Item) -> U)` | `MappedIter<Self, Self::Item, U>` | `U` |
 | `filter(self, f: fn(&Self::Item) -> bool)` | `FilterIter<Self, Self::Item>` | `Self::Item` |
+| `filter_map<U>(self, f: fn(Self::Item) -> Option<U>)` | `FilterMapIter<Self, Self::Item, U>` | `U` |
+| `take_while(self, f: fn(&Self::Item) -> bool)`, `skip_while(..)` | `TakeWhileIter<Self, Self::Item>`, `SkipWhileIter<Self, Self::Item>` | `Self::Item` |
 | `take(self, n: i64)`, `skip(self, n: i64)` | `TakeIter<Self>`, `SkipIter<Self>` | `Self::Item` |
 | `enumerate(self)` | `EnumerateIter<Self>` | `(i64, Self::Item)`, from 0 |
 | `zip<B: Iter>(self, other: B)` | `ZipIter<Self, B>` | `(Self::Item, B::Item)`; ends with the shorter |
@@ -1405,6 +1475,7 @@ takes the iterator and gives another; a consumer walks it.
 |---|---|
 | `collect<C: FromIter<Self::Item>>(self)` | `C` |
 | `fold<B>(self, init: B, f: fn(B, Self::Item) -> B)` | `B` |
+| `sum(self)`, where `Self::Item: Numeric + Copy + Add` | `Self::Item`, 0 for no items |
 | `count(self)` | `i64` |
 | `last(self)`, `nth(&mut self, n: i64)` | `Option<Self::Item>`; `nth` consumes `n + 1` items |
 | `find(&mut self, f: fn(&Self::Item) -> bool)` | `Option<Self::Item>`, the first match |
@@ -1460,8 +1531,8 @@ for s in &shapes { total += s.area() }
 A `T` that does not satisfy the trait is `PACO-E0363`: a call through `dyn` passes
 exactly the arguments the trait declares. For the same reason a type whose methods take
 a dimension as a hidden argument (§9: a `dim` parameter, or a `const` one bound
-to `Dyn`) does not coerce (`PACO-E0364`), and neither does a slice, whose borrow
-carries its length. `dyn Trait` has no size of its own, so it is written only
+to `Dyn`, of the type or of the methods' block) does not coerce (`PACO-E0364`), and
+neither does a slice, whose borrow carries its length. `dyn Trait` has no size of its own, so it is written only
 behind `&`, `&mut`, `Box`, `Rc` or `Arc` (`PACO-E0361`). A trait can be used as
 `dyn` when a vtable can hold each of its methods: a `&self` or `&mut self`
 receiver, no type parameters, and no `Self` outside the receiver. A trait that has
@@ -1598,6 +1669,11 @@ declares `fn default() -> Self`. The numbers give 0, `bool` gives `false`, `stri
 empty, and so are `Vec`, `Map` and `Set`; `Option` is `None`, and a `Box` holds the
 default of its type.
 
+The derives of a module run before what they write exists. The code that a derive runs,
+its function and what that calls, can't call what the module's derives write, only
+methods written by hand. Other compile-time code, such as a `comptime` block or a
+`comptime fn` that a constant calls, sees what the derives wrote.
+
 Typical uses are generated parsers and serializers: the generation runs at
 compile time, so it costs nothing at run time.
 
@@ -1693,6 +1769,12 @@ cheap, so spawning thousands is normal: an idle task takes about 6 KB of residen
 memory with 10 000 of them and 4.7 KB with 100 000 (`tests/bench/task_memory.paco`,
 x86-64 Linux 6.18, 2026-12-30).
 
+A task leaves its worker only where it waits, at the points that rule 5 of
+[Scopes, limits and cancellation](#scopes-limits-and-cancellation) lists. Nothing
+interrupts a task that computes: when there are as many of those as workers, one for
+each core, no other task runs until one of them waits or ends. A long computation goes
+in `spawn_blocking`, which has threads of its own, when other tasks have to go on.
+
 **Decision: a task's stack has a fixed size.** It never grows or moves, because
 borrows point into it.
 
@@ -1707,8 +1789,17 @@ borrows point into it.
   The program prints `fatal: stack overflow in a task (stack size 1048576 bytes);
   raise it with PACO_TASK_STACK` on stderr and ends with `SIGABRT`, or with status
   `0xC00000FD` on Windows. Running out of memory for a new stack is fatal too.
-- `main` runs on the process's main thread, with the stack the system gives it, and
-  its overflow is whatever the system does.
+- `task::with_stack(bytes, move || work())`, of `stdlib::task`, starts a task with a
+  stack of `bytes`, rounded up to the page size, for work that recurses deeper than
+  the others. It returns the task's handle, as `spawn` does, and panics when `bytes`
+  is below 65536. An overflow of it names that size and ends the message with
+  `raise the size given to task::with_stack`, since `PACO_TASK_STACK` doesn't
+  change it.
+- `main` runs on the process's main thread, with the stack the system gives it. Its
+  overflow prints `fatal: stack overflow in main (stack size 8388608 bytes); recurse
+  in a task, with a stack chosen by task::with_stack` and ends the same way. Without a
+  limit on the stack (`ulimit -s unlimited`), and on systems other than Linux, macOS
+  and Windows, it is whatever the system does.
 - On Linux before 6.13 each stack takes two of the memory mappings a process may
   have (`vm.max_map_count`, 65530 by default), which limits it to about 32 000 tasks
   at a time. Later kernels keep the stacks in one mapping.
@@ -1879,6 +1970,10 @@ to the values still queued:
 | The receiving side goes away: the last `Receiver` is dropped | dropped at that moment | `Err(SendError)`; the value is dropped | cannot happen |
 | Both sides are gone | whatever is left is dropped, once | | |
 
+`tx.clone()` makes another `Sender` of the same channel, so several tasks can send to
+it, and `Sender<T>` is `Clone` for every `T`. `tx.close()` closes the channel for all of
+them. A `Receiver` has no `clone`.
+
 A channel holds at least one value. A constant `capacity` below 1 is `PACO-E0372`, and
 any other panics with `channel capacity must be at least 1`.
 
@@ -2018,6 +2113,12 @@ iter fn drain_view(queue: &mut Vec<string>) -> &string {
   time. `min`/`max` return NaN if either operand is NaN and order `-0.0` below
   `0.0`; `f16`/`bf16` compute in `f64` and round. FP8 has none (`PACO-E0339`).
   Each has a derivative rule, so gradients flow through it.
+- **Everyday number methods** come from the prelude. Every integer type has `min`,
+  `max`, `clamp(low, high)` and `pow(exponent: i64)`; the signed ones also have `abs`,
+  `signum` and `rem_euclid`. `pow` and `abs` overflow like the operators, and a negative
+  exponent panics. `f64` and `f32` have `floor`, `ceil`, `trunc`, `round` (a half goes
+  away from zero), `clamp`, `is_nan` and `to_fixed(digits)`, the text with 0 to 100
+  decimals, rounded from the exact value.
 - **Operators on arrays/slices via traits** (`Add`, `Mul`...), allowing clean math
   notation on vectors and matrices with no runtime cost.
 - **Overflow checked in debug, wrapping in release.** `paco build` panics on
@@ -2199,7 +2300,8 @@ fn step(x: Grid<f32, Dyn, 784>, y: Grid<i64, Dyn>) -> Result<f32, dims::DimError
 `paco shapes file.paco` prints the shape of every `let`, with the origin of each
 name. Dimension diagnostics show where each name was bound, the expression as
 written and its normal form, and at most two fixes, machine-applicable under
-`--json`; `paco explain <code>` prints what a code means.
+`--json`; `paco explain <code>` prints what a code means. Diagnostic codes
+are case-insensitive, and the `PACO-` prefix is optional.
 
 Type parameters take trait bounds (`T: Add + Mul`); a bound is checked where
 the item is used, and allows the operators it names inside a generic body.
@@ -2282,8 +2384,8 @@ fn norm_derivative(v: &Vec2) -> (f64, NormPullback) {
 }
 ```
 
-The derivative takes the original function's parameters and returns its result
-together with a value satisfying `stdlib::autodiff::Pullback`, whose
+The derivative takes the original function's parameters, with the receiver of a
+method first (`&self` on `V` is `&V`), and returns its result together with a value satisfying `stdlib::autodiff::Pullback`, whose
 `pullback(self, seed)` maps the gradient of the result (`Seed`) to the
 gradients of the differentiable parameters (`Gradients`, a tuple when there are
 several). It may be declared in any module, including a fetched library, which
@@ -2426,6 +2528,11 @@ at compile time (`comptime`) and at run time, on every backend:
 
 Strings are **always valid UTF-8**, not raw bytes. This eliminates a whole class
 of encoding bugs, at the cost of slicing needing to be char/byte aware.
+
+A source file is UTF-8. A byte order mark (`U+FEFF`) that starts the file is skipped:
+lines and columns count as if it weren't there, and `paco fmt` writes the file without
+it. Anywhere else outside a string, a character literal or a comment it is
+`PACO-E0100`.
 
 A literal's escapes are `\n`, `\t`, `\r`, `\0`, `\\`, the quote that delimits it and
 `\u{...}`, a Unicode scalar value in hexadecimal; any other is `PACO-E0105`
@@ -2690,11 +2797,11 @@ problem the language creates.
 | Group | Names |
 |---|---|
 | Desugaring targets | `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Range`, `RangeInclusive` |
-| Traits the compiler resolves | `From`, `Into`, `Display`, `Clone`, `Copy`, `Drop`, `Eq`, `Ord`, `Hash`, `Default`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Index`, `IndexMut`, `Iter`, `FromIter`, `Call`, `Numeric` |
+| Traits the compiler resolves | `From`, `Into`, `Display`, `Clone`, `Copy`, `Drop`, `Eq`, `Ord`, `Hash`, `Default`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Index`, `IndexMut`, `Iter`, `FromIter`, `Join`, `Call`, `Numeric` |
 | Collections | `Vec`, `Map`, `Set`, `StringBuf` |
 | Ownership escape hatches | `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `RwLock` |
 | Concurrency | `channel`, `Sender`, `Receiver`, `scope`, `Scope`, `ScopedHandle`, `spawn_blocking`, `TaskPanic` |
-| Free functions | `print`, `panic` |
+| Free functions | `print`, `panic`, `todo` |
 | Layout of a type (§18) | `size_of`, `align_of`, `offset_of` |
 
 Not in the prelude, and imported like anything else: `Duration` (`stdlib::time`),
@@ -2810,8 +2917,21 @@ the way a parameter would.
 `Map<K, V>` and `Set<K>` are hash tables: their keys satisfy `Hash + Eq`, which
 every integer type, `bool`, `char` and `string` do natively (floats do not), as does
 a tuple of such types. A user type does with `#[derive(Eq, Hash)]`, which hashes the
-fields `eq` compares, or by declaring `fn hash(&self) -> u64`, which can combine
-its fields as `(self.a.hash(), self.b.hash()).hash()`. Equal keys must hash equally.
+fields `eq` compares, or by declaring `fn hash(&self, seed: u64) -> u64`, which can
+combine its fields as `(self.a.hash(seed), self.b.hash(seed)).hash(seed)`.
+
+A hash depends only on the value and the seed, and is the same at compile time, in
+every build and on every target. Equal keys must hash equally for the same seed. The
+hash of a `string` is SipHash-1-3 of its bytes, with a key made from the seed; that of
+an integer, a `bool` or a `char` mixes the value with the seed. A tuple, an array, an
+`Option`, a `Vec` and a derived `hash` pass the seed to each element or field.
+
+`Map` and `Set` use one seed for the whole process, from the system's random source,
+so nobody can work out keys that land in the same slots. Their iteration order may
+then be different in each run. In `comptime` the seed is fixed, so that a build gives
+the same result each time; a value computed there that depends on the order may differ
+from the one the program computes.
+
 `Option<T>` and `Vec<T>` satisfy `Eq`, `Ord` and `Hash` when `T` does. `insert`, `get`,
 `get_or_insert`, `remove` and `contains_key` take expected constant time.
 `Map::remove(&mut self, key: &K) -> Option<V>` returns the value it took out
@@ -2822,7 +2942,8 @@ element was there. The lookups
 stays usable; `insert` and `get_or_insert` take it by value because they store
 it, and `k.clone()` keeps a copy when the key is needed again. `Vec<T>` and `[]T`
 have `sort()` for `T: Ord` and `sort_by(compare)`, both stable and O(n log n);
-`sort()` orders floats by the IEEE total order.
+`Vec<T>` also has `sort_by_key(key)`, which is stable too, and `retain(keep)`.
+`sort()` orders floats as `cmp` does, so every NaN goes to the end.
 
 `Vec<T>` also has `pop() -> Option<T>`, `remove(i) -> T`, `insert(i, value)`,
 `truncate(len)`, `clear()`, `is_empty()`, `last() -> Option<&T>` (a borrow, like
@@ -2866,7 +2987,11 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   refuses to write output whose re-lexed comments differ from the input's.
 - `paco test` — built-in test runner; `paco test --bench` runs the benchmarks.
 - `paco build` — single binary; `--release` optimizes it and drops its symbols,
-  which `--symbols` keeps (§11).
+  which `--symbols` keeps (§11). A development build reuses the machine code of
+  what didn't change from the cache of `paco run`, and gives the same binary as a
+  build without it.
+- `paco check` and `paco build` print what they printed before, and do nothing else,
+  while no file they read or wrote changed. `--no-cache` does the work again.
 - `paco run [file] [-- args]` — build (cached) and run; same binary as
   `paco build`. The cache is `PACO_CACHE`, else
   `$XDG_CACHE_HOME/paco`, else `~/.cache/paco`.
@@ -2876,20 +3001,65 @@ cannot declare them (`PACO-E0379`). They remain free after a dot or a path.
   or one topic. The text (`docs/guide/`) is part of the compiler, so it always
   describes the version that prints it. `paco new` writes an `AGENTS.md` that points
   to it, and never replaces one.
-- `--json` — every command except `paco run` prints JSON Lines for tools: a
+- `paco lsp` — a language server over standard input and output, for any editor with
+  the Language Server Protocol. It reports what `paco check` reports, for the text in
+  the editor instead of the file on disk, and answers completion, hover, definition,
+  references, rename, document symbols, formatting and quick fixes. A file with a
+  syntax error still answers for the rest of its code. Completion offers only what the
+  program may name there: never a private item of another module, in a `match` the
+  variants no arm covers yet, in a struct literal the missing fields, and for a module
+  that isn't imported also the edit that adds its `use`. A rename that would change
+  what a name means, or stop the program from compiling, is refused. The server writes
+  no file.
+- `paco fix [path]` — makes the fixes that can only be right, until none is left: a
+  missing `use`, `,` or `;`, the `&` of an argument that is borrowed, the new name of
+  something deprecated, an `unsafe` that nothing needs. The others that `paco check`
+  shows are marked `review`, when they are a decision, or `placeholder`, when they
+  leave something to write, and are never made. It prints a line for each fix, at its
+  place in the file as it was, and fails when an error is left. `--dry-run` changes no file.
+- `paco mod migrate [paco.mod]` — rewrites the imports of the modules that left the
+  standard library for libraries, and adds those to `paco.mod`.
+- `paco query` — one question about a program, answered in the JSON of `--json` from the
+  analysis `paco lsp` uses: `type <position>`, `def`, `refs`, `sig` and `doc` of a
+  symbol, `outline <file>`, and `todos [path]`, which lists each `todo()` (§4). A position is `<file>:<line>:<column>`, as diagnostics
+  print it; a symbol is a position or a path (`geo/shape::area`, `Vec::push`,
+  `stdlib::string::trim`). A program with errors still answers, and the result has how
+  many errors there are.
+- `paco rename <symbol> <new-name>` — the edits that rename a definition in the whole
+  project, in the same JSON, with the same refusals as the editor's rename. It changes
+  no file without `--write`.
+- `--json` — every command except `paco run` and `paco lsp` prints JSON Lines for tools: a
   header, one object per diagnostic, test or other result, and a final `result`.
   The schema is versioned; `docs/compiler/architecture.md` §17.3 describes it.
 - `--deny-warnings` — `paco check`, `build`, `run` and `test` print the warnings and
   fail when there is one, without making or running a program.
 - `paco --version` — the version the compiler, runtime and stdlib share.
-- `paco doc` — documentation from comments: planned, not yet implemented (the
-  subcommand says so; `context.md` tracks it as an open question).
 - **Decentralized dependencies**: a dependency is the URL of its source repository
   pinned to a version-control tag (semantic versioning). There is no central
   registry. The manifest is `paco.mod` with a lock file; external modules are
   imported by their URL-like module path (`use example.com/team/json`). A
   dependency that uses `extern` or `unsafe` must be listed in `ffi` (§18). See
   [RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md).
+
+### Which version of a dependency
+
+`paco get` reads the `paco.mod` of the project and of each module it leads to, and
+writes one version of each module to `paco.lock`.
+
+1. Two tags are compatible when they have the same major version, or the same minor
+   version while the major is 0. A pre-release is lower than its release. A tag that
+   is not a semantic version is compatible only with itself.
+2. Of the compatible tags that are asked for, the highest is used. A higher tag that
+   exists but that no `paco.mod` asks for is never used.
+3. Two incompatible tags of one module are an error that names both and the modules
+   that lead to each. An error writes nothing.
+4. A tag in the project's own `paco.mod` is raised when a dependency asks for a
+   higher compatible one, and `paco get` says so.
+5. `branch`, `rev` and `path` count only in the project's own `paco.mod`, where they
+   replace every other request for that module. In a dependency's they are an error,
+   unless the project lists the module itself.
+6. A `use` in the project's own files names a module of the project's own
+   `[dependencies]`, even when a dependency brings the module in.
 
 ### What a release may change
 
@@ -3471,8 +3641,8 @@ ffi = ["example.com/team/fastlib"]
 "example.com/team/fastlib" = "v1.2.0"
 ```
 
-- `ffi` is optional. Each entry equals a key of `[dependencies]`; any other entry
-  makes the manifest malformed.
+- `ffi` is optional. Each entry equals a key of `[dependencies]`, or a module that a
+  dependency needs; any other entry makes the manifest malformed.
 - A program that imports, directly or through another module, a module with an
   `extern` or `unsafe` token from a dependency that is not listed is an error
   (`PACO-E1010`). A token in a `quote` template counts. The words in a comment or a

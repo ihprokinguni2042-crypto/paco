@@ -1,5 +1,6 @@
 //! Diagnostic collection and rendering primitives.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use ariadne::Color;
@@ -36,19 +37,6 @@ impl Label {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Suggestion {
-    pub span: Span,
-    pub replacement: String,
-    pub message: String,
-}
-
-impl Suggestion {
-    pub fn new(span: Span, replacement: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { span, replacement: replacement.into(), message: message.into() }
-    }
-}
-
 /// One replacement of the bytes `span` covers, in the unchanged source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Edit {
@@ -62,11 +50,34 @@ impl Edit {
     }
 }
 
-/// A machine-applicable repair; a diagnostic ranks at most two.
+/// How much a fix can be trusted, the most first.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Applicability {
+    /// Applying it can't change what a correct program means, and the compiler
+    /// has nothing new against the result.
+    Mechanical,
+    /// It compiles, and changes behaviour or cost.
+    Review,
+    /// It has text that a person or a model must complete.
+    Placeholder,
+}
+
+impl Applicability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mechanical => "mechanical",
+            Self::Review => "review",
+            Self::Placeholder => "placeholder",
+        }
+    }
+}
+
+/// A repair of what a diagnostic is about, which has at most two.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Fix {
     pub title: String,
     pub edits: Vec<Edit>,
+    pub applicability: Applicability,
 }
 
 pub const MAX_FIXES: usize = 2;
@@ -78,20 +89,28 @@ pub struct Diagnostic {
     primary: Label,
     secondary: Vec<Label>,
     notes: Vec<String>,
-    suggestion: Option<Suggestion>,
     fixes: Vec<Fix>,
     lint: Option<&'static str>,
+    /// What only the JSON output has, beside what every diagnostic has.
+    fields: Vec<(&'static str, String)>,
 }
 
 impl Diagnostic {
+    /// Every place that the diagnostic has something to say about.
+    pub fn spans(&self) -> impl Iterator<Item = Span> {
+        let labels = std::iter::once(&self.primary).chain(&self.secondary).map(|label| label.span);
+        let edits = self.fixes.iter().flat_map(|fix| &fix.edits).map(|edit| edit.span);
+        labels.chain(edits)
+    }
+
     /// Every text of the diagnostic that may name something of the program.
     fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
         let labels = std::iter::once(&mut self.primary).chain(&mut self.secondary).map(|label| &mut label.message);
-        let suggestion = self.suggestion.iter_mut().flat_map(|it| [&mut it.replacement, &mut it.message]);
         let fixes = self.fixes.iter_mut().flat_map(|fix| {
             std::iter::once(&mut fix.title).chain(fix.edits.iter_mut().map(|edit| &mut edit.replacement))
         });
-        labels.chain(&mut self.notes).chain(suggestion).chain(fixes)
+        let fields = self.fields.iter_mut().map(|(_, value)| value);
+        labels.chain(&mut self.notes).chain(fixes).chain(fields)
     }
 
     pub fn new(code: impl Into<String>, severity: Severity, span: Span, message: impl Into<String>) -> Self {
@@ -101,9 +120,9 @@ impl Diagnostic {
             primary: Label::new(span, message),
             secondary: Vec::new(),
             notes: Vec::new(),
-            suggestion: None,
             fixes: Vec::new(),
             lint: None,
+            fields: Vec::new(),
         }
     }
 
@@ -114,6 +133,10 @@ impl Diagnostic {
 
     pub fn error(code: impl Into<String>, span: Span, message: impl Into<String>) -> Self {
         Self::new(code, Severity::Error, span, message)
+    }
+
+    pub fn warning(code: impl Into<String>, span: Span, message: impl Into<String>) -> Self {
+        Self::new(code, Severity::Warning, span, message)
     }
 
     pub fn code(&self) -> &str {
@@ -136,24 +159,46 @@ impl Diagnostic {
         &self.notes
     }
 
-    pub fn suggestion(&self) -> Option<&Suggestion> {
-        self.suggestion.as_ref()
-    }
-
     /// The name of the lint this diagnostic is.
     pub fn lint_name(&self) -> Option<&'static str> {
         self.lint
+    }
+
+    /// The value of a field that [`Self::with_field`] added.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.fields.iter().find(|(field, _)| *field == name).map(|(_, value)| value.as_str())
     }
 
     pub fn fixes(&self) -> &[Fix] {
         &self.fixes
     }
 
-    pub fn with_fix(mut self, title: impl Into<String>, edits: Vec<Edit>) -> Self {
-        if self.fixes.len() < MAX_FIXES {
-            self.fixes.push(Fix { title: title.into(), edits });
-        }
+    pub fn fixes_mut(&mut self) -> &mut [Fix] {
+        &mut self.fixes
+    }
+
+    pub fn with_fix(mut self, applicability: Applicability, title: impl Into<String>, edits: Vec<Edit>) -> Self {
+        self.add_fix(Fix { title: title.into(), edits, applicability });
         self
+    }
+
+    /// Keeps the [`MAX_FIXES`] that can be trusted the most, in that order.
+    pub fn add_fix(&mut self, fix: Fix) {
+        self.fixes.push(fix);
+        self.sort_fixes();
+        self.fixes.truncate(MAX_FIXES);
+    }
+
+    /// After a change to how much one can be trusted.
+    pub fn sort_fixes(&mut self) {
+        self.fixes.sort_by_key(|fix| fix.applicability);
+    }
+
+    /// Makes it an error with another code and message, about the same place.
+    pub fn refuse(&mut self, code: impl Into<String>, message: impl Into<String>) {
+        self.code = code.into();
+        self.severity = Severity::Error;
+        self.set_message(message);
     }
 
     pub fn set_message(&mut self, message: impl Into<String>) {
@@ -170,8 +215,9 @@ impl Diagnostic {
         self
     }
 
-    pub fn with_suggestion(mut self, suggestion: Suggestion) -> Self {
-        self.suggestion = Some(suggestion);
+    /// Adds a field to the JSON object of the diagnostic.
+    pub fn with_field(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.fields.push((name, value.into()));
         self
     }
 }
@@ -179,6 +225,9 @@ impl Diagnostic {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Reporter {
     diagnostics: Vec<Diagnostic>,
+    /// Where there has been a diagnostic, so that only one at the same place is
+    /// compared with the others.
+    places: HashSet<Span>,
     written_names: Vec<(String, String)>,
     /// The files of other projects, whose lints are not this one's to fix.
     quiet: Vec<FileId>,
@@ -196,8 +245,9 @@ impl Reporter {
     }
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
-        // A module can be checked more than once on the way to a binary.
-        let repeated = diagnostic.severity == Severity::Warning && self.diagnostics.contains(&diagnostic);
+        // A module can be checked more than once on the way to a binary, and the
+        // place of `place op= value` is read and written.
+        let repeated = !self.places.insert(diagnostic.primary.span) && self.diagnostics.contains(&diagnostic);
         let quiet = diagnostic.lint.is_some() && self.quiet.contains(&diagnostic.primary.span.file_id());
         if !repeated && !quiet {
             self.diagnostics.push(diagnostic);
@@ -232,7 +282,7 @@ impl Reporter {
     pub fn emit_to_string(&self, sources: &SourceMap) -> String {
         let mut output = String::new();
         let _adapter_marker = Color::Red;
-        for diagnostic in self.sorted() {
+        for diagnostic in self.sorted(sources) {
             render_diagnostic(&mut output, sources, &diagnostic);
         }
         output
@@ -241,13 +291,13 @@ impl Reporter {
     /// One JSON object per diagnostic and line, for tools and agents.
     pub fn emit_json(&self, sources: &SourceMap) -> String {
         let mut output = String::new();
-        for diagnostic in self.sorted() {
+        for diagnostic in self.sorted(sources) {
             render_json(&mut output, sources, &diagnostic);
         }
         output
     }
 
-    fn sorted(&self) -> Vec<Diagnostic> {
+    fn sorted(&self, sources: &SourceMap) -> Vec<Diagnostic> {
         let mut diagnostics = self.diagnostics.clone();
         for text in diagnostics.iter_mut().flat_map(Diagnostic::texts_mut) {
             for (name, written) in &self.written_names {
@@ -257,12 +307,8 @@ impl Reporter {
             }
         }
         diagnostics.sort_by_key(|diagnostic| {
-            (
-                diagnostic.primary.span.file_id(),
-                diagnostic.primary.span.start(),
-                diagnostic.primary.span.end(),
-                diagnostic.code.clone(),
-            )
+            let span = sources.in_file(diagnostic.primary.span).unwrap_or(diagnostic.primary.span);
+            (span.file_id(), span.start(), span.end(), diagnostic.code.clone())
         });
         diagnostics
     }
@@ -289,8 +335,8 @@ fn json_string(text: &str) -> String {
 }
 
 fn json_location(sources: &SourceMap, span: Span) -> String {
-    match sources.location(span) {
-        Ok(location) => format!(
+    match sources.location(span).ok().zip(sources.in_file(span)) {
+        Some((location, span)) => format!(
             "\"file\":{},\"line\":{},\"column\":{},\"end_line\":{},\"end_column\":{},\"start\":{},\"end\":{}",
             json_string(&location.file_name),
             location.start.line,
@@ -300,7 +346,7 @@ fn json_location(sources: &SourceMap, span: Span) -> String {
             span.start(),
             span.end()
         ),
-        Err(_) => "\"file\":null,\"line\":null,\"column\":null,\"end_line\":null,\"end_column\":null,\"start\":null,\
+        None => "\"file\":null,\"line\":null,\"column\":null,\"end_line\":null,\"end_column\":null,\"start\":null,\
                    \"end\":null"
             .to_string(),
     }
@@ -312,8 +358,7 @@ fn render_json(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic
         .iter()
         .map(|label| format!("{{\"message\":{},{}}}", json_string(&label.message), json_location(sources, label.span)))
         .collect();
-    let mut notes: Vec<String> = diagnostic.notes.iter().map(|note| json_string(note)).collect();
-    notes.extend(diagnostic.suggestion.iter().map(|suggestion| json_string(&suggestion_text(suggestion))));
+    let notes: Vec<String> = diagnostic.notes.iter().map(|note| json_string(note)).collect();
     let fixes: Vec<String> = diagnostic
         .fixes
         .iter()
@@ -323,28 +368,31 @@ fn render_json(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic
                 .edits
                 .iter()
                 .map(|edit| {
-                    let file = sources.file_name(edit.span.file_id()).map_or("null".to_string(), json_string);
+                    let span = sources.in_file(edit.span).unwrap_or(edit.span);
+                    let file = sources.file_name(span.file_id()).map_or("null".to_string(), json_string);
                     format!(
                         "{{\"file\":{file},\"start\":{},\"end\":{},\"replacement\":{}}}",
-                        edit.span.start(),
-                        edit.span.end(),
+                        span.start(),
+                        span.end(),
                         json_string(&edit.replacement)
                     )
                 })
                 .collect();
-            // Nothing says yet that a fix can be applied unread (#285).
             format!(
-                "{{\"rank\":{},\"title\":{},\"applicability\":\"review\",\"edits\":[{}]}}",
+                "{{\"rank\":{},\"title\":{},\"applicability\":\"{}\",\"edits\":[{}]}}",
                 index + 1,
                 json_string(&fix.title),
+                fix.applicability.as_str(),
                 edits.join(",")
             )
         })
         .collect();
+    let fields: Vec<String> =
+        diagnostic.fields.iter().map(|(name, value)| format!(",\"{name}\":{}", json_string(value))).collect();
     let _ = writeln!(
         output,
         "{{\"type\":\"diagnostic\",\"code\":{},\"severity\":{},\"message\":{},{},\"labels\":[{}],\"notes\":[{}],\
-         \"fixes\":[{}]{}}}",
+         \"fixes\":[{}]{}{}}}",
         json_string(&diagnostic.code),
         json_string(diagnostic.severity.as_str()),
         json_string(&diagnostic.primary.message),
@@ -352,12 +400,9 @@ fn render_json(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic
         labels.join(","),
         notes.join(","),
         fixes.join(","),
-        diagnostic.lint.map(|name| format!(",\"lint\":{}", json_string(name))).unwrap_or_default()
+        diagnostic.lint.map(|name| format!(",\"lint\":{}", json_string(name))).unwrap_or_default(),
+        fields.concat()
     );
-}
-
-fn suggestion_text(suggestion: &Suggestion) -> String {
-    format!("{} -> `{}`", suggestion.message, suggestion.replacement)
 }
 
 fn render_diagnostic(output: &mut String, sources: &SourceMap, diagnostic: &Diagnostic) {
@@ -384,12 +429,8 @@ fn render_diagnostic(output: &mut String, sources: &SourceMap, diagnostic: &Diag
         let _ = writeln!(output, "  note: {note}");
     }
 
-    if let Some(suggestion) = &diagnostic.suggestion {
-        let _ = writeln!(output, "  help: {}", suggestion_text(suggestion));
-    }
-
-    for (index, fix) in diagnostic.fixes.iter().enumerate() {
-        let _ = writeln!(output, "  fix {}: {}", index + 1, fix.title);
+    for fix in &diagnostic.fixes {
+        let _ = writeln!(output, "  fix ({}): {}", fix.applicability.as_str(), fix.title);
     }
 }
 

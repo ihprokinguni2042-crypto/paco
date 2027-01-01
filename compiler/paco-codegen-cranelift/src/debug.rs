@@ -1,17 +1,22 @@
+use std::collections::HashMap;
+
 use cranelift_module::FuncId;
 use cranelift_object::ObjectProduct;
-use cranelift_object::object::write::StandardSegment;
-use cranelift_object::object::write::{Relocation, SectionId, SymbolId, SymbolSection};
-use cranelift_object::object::{BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind};
+use cranelift_object::object::write::{
+    Relocation, SectionId, StandardSection, StandardSegment, SymbolId, SymbolSection,
+};
+use cranelift_object::object::{
+    self, BinaryFormat, Endianness, Object, ObjectSymbol, RelocationEncoding, RelocationFlags, RelocationKind,
+    SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+};
 use gimli::write::{Address, AttributeValue, DwarfUnit, EndianVec, LineProgram, LineString, Sections, Writer};
 use gimli::{Encoding, Format, LineEncoding, RunTimeEndian};
 
-/// One defined function's code size and `(code offset, location index)`
-/// rows, in address order.
-pub(crate) struct DebugFunction {
-    pub(crate) id: FuncId,
+/// One function's code size, and the file, line and column of the code from
+/// each offset on, in address order.
+pub(crate) struct FunctionLines<'a> {
     pub(crate) size: u32,
-    pub(crate) rows: Vec<(u32, u32)>,
+    pub(crate) rows: Vec<(u32, (&'a str, u32, u32))>,
 }
 
 pub(crate) const PRODUCER: &[u8] = b"paco";
@@ -83,38 +88,43 @@ impl Writer for RelocWriter {
     }
 }
 
-/// Adds `.debug_info` and `.debug_line` sections describing `functions`
-/// (a line table from each row's `locations` entry) to `product`.
-pub(crate) fn emit(
-    product: &mut ObjectProduct,
-    functions: &[DebugFunction],
-    locations: &[(String, u32, u32)],
-) -> Result<(), String> {
-    if functions.is_empty() {
-        return Ok(());
-    }
-    let endian = RunTimeEndian::Little;
+/// The `.debug_info` and `.debug_line` sections of `functions`, each with its
+/// address, written with `writer`.
+fn sections<W: Writer + Clone>(functions: &[(Address, &FunctionLines<'_>)], writer: W) -> Result<Sections<W>, String> {
     let encoding = Encoding { format: Format::Dwarf32, version: 4, address_size: 8 };
     let mut dwarf = DwarfUnit::new(encoding);
-    let symbols: Vec<SymbolId> = functions.iter().map(|function| product.function_symbol(function.id)).collect();
-    dwarf.unit.line_program = line_program(encoding, functions, locations);
+    dwarf.unit.line_program = line_program(encoding, functions);
     let root = dwarf.unit.root();
     let entry = dwarf.unit.get_mut(root);
     entry.set(gimli::DW_AT_producer, AttributeValue::String(PRODUCER.to_vec()));
     entry.set(gimli::DW_AT_language, AttributeValue::Language(gimli::DW_LANG_C));
-    let name = locations.first().map_or("paco", |(file, ..)| file.as_str());
+    let name = functions.iter().find_map(|(_, function)| function.rows.first()).map_or("paco", |(_, (file, ..))| file);
     entry.set(gimli::DW_AT_name, AttributeValue::String(name.as_bytes().to_vec()));
     entry.set(gimli::DW_AT_comp_dir, AttributeValue::String(b".".to_vec()));
-    for (index, function) in functions.iter().enumerate() {
+    for (address, function) in functions {
         let id = dwarf.unit.add(root, gimli::DW_TAG_subprogram);
         let subprogram = dwarf.unit.get_mut(id);
-        subprogram.set(gimli::DW_AT_low_pc, AttributeValue::Address(Address::Symbol { symbol: index, addend: 0 }));
+        subprogram.set(gimli::DW_AT_low_pc, AttributeValue::Address(*address));
         subprogram.set(gimli::DW_AT_high_pc, AttributeValue::Udata(u64::from(function.size)));
     }
 
-    let writer = RelocWriter { data: EndianVec::new(endian), relocs: Vec::new() };
     let mut sections = Sections::new(writer);
     dwarf.write(&mut sections).map_err(|error| format!("failed to write debug info: {error}"))?;
+    Ok(sections)
+}
+
+/// Adds the debug sections of `functions`, which `product` declares, to
+/// `product`. The linker gives them the addresses.
+pub(crate) fn emit(product: &mut ObjectProduct, functions: &[(FuncId, FunctionLines<'_>)]) -> Result<(), String> {
+    if functions.is_empty() {
+        return Ok(());
+    }
+    let symbols: Vec<SymbolId> = functions.iter().map(|(id, _)| product.function_symbol(*id)).collect();
+    let address = |symbol| Address::Symbol { symbol, addend: 0 };
+    let functions: Vec<_> =
+        functions.iter().enumerate().map(|(index, (_, function))| (address(index), function)).collect();
+    let writer = RelocWriter { data: EndianVec::new(RunTimeEndian::Little), relocs: Vec::new() };
+    let mut sections = sections(&functions, writer)?;
 
     let format = product.object.format();
     let segment = product.object.segment_name(StandardSegment::Debug).to_vec();
@@ -122,21 +132,12 @@ pub(crate) fn emit(
     let mut failure = None;
     sections
         .for_each_mut(|id, writer| {
-            let mut taken = std::mem::take(&mut writer.relocs);
+            let taken = std::mem::take(&mut writer.relocs);
             if writer.data.len() == 0 {
                 return Ok::<(), ()>(());
             }
-            let mut name = id.name().to_string();
-            if format == BinaryFormat::MachO {
-                for reloc in taken.extract_if(.., |reloc| matches!(reloc.target, Target::Section(_))) {
-                    writer
-                        .data
-                        .write_udata_at(reloc.offset as usize, reloc.addend as u64, reloc.size)
-                        .map_err(|_| ())?;
-                }
-                name = name.replacen('.', "__", 1);
-            }
-            let section = product.object.add_section(segment.clone(), name.into_bytes(), SectionKind::Debug);
+            let section =
+                product.object.add_section(segment.clone(), id.name().as_bytes().to_vec(), SectionKind::Debug);
             product.object.append_section_data(section, writer.data.slice(), 1);
             section_ids.push((id, section, taken));
             Ok(())
@@ -144,17 +145,7 @@ pub(crate) fn emit(
         .ok();
     for (_, section, relocs) in &section_ids {
         for reloc in relocs {
-            let mut addend = reloc.addend;
             let symbol = match reloc.target {
-                Target::Symbol(index) if format == BinaryFormat::MachO => {
-                    let function = product.object.symbol(symbols[index]);
-                    let (value, SymbolSection::Section(text)) = (function.value, function.section) else {
-                        failure = Some("a function symbol has no section".to_string());
-                        continue;
-                    };
-                    addend += value as i64;
-                    product.object.section_symbol(text)
-                }
                 Target::Symbol(index) => symbols[index],
                 Target::Section(target) => {
                     let Some((_, target, _)) = section_ids.iter().find(|(id, ..)| *id == target) else {
@@ -171,16 +162,15 @@ pub(crate) fn emit(
             let flags = RelocationFlags::Generic { kind, encoding: RelocationEncoding::Generic, size: reloc.size * 8 };
             product
                 .object
-                .add_relocation(*section, Relocation { offset: reloc.offset, symbol, addend, flags })
+                .add_relocation(*section, Relocation { offset: reloc.offset, symbol, addend: reloc.addend, flags })
                 .map_err(|error| format!("failed to relocate debug info: {error}"))?;
         }
     }
     failure.map_or(Ok(()), Err)
 }
 
-/// The line table: one sequence per function, addressed through its
-/// symbol's index in `functions`, one row per `(offset, location)`.
-fn line_program(encoding: Encoding, functions: &[DebugFunction], locations: &[(String, u32, u32)]) -> LineProgram {
+/// The line table: one sequence per function, one row per `(offset, location)`.
+fn line_program(encoding: Encoding, functions: &[(Address, &FunctionLines<'_>)]) -> LineProgram {
     let mut program = LineProgram::new(
         encoding,
         LineEncoding::default(),
@@ -190,16 +180,21 @@ fn line_program(encoding: Encoding, functions: &[DebugFunction], locations: &[(S
         None,
     );
     let directory = program.default_directory();
-    for (index, function) in functions.iter().enumerate() {
-        program.begin_sequence(Some(Address::Symbol { symbol: index, addend: 0 }));
-        for &(offset, location) in &function.rows {
-            let (file, line, column) = &locations[location as usize];
-            let file = program.add_file(LineString::String(file.as_bytes().to_vec()), directory, None);
+    // Most rows are in the file of the one before.
+    let mut last = None;
+    for (address, function) in functions {
+        program.begin_sequence(Some(*address));
+        for &(offset, (name, line, column)) in &function.rows {
+            let file = match last {
+                Some((last, id)) if last == name => id,
+                _ => program.add_file(LineString::String(name.as_bytes().to_vec()), directory, None),
+            };
+            last = Some((name, file));
             let row = program.row();
             row.address_offset = u64::from(offset);
             row.file = file;
-            row.line = u64::from(*line);
-            row.column = u64::from(*column);
+            row.line = u64::from(line);
+            row.column = u64::from(column);
             program.generate_row();
         }
         program.end_sequence(u64::from(function.size));
@@ -207,28 +202,54 @@ fn line_program(encoding: Encoding, functions: &[DebugFunction], locations: &[(S
     program
 }
 
-/// dsymutil reads the addresses in a Mach-O object's DWARF as they sit in
-/// the file, as the object's own addresses, the way LLVM writes them: each
-/// section-relative relocation's value gains its target section's address.
-pub(crate) fn place_macho_debug_addresses(bytes: &mut [u8]) -> Result<(), String> {
-    use object::{Object, ObjectSection, RelocationTarget};
-    let file = object::File::parse(&*bytes).map_err(|error| error.to_string())?;
-    let mut patches = Vec::new();
-    for section in file.sections().filter(|section| section.name().is_ok_and(|name| name.starts_with("__debug_"))) {
-        let Some((start, _)) = section.file_range() else { continue };
-        for (offset, relocation) in section.relocations() {
-            if let RelocationTarget::Section(index) = relocation.target() {
-                let target = file.section_by_index(index).map_err(|error| error.to_string())?;
-                patches.push(((start + offset) as usize, usize::from(relocation.size() / 8), target.address()));
-            }
+/// The lines of a Mach-O program. Its linker leaves debug information in the
+/// objects, so this writes the file that panic traces read, after the link and
+/// from the addresses the binary has.
+pub struct Lines<'a> {
+    /// Each function by its symbol.
+    pub(crate) functions: Vec<(String, FunctionLines<'a>)>,
+}
+
+impl Lines<'_> {
+    /// An object with the functions that `binary` has, at their addresses there,
+    /// and the lines of the ones of the program.
+    pub fn write(&self, binary: &[u8]) -> Result<Vec<u8>, String> {
+        let failed = |error: object::Error| format!("failed to read the linked binary: {error}");
+        let binary = object::File::parse(binary).map_err(failed)?;
+        let mut object = object::write::Object::new(BinaryFormat::MachO, binary.architecture(), Endianness::Little);
+        // The first section is at 0, and is empty, so a symbol in it has the
+        // address it is given.
+        let text = object.section_id(StandardSection::Text);
+        let mut addresses = HashMap::new();
+        for symbol in binary.symbols().filter(|symbol| symbol.is_definition() && symbol.kind() == SymbolKind::Text) {
+            let name = symbol.name().map_err(failed)?;
+            let name = name.strip_prefix('_').unwrap_or(name);
+            addresses.insert(name, symbol.address());
+            object.add_symbol(object::write::Symbol {
+                name: name.as_bytes().to_vec(),
+                value: symbol.address(),
+                size: 0,
+                kind: SymbolKind::Text,
+                scope: SymbolScope::Linkage,
+                weak: false,
+                section: SymbolSection::Section(text),
+                flags: SymbolFlags::None,
+            });
         }
+        let place = |(name, function)| Some((Address::Constant(*addresses.get(name)?), function));
+        let functions: Vec<_> =
+            self.functions.iter().filter_map(|(name, function)| place((name.as_str(), function))).collect();
+        let segment = object.segment_name(StandardSegment::Debug).to_vec();
+        let sections = sections(&functions, EndianVec::new(RunTimeEndian::Little))?;
+        let added = sections.for_each(|id, data| {
+            if data.len() > 0 {
+                let name = id.name().replacen('.', "__", 1).into_bytes();
+                let section = object.add_section(segment.clone(), name, SectionKind::Debug);
+                object.append_section_data(section, data.slice(), 1);
+            }
+            Ok::<(), std::convert::Infallible>(())
+        });
+        let Ok(()) = added;
+        object.write().map_err(|error| format!("failed to write debug info: {error}"))
     }
-    for (at, size, address) in patches {
-        let field = &mut bytes[at..at + size];
-        let mut value = [0u8; 8];
-        value[..size].copy_from_slice(field);
-        let placed = u64::from_le_bytes(value).wrapping_add(address).to_le_bytes();
-        field.copy_from_slice(&placed[..size]);
-    }
-    Ok(())
 }

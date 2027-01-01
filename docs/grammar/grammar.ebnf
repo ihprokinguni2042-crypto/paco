@@ -371,7 +371,7 @@ BlockLikeExpr = BlockExpr | IfExpr | MatchExpr | WhileExpr | ForExpr
 
 (* let x = 10;      let mut y: i64 = 20;
    let (a, b) = pair;   let Some(v) = opt; *)
-LetStmt = "let" [ "mut" ] Pattern [ ":" Type ] [ "=" Expr ] ";" ;
+LetStmt = "let" [ "mut" ] Pattern [ ":" Type ] "=" Expr ";" ;
 
 ExprStmt = Expr ";" ;
 ```
@@ -549,7 +549,8 @@ IfExpr = "if" [ "let" Pattern "=" ] Expr BlockExpr
 MatchExpr = "match" Expr "{" { MatchArm } "}" ;
 
 (* The `,` after an arm is required unless the arm is the last one or its
-   body is a BlockLikeExpr. *)
+   body is a BlockLikeExpr. A body that starts with one ends there, unless `.`
+   or `?` follows, as a statement does: `{ 1 } (a, b) => 2` is two arms. *)
 (* In a `quote` template, a bare `#(arms)` splices a `Vec<Code>` of arms. *)
 MatchArm = Pattern [ "if" Expr ] "=>" Expr [ "," ]
          | Splice [ "," ] ;

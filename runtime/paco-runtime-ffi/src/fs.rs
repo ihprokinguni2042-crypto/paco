@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use crate::helpers::{PacoStr, paco_alloc, path_of};
+use crate::helpers::{PacoStr, into_paco_bytes, paco_alloc, path_of};
 use crate::net::{finish, paco_bytes};
 use crate::os_error::{INVALID_UTF8, code_of};
 
@@ -36,7 +36,7 @@ fn coded<T>(result: io::Result<T>) -> Result<T, i64> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn paco_rt_fs_read(path: *const PacoStr, out: *mut c_void) -> i32 {
     // SAFETY: the caller upholds `on_path`'s contract.
-    unsafe { on_path(path, out, |path| coded(fs::read(path)).map(|bytes| paco_bytes(&bytes))) }
+    unsafe { on_path(path, out, |path| coded(fs::read(path)).map(into_paco_bytes)) }
 }
 
 /// Writes `data` to the file at `path`, creating it or replacing what it held.

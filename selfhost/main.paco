@@ -1,42 +1,41 @@
 module pacoc;
 
+use pacoc/ast;
 use pacoc/diag;
 use pacoc/dump;
 use pacoc/lex;
 use pacoc/parse;
+use pacoc/resolve;
 use pacoc/span;
+use pacoc/types;
 use stdlib::env;
 use stdlib::io;
+use stdlib::task;
 
-/// `pacoc tokens <file>` and `pacoc ast <file>`: the dump on stdout, or the
-/// diagnostics on stderr and exit status 1.
+/// `pacoc tokens|ast|locals|matches <file>`: the dump on stdout, or the
+/// diagnostics on stderr and exit status 1. `pacoc resolve <file>` only
+/// reports: names from another module are unknown to it. `pacoc types <file>
+/// <prelude file>...` prints the errors in the types after them, and takes the
+/// files of the prelude, since it can't look for them.
 ///
 /// The deepest tree the parser accepts needs more stack than the main thread
-/// has, and only a task's can be made larger: with `PACO_TASK_STACK` set, the
-/// work is done in a task.
+/// has, so the work is done in a task with its own.
 fn main() {
-    if env::var(&"PACO_TASK_STACK").is_some() {
-        if (spawn run()).join().is_err() {
-            env::exit(101);
-        }
-    } else {
-        run();
+    if task::with_stack(268435456, move || run()).join().is_err() {
+        env::exit(101);
     }
 }
 
 fn run() {
     let args = env::args();
-    if args.len() != 3 || args[1] != "tokens" && args[1] != "ast" {
-        fail("usage: pacoc tokens|ast <file>\n", 2);
+    if args.len() < 3 || !is_command(&args[1]) || args.len() > 3 && args[1] != "types" {
+        fail("usage: pacoc tokens|ast|resolve|locals|matches|types <file>\n", 2);
         return;
     }
     let path = &args[2];
-    let source = match io::read_file(path) {
-        Ok(source) => source,
-        Err(error) => {
-            fail(error.display() + "\n", 2);
-            return;
-        }
+    let source = match read(path) {
+        Some(source) => source,
+        None => { return; }
     };
     let mut reporter = diag::Reporter::new();
     let mut sources = span::SourceMap::new();
@@ -46,7 +45,16 @@ fn run() {
     if args[1] == "tokens" {
         text = dump::dump_tokens(&tokens);
     } else if let Ok(parsed) = parse::parse_module(tokens, &mut reporter) {
-        text = dump::dump_ast(&parsed);
+        match args[1] {
+            "resolve" => resolve::resolve_module(&parsed, &mut reporter),
+            "locals" => text = dump::dump_locals(&resolve::resolve_locals(&parsed)),
+            "types" => match dump_types(&parsed, &args, &sources) {
+                Some(types) => text = types,
+                None => { return; }
+            },
+            "matches" => text = dump::dump_matches(&parsed),
+            _ => text = dump::dump_ast(&parsed),
+        }
     }
     if reporter.has_errors() {
         fail(reporter.emit_to_string(&sources), 1);
@@ -57,7 +65,45 @@ fn run() {
     }
 }
 
+/// The types that `parsed` writes, then the errors in them. The files after it
+/// in `args` are the prelude.
+fn dump_types(parsed: &ast::Module, args: &Vec<string>, sources: &span::SourceMap) -> Option<string> {
+    let mut items: Vec<ast::Item> = Vec::new();
+    for index in 3..args.len() {
+        let mut reporter = diag::Reporter::new();
+        let tokens = lex::lex(&read(&args[index])?, span::FileId::new(index), &mut reporter);
+        match parse::parse_module(tokens, &mut reporter) {
+            Ok(file) => items.extend(file.items),
+            Err(_) => {
+                fail("the prelude has errors\n", 2);
+                return None;
+            }
+        }
+    }
+    let prelude = ast::Module { name: None, items, span: parsed.span };
+    let mut reporter = diag::Reporter::new();
+    let written = types::written_types(parsed, &prelude, &mut reporter);
+    Some(dump::dump_types(&written) + reporter.emit_to_string(sources))
+}
+
+fn read(path: &string) -> Option<string> {
+    match io::read_file(path) {
+        Ok(source) => Some(source),
+        Err(error) => {
+            fail(error.display() + "\n", 2);
+            None
+        }
+    }
+}
+
 fn fail(message: string, status: i32) {
     let _ = io::write_err(&message);
     env::exit(status);
+}
+
+fn is_command(name: &string) -> bool {
+    match *name {
+        "tokens" | "ast" | "resolve" | "locals" | "matches" | "types" => true,
+        _ => false,
+    }
 }

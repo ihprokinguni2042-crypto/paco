@@ -692,6 +692,38 @@ pub fn unify(expected: &Dim, actual: &Dim, substitutions: &mut HashMap<String, T
     }
 }
 
+/// Binds the parameters of `template` alone so that it equals `ty`: those of
+/// `ty` belong to another item, even when one has the same name.
+pub fn solve(template: &ConstExpr, ty: &Type, bound: &mut HashMap<String, Type>) -> bool {
+    let actual = match ty {
+        Type::Dim(dim) => dim.clone(),
+        Type::Generic(name) => Dim::Const(ConstExpr::param(name)),
+        _ => return false,
+    };
+    let names = template.names();
+    // The instance that the block itself declares, which `N * N` isn't solved for.
+    if matches!(&actual, Dim::Const(actual) if actual.poly == template.poly)
+        && names.iter().all(|name| bound.get(*name).is_none_or(|known| *known == Type::Generic(name.to_string())))
+    {
+        bound.extend(names.into_iter().map(|name| (name.to_string(), Type::Generic(name.to_string()))));
+        return true;
+    }
+    let own = |name: &str| format!("\0{name}");
+    let marks = names.iter().map(|name| (name.to_string(), Type::Generic(own(name)))).collect();
+    let Some(marked) = template.substitute(&marks) else { return false };
+    let open = |name: &&str| (own(name), bound.get(*name).cloned().unwrap_or_else(|| Type::Generic(own(name))));
+    let mut found: HashMap<String, Type> = names.iter().map(open).collect();
+    if !unify(&Dim::Const(marked), &actual, &mut found) {
+        return false;
+    }
+    for name in names {
+        if let Some(value) = found.remove(&own(name)).filter(|value| *value != Type::Generic(own(name))) {
+            bound.insert(name.to_string(), value);
+        }
+    }
+    true
+}
+
 /// The parameter that `expected = actual` fails to infer, with its value
 /// when `actual` determines it.
 pub fn uninferred(

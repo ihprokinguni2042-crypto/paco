@@ -1622,6 +1622,7 @@ impl<'p, 'b> Machine<'p, 'b> {
             _ if name.starts_with("rt_tcp_") || name.starts_with("rt_net_") => return Err(not_allowed("network I/O")),
             _ if name.starts_with("rt_scope_") => return Err(not_allowed("opening a task scope")),
             "rt_cancelled" => return Err(not_allowed("asking whether the task is cancelled")),
+            "rt_next_stack" => return Err(not_allowed("spawning a task")),
             "paco_rt_spawn" | "paco_rt_spawn_blocking" | "paco_rt_join" => return Err(not_allowed("spawning a task")),
             "paco_rt_channel"
             | "paco_rt_send"
@@ -1643,7 +1644,7 @@ impl<'p, 'b> Machine<'p, 'b> {
                 let (left, right) = (self.string(&args[0])?, self.string(&args[1])?);
                 Some(self.new_string(&[left, right].concat())?)
             }
-            "string_join" => Some(self.string_join(args)?),
+            "string_join" | "string_join_borrowed" => Some(self.string_join(args)?),
             "string_next_char_boundary" => {
                 let text = self.string(&args[0])?;
                 let pos = self.int_operand(&args[1], &Type::Int(IntWidth::I64))? as i64;
@@ -1667,6 +1668,8 @@ impl<'p, 'b> Machine<'p, 'b> {
             "slice_take" => self.slice_take(args)?,
             "value_replace" => Some(self.value_replace(args)?),
             "string_hash" => self.string_hash(args)?,
+            // Not the one of this process: a build gives the same result each time.
+            "rt_hash_seed" => Some(0u64.to_le_bytes().to_vec()),
             "uint_to_string" => {
                 let value = self.int_operand(&args[0], &Type::Int(IntWidth::U64))? as u64;
                 Some(self.new_string(paco_runtime::text::uint_to_string(value).as_bytes())?)
@@ -1680,6 +1683,7 @@ impl<'p, 'b> Machine<'p, 'b> {
                 Some(self.new_string(paco_runtime::text::bool_to_string(value).as_bytes())?)
             }
             "float_to_string" => self.float_to_string(args)?,
+            "float_to_fixed" => self.float_to_fixed(args)?,
             "char_to_string" => self.char_to_string(args)?,
             "slice_of_zeros" => self.slice_of_zeros(args, dest_ty.as_ref())?,
             "slice_as_ptr" | "slice_as_mut_ptr" => {
@@ -1847,10 +1851,17 @@ impl<'p, 'b> Machine<'p, 'b> {
         let sep = self.string(&args[1])?;
         let data = u64::from_le_bytes(parts[..8].try_into().expect("a pointer"));
         let len = u64::from_le_bytes(parts[8..16].try_into().expect("a length"));
+        let elem = slice_elem(&self.operand_ty(&args[0]));
         let size = self.size_of(&Type::String);
+        let stride = element_size(&elem, self.layouts);
         let mut pieces = Vec::new();
         for i in 0..len {
-            let piece = self.memory.read(data + i * size as u64, size)?;
+            let mut at = data + i * stride;
+            // Unlike in the backends, a `&string` is the address of the string here.
+            if matches!(elem, Type::Borrow { .. }) {
+                at = u64::from_le_bytes(self.memory.read(at, 8)?.try_into().expect("an address"));
+            }
+            let piece = self.memory.read(at, size)?;
             pieces.push(self.descriptor_bytes(&piece)?);
         }
         self.new_string(&pieces.join(&sep[..]))
@@ -1858,7 +1869,8 @@ impl<'p, 'b> Machine<'p, 'b> {
 
     fn string_hash(&mut self, args: &[Operand]) -> Result<Option<Vec<u8>>, Error> {
         let text = self.string(&args[0])?;
-        Ok(Some(paco_runtime::text::hash_bytes(&text).to_le_bytes().to_vec()))
+        let seed = self.int_operand(&args[1], &Type::Int(IntWidth::U64))? as u64;
+        Ok(Some(paco_runtime::text::hash_string(&text, seed).to_le_bytes().to_vec()))
     }
 
     /// Moves `xs[i]` out and zeroes its slot, as the backends do.
@@ -1885,6 +1897,12 @@ impl<'p, 'b> Machine<'p, 'b> {
         };
         let value = float_value(&self.operand(&args[0])?, width);
         Ok(Some(self.new_string(paco_runtime::format_float_code(value, format_code(width)).as_bytes())?))
+    }
+
+    fn float_to_fixed(&mut self, args: &[Operand]) -> Result<Option<Vec<u8>>, Error> {
+        let value = float_value(&self.operand(&args[0])?, FloatWidth::F64);
+        let digits = self.int_operand(&args[1], &Type::Int(IntWidth::I64))? as i64;
+        Ok(Some(self.new_string(paco_runtime::text::float_to_fixed(value, digits).as_bytes())?))
     }
 
     fn char_to_string(&mut self, args: &[Operand]) -> Result<Option<Vec<u8>>, Error> {

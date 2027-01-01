@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::scheduler::{Runtime, SchedulerShared};
 use crate::scope::check_cancelled;
-use crate::sync::Notify;
+use crate::sync::{Notify, Waiters};
 
 /// Drops one value in place. The compiler passes the type's generated drop
 /// glue, or null for a type with nothing to drop.
@@ -54,6 +54,12 @@ impl Queue {
         // SAFETY: `index < capacity`, and the allocation is `capacity *
         // element.size` bytes.
         unsafe { self.buffer.expect("a live queue has storage").as_ptr().add(offset) }
+    }
+
+    /// Takes the values out with their storage. What stays has room for none.
+    fn take(&mut self) -> Self {
+        let empty = Self { buffer: None, layout: self.layout, capacity: 0, head: 0, len: 0, element: self.element };
+        std::mem::replace(self, empty)
     }
 
     /// # Safety
@@ -120,10 +126,9 @@ unsafe impl Send for Queue {}
 
 struct Inner {
     queue: Mutex<Queue>,
-    capacity: usize,
     element: Element,
-    send_waiters: Mutex<Vec<Notify>>,
-    recv_waiters: Mutex<Vec<Notify>>,
+    send_waiters: Waiters,
+    recv_waiters: Waiters,
     closed: AtomicBool,
     sender_count: AtomicUsize,
     scheduler: Arc<SchedulerShared>,
@@ -137,8 +142,8 @@ impl Inner {
             let _queue = self.queue.lock().expect("channel queue lock is never held across a panic");
             self.closed.store(true, Ordering::Release);
         }
-        wake_all(&self.send_waiters);
-        wake_all(&self.recv_waiters);
+        self.send_waiters.wake_all();
+        self.recv_waiters.wake_all();
     }
 
     /// The receiver is gone: close the channel, drop the values nobody can
@@ -147,10 +152,10 @@ impl Inner {
         let queue = {
             let mut queue = self.queue.lock().expect("channel queue lock is never held across a panic");
             self.closed.store(true, Ordering::Release);
-            std::mem::replace(&mut *queue, Queue::new(self.capacity, self.element))
+            queue.take()
         };
-        wake_all(&self.send_waiters);
-        wake_all(&self.recv_waiters);
+        self.send_waiters.wake_all();
+        self.recv_waiters.wake_all();
         queue.drop_values();
     }
 }
@@ -184,10 +189,9 @@ pub fn channel(
     let element = Element { size: element_size, align: element_align, drop_fn };
     let inner = Arc::new(Inner {
         queue: Mutex::new(Queue::new(capacity, element)),
-        capacity,
         element,
-        send_waiters: Mutex::new(Vec::new()),
-        recv_waiters: Mutex::new(Vec::new()),
+        send_waiters: Waiters::default(),
+        recv_waiters: Waiters::default(),
         closed: AtomicBool::new(false),
         sender_count: AtomicUsize::new(1),
         scheduler: runtime.shared().clone(),
@@ -222,6 +226,7 @@ impl Sender {
             }
             if let Err(cancelled) = notify.park() {
                 self.stop_waiting(&notify);
+                self.pass_on();
                 cancelled.unwind();
                 // SAFETY: as above.
                 unsafe { drop_unwinding(self.inner.element, value) };
@@ -250,16 +255,28 @@ impl Sender {
             // element's size.
             unsafe { queue.push(value) };
             drop(queue);
-            wake_all(&inner.recv_waiters);
+            inner.recv_waiters.wake_one();
             return Some(true);
         }
-        register(&inner.send_waiters, waiter);
+        if let Some(waiter) = waiter {
+            inner.send_waiters.add(waiter);
+        }
         None
     }
 
     /// Takes back a waiter that `try_send` registered.
     pub(crate) fn stop_waiting(&self, waiter: &Notify) {
-        unregister(&self.inner.send_waiters, waiter);
+        self.inner.send_waiters.remove(waiter);
+    }
+
+    /// For a waiter that leaves without sending: it may have been woken for the
+    /// room there is, which the next one can use.
+    pub(crate) fn pass_on(&self) {
+        let queue = self.inner.queue.lock().expect("channel queue lock is never held across a panic");
+        if queue.len < queue.capacity {
+            drop(queue);
+            self.inner.send_waiters.wake_one();
+        }
     }
 
     /// Closes the channel immediately, regardless of how many `Sender`
@@ -298,6 +315,7 @@ impl Receiver {
             }
             if let Err(cancelled) = notify.park() {
                 self.stop_waiting(&notify);
+                self.pass_on();
                 cancelled.unwind();
                 return false;
             }
@@ -318,19 +336,31 @@ impl Receiver {
             // element's size.
             unsafe { queue.pop(out) };
             drop(queue);
-            wake_all(&inner.send_waiters);
+            inner.send_waiters.wake_one();
             return Some(true);
         }
         if inner.closed.load(Ordering::Acquire) {
             return Some(false);
         }
-        register(&inner.recv_waiters, waiter);
+        if let Some(waiter) = waiter {
+            inner.recv_waiters.add(waiter);
+        }
         None
     }
 
     /// Takes back a waiter that `try_recv` registered.
     pub(crate) fn stop_waiting(&self, waiter: &Notify) {
-        unregister(&self.inner.recv_waiters, waiter);
+        self.inner.recv_waiters.remove(waiter);
+    }
+
+    /// For a waiter that leaves without receiving: it may have been woken for a
+    /// value that is still there, which the next one can take.
+    pub(crate) fn pass_on(&self) {
+        let queue = self.inner.queue.lock().expect("channel queue lock is never held across a panic");
+        if queue.len > 0 {
+            drop(queue);
+            self.inner.recv_waiters.wake_one();
+        }
     }
 
     /// A consumer signalling it wants no more values; queued values stay
@@ -355,8 +385,6 @@ unsafe fn drop_value(element: Element, value: *const u8) {
     }
 }
 
-/// The caller holds the channel's queue lock, so that no change is missed
-/// between finding nothing to do and waiting.
 /// [`drop_value`] in a task that is unwinding, whose drop glue would otherwise
 /// return at its first call.
 ///
@@ -367,24 +395,6 @@ unsafe fn drop_unwinding(element: Element, value: *const u8) {
     // SAFETY: the caller's guarantee is the same.
     unsafe { drop_value(element, value) };
     crate::locals::leave_cleanup();
-}
-
-fn register(waiters: &Mutex<Vec<Notify>>, waiter: Option<&Notify>) {
-    if let Some(waiter) = waiter {
-        waiters.lock().expect("channel waiter lock is never held across a panic").push(waiter.clone());
-    }
-}
-
-/// Once this returns, `waiter` has either been notified already or never will
-/// be: `wake_all` notifies under the same lock.
-fn unregister(waiters: &Mutex<Vec<Notify>>, waiter: &Notify) {
-    waiters.lock().expect("channel waiter lock is never held across a panic").retain(|other| !other.same(waiter));
-}
-
-fn wake_all(waiters: &Mutex<Vec<Notify>>) {
-    for notify in waiters.lock().expect("channel waiter lock is never held across a panic").drain(..) {
-        notify.notify();
-    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
 //! `Rc`, `Arc` and the cells (spec §3, "Escape hatch: reference counting"):
 //! their methods, what a cell may hold, and using a value through an `Rc`.
 
-use std::rc::Rc;
-
 use paco_diag::Diagnostic;
 use paco_span::Span;
 use paco_syntax::ast::{self, Expr};
@@ -98,10 +96,20 @@ impl Program {
         self.prelude_types.contains(name) && !self.own_structs.contains(name)
     }
 
+    /// What `ty`, an `Rc` or `Arc` of a type with a size, holds.
+    pub(crate) fn counted<'t>(&self, ty: &'t Type) -> Option<&'t Type> {
+        match ty {
+            Type::Struct(name, args) if matches!(name.as_str(), "Rc" | "Arc") && self.is_prelude(name) => {
+                args.first().filter(|inner| !matches!(inner, Type::Dyn(_)))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn register_shared_cells(&mut self) {
         for name in ["Rc", "Arc", "Cell", "RefCell", "Mutex", "RwLock"] {
             let new = FunctionSig {
-                param_names: Rc::from([]),
+                written: crate::Spelling::default(),
                 generics: vec!["T".to_string()],
                 params: vec![generic("T")],
                 body_params: vec![generic("T")],
@@ -149,7 +157,7 @@ impl Program {
         self.methods.insert(
             (owner.to_string(), name.to_string()),
             FunctionSig {
-                param_names: Rc::from([]),
+                written: crate::Spelling::default(),
                 generics: generics.iter().map(|name| (*name).to_string()).collect(),
                 params,
                 body_params,

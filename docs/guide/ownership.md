@@ -1,7 +1,8 @@
 # Ownership
 
 A value has one owner. Assigning it, passing it or returning it moves it, and the
-old name can't be used again. It is dropped when its owner goes out of scope.
+old name can't be used again. It is dropped when its owner goes out of scope,
+or earlier with `drop(value)`.
 
 ```paco,error=E0501
 module main;
@@ -72,6 +73,10 @@ fn main() {
 ```
 
 Collect the changes first and apply them after the loop, or walk the indices.
+
+A borrow ends at its last use. Only the code that can still run counts: a branch that
+returns may move the value, even if the borrow is used below the branch. A `drop`
+method is a use too: a value that has one keeps what it borrows until it is dropped.
 
 The rule is about places. `self.input` and `self.output` can be borrowed at the same
 time, but `self.method()` borrows all of `self`, and `v[i]` all of `v`.

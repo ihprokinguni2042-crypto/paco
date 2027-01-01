@@ -1,0 +1,109 @@
+module resolve;
+
+use pacoc/ast;
+use pacoc/diag;
+use pacoc/span;
+
+fn check_reserved_name(name: &string, span: span::Span, reporter: &mut diag::Reporter) {
+    match *name {
+        "Ok" | "Err" | "Some" | "None" => {
+            let message = "`" + name.clone() + "` is a prelude name used in patterns and by `?`; choose another name";
+            reporter.push(diag::Diagnostic::error("PACO-E0379", span, message));
+        }
+        _ => {}
+    }
+}
+
+fn check_reserved_params(params: &Vec<ast::GenericParam>, reporter: &mut diag::Reporter) {
+    for param in params {
+        check_reserved_name(&param.name, param.span, reporter);
+    }
+}
+
+fn check_reserved_patterns(patterns: &Vec<ast::Pat>, reporter: &mut diag::Reporter) {
+    for pattern in patterns {
+        check_reserved_pattern(pattern, reporter);
+    }
+}
+
+fn check_reserved_pattern(pattern: &ast::Pat, reporter: &mut diag::Reporter) {
+    match pattern {
+        ast::Pat::Ident(name, span) => check_reserved_name(name, *span, reporter),
+        ast::Pat::Binding { name, span, .. } => check_reserved_name(name, *span, reporter),
+        ast::Pat::Or(alternatives, _) => check_reserved_patterns(alternatives, reporter),
+        ast::Pat::Tuple(fields, _) => check_reserved_patterns(fields, reporter),
+        ast::Pat::Enum { fields, .. } => check_reserved_patterns(fields, reporter),
+        ast::Pat::Struct { fields, .. } => {
+            for (_, field) in fields {
+                check_reserved_pattern(field, reporter);
+            }
+        }
+        ast::Pat::Reference { pattern, .. } => check_reserved_pattern(pattern, reporter),
+        ast::Pat::Range { start, end, .. } => {
+            check_reserved_pattern(start, reporter);
+            check_reserved_pattern(end, reporter);
+        }
+        ast::Pat::Wildcard(_) | ast::Pat::Literal(_, _) | ast::Pat::Splice(_, _) => {}
+    }
+}
+
+/// Reports every declaration that takes one of the four names reserved for
+/// the prelude's `Option`/`Result` variants.
+fn check_reserved_declarations(module_: &ast::Module, reporter: &mut diag::Reporter) {
+    for item in &module_.items {
+        match item {
+            ast::Item::Fn(function) => {
+                check_reserved_name(&function.name, function.span, reporter);
+                if function.name == ast::OFFSET_OF {
+                    reporter.push(diag::Diagnostic::error(
+                        "PACO-E0379",
+                        function.span,
+                        "`offset_of` is a prelude function whose argument is the name of a field; choose another name",
+                    ));
+                }
+            }
+            ast::Item::Const(decl) => check_reserved_name(&decl.name, decl.span, reporter),
+            ast::Item::Struct(decl) => {
+                check_reserved_name(&decl.name, decl.span, reporter);
+                check_reserved_params(&decl.generics, reporter);
+            }
+            ast::Item::Enum(decl) => {
+                check_reserved_name(&decl.name, decl.span, reporter);
+                check_reserved_params(&decl.generics, reporter);
+                if !is_prelude_enum(decl) {
+                    for variant in &decl.variants {
+                        check_reserved_name(&variant.name, variant.span, reporter);
+                    }
+                }
+            }
+            ast::Item::Trait(decl) => {
+                check_reserved_name(&decl.name, decl.span, reporter);
+                check_reserved_params(&decl.generics, reporter);
+                for method in &decl.fns {
+                    check_reserved_params(&method.generics, reporter);
+                }
+            }
+            ast::Item::Methods(block) => check_reserved_params(&block.generics, reporter),
+            ast::Item::Extern(block) => {
+                for function in &block.functions {
+                    check_reserved_name(&function.name, function.span, reporter);
+                }
+            }
+            ast::Item::Use(_) => {}
+        }
+    }
+}
+
+/// Whether `decl` is the prelude's own `Option` or `Result`.
+fn is_prelude_enum(decl: &ast::EnumDecl) -> bool {
+    if decl.variants.len() != 2 {
+        return false;
+    }
+    let first = &decl.variants[0].name;
+    let second = &decl.variants[1].name;
+    match decl.name {
+        "Option" => *first == "Some" && *second == "None",
+        "Result" => *first == "Ok" && *second == "Err",
+        _ => false,
+    }
+}

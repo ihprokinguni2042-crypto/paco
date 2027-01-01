@@ -1,0 +1,69 @@
+module main;
+
+// A method that gives back `&self` gives the address of the value it was
+// called on, also when that is a number.
+
+trait Same {
+    fn same(&self) -> &Self;
+}
+
+struct P {
+    x: i64,
+    y: i64,
+}
+
+methods P: Same {
+    fn same(&self) -> &P {
+        &self
+    }
+}
+
+methods i64: Same {
+    fn same(&self) -> &i64 {
+        &self
+    }
+}
+
+methods f64: Same {
+    fn same(&self) -> &f64 {
+        &self
+    }
+}
+
+methods i64 {
+    fn me(&self) -> &i64 {
+        &self
+    }
+}
+
+trait Keep {
+    fn keep(&self, out: &mut Vec<&i64>);
+}
+
+methods i64: Keep {
+    fn keep(&self, out: &mut Vec<&i64>) {
+        out.push(&self);
+    }
+}
+
+fn far<T: Same>(x: &T) -> &T {
+    x.same()
+}
+
+fn main() {
+    let a = 41;
+    let b = 2.5;
+    let p = P { x: 3, y: 4 };
+    let r = a.me();
+    let s = a.same();
+    let t = b.same();
+    let q = p.same();
+    let u = far(&a);
+    print((*r, *s, *t, q.x, q.y, *u));
+    let mut kept: Vec<&i64> = Vec::new();
+    a.keep(&mut kept);
+    let keeper: &dyn Keep = &a;
+    keeper.keep(&mut kept);
+    print(a + 1);
+    print(*kept[0] + *kept[1]);
+}

@@ -2,10 +2,11 @@
 
 use std::collections::HashSet;
 
-use paco_diag::{Diagnostic, Edit, Reporter};
-use paco_span::Span;
+use paco_diag::{Applicability, Diagnostic, Edit, Reporter};
+use paco_span::{Definition, Span};
 use paco_syntax::ast::{
-    self, Attribute, AttributeArg, BinaryOp, Block, Expr, FnDecl, Item, Literal, Module, Pat, Stmt, Ty, UnaryOp, Visit,
+    self, Attribute, AttributeArg, BinaryOp, Block, ConstDecl, Expr, FnDecl, Item, Literal, Module, Pat, Stmt, Ty,
+    UnaryOp, Visit,
 };
 use paco_syntax::parse::expr_span;
 
@@ -66,7 +67,7 @@ pub(crate) fn check(module: &Module, imports: &[(String, &Module)], program: &Pr
     });
     if clean {
         for allow in allows.found.iter().filter(|allow| !allow.used && allow.name != UNUSED_ALLOW) {
-            if allows.found.iter().any(|other| other.name == UNUSED_ALLOW && contains(other.item, allow.item)) {
+            if allows.found.iter().any(|other| other.name == UNUSED_ALLOW && other.covers(allow.item)) {
                 continue;
             }
             let message = format!("`#[allow({})]` silences nothing here", allow.name);
@@ -86,16 +87,28 @@ struct Allow {
     name: String,
     span: Span,
     item: Span,
+    /// The definitions written inside `item`, whose positions are counted
+    /// from their own start.
+    members: HashSet<Definition>,
     used: bool,
 }
 
+impl Allow {
+    fn covers(&self, span: Span) -> bool {
+        contains(self.item, span) || self.members.contains(&span.anchor())
+    }
+}
+
+/// Whether `inner` is part of `outer`, both of one definition.
 fn contains(outer: Span, inner: Span) -> bool {
-    outer.file_id() == inner.file_id() && outer.start() <= inner.start() && inner.end() <= outer.end()
+    outer.anchor() == inner.anchor() && outer.start() <= inner.start() && inner.end() <= outer.end()
 }
 
 #[derive(Default)]
 struct Allows {
     found: Vec<Allow>,
+    /// The definitions seen so far, an item before its members.
+    definitions: Vec<Definition>,
     unknown: Vec<Diagnostic>,
 }
 
@@ -103,7 +116,7 @@ impl Allows {
     /// Whether an `#[allow(name)]` covers `span`; every one that does is used.
     fn cover(&mut self, name: &str, span: Span) -> bool {
         let mut covered = false;
-        for allow in self.found.iter_mut().filter(|allow| allow.name == name && contains(allow.item, span)) {
+        for allow in self.found.iter_mut().filter(|allow| allow.name == name && allow.covers(span)) {
             allow.used = true;
             covered = true;
         }
@@ -119,7 +132,13 @@ impl Allows {
                 match arg {
                     AttributeArg::Path(path, span) => match path.as_slice() {
                         [name] if NAMES.contains(&name.as_str()) => {
-                            self.found.push(Allow { name: name.clone(), span: *span, item, used: false });
+                            self.found.push(Allow {
+                                name: name.clone(),
+                                span: *span,
+                                item,
+                                members: HashSet::new(),
+                                used: false,
+                            });
                         }
                         _ => self.reject(*span, format!("no lint is named `{}`", path.join("::"))),
                     },
@@ -140,6 +159,23 @@ impl Allows {
         }
     }
 
+    /// Collects the `#[allow]`s of the definition at `item` and visits what is
+    /// inside it with `members`.
+    fn within(&mut self, attrs: &[Attribute], item: Span, members: impl FnOnce(&mut Self)) {
+        self.definitions.push(item.anchor());
+        let (own, first) = (self.found.len(), self.definitions.len());
+        self.collect(attrs, item);
+        let inner = self.found.len();
+        members(self);
+        for allow in &mut self.found[own..inner] {
+            allow.members.extend(&self.definitions[first..]);
+        }
+    }
+
+    fn constants(&mut self, constants: &[ConstDecl]) {
+        self.definitions.extend(constants.iter().map(|constant| constant.span.anchor()));
+    }
+
     fn reject(&mut self, span: Span, message: String) {
         let note = format!("the lints are {}", NAMES.map(|name| format!("`{name}`")).join(", "));
         self.unknown.push(Diagnostic::error("PACO-E0378", span, message).with_note(note));
@@ -156,34 +192,38 @@ impl Visit for Allows {
     fn visit_item(&mut self, item: &Item) {
         match item {
             // A function's own attributes are `visit_fn_decl`'s.
-            Item::Fn(_) | Item::Use(_) | Item::Const(_) => {}
-            Item::Struct(decl) => {
-                self.collect(&decl.attrs, decl.span);
-                decl.fields.iter().for_each(|field| self.misplaced(&field.attrs));
-            }
-            Item::Enum(decl) => {
-                self.collect(&decl.attrs, decl.span);
-                decl.variants.iter().for_each(|variant| self.misplaced(&variant.attrs));
-            }
-            Item::Trait(decl) => {
-                self.collect(&decl.attrs, decl.span);
-                // A method with a default body is also in the block made of them.
-                for method in decl.methods.iter().filter(|method| method.body.is_none()) {
-                    self.collect(&method.attrs, method.span);
+            Item::Fn(_) | Item::Use(_) => ast::walk_item(self, item),
+            Item::Const(decl) => self.within(&[], decl.span, |this| ast::walk_item(this, item)),
+            Item::Struct(decl) => self.within(&decl.attrs, decl.span, |this| {
+                decl.fields.iter().for_each(|field| this.misplaced(&field.attrs));
+                this.constants(&decl.consts);
+                ast::walk_item(this, item);
+            }),
+            Item::Enum(decl) => self.within(&decl.attrs, decl.span, |this| {
+                decl.variants.iter().for_each(|variant| this.misplaced(&variant.attrs));
+                this.constants(&decl.consts);
+                ast::walk_item(this, item);
+            }),
+            Item::Trait(decl) => self.within(&decl.attrs, decl.span, |this| {
+                this.constants(&decl.consts);
+                for method in &decl.methods {
+                    // A method with a default body is also in the block made of them.
+                    let attrs = if method.body.is_none() { method.attrs.as_slice() } else { &[] };
+                    this.within(attrs, method.span, |_| {});
                 }
-            }
-            Item::Methods(block) => self.collect(&block.attrs, block.span),
-            Item::Extern(block) => {
-                self.collect(&block.attrs, block.span);
-                block.functions.iter().for_each(|function| self.collect(&function.attrs, function.span));
-            }
+            }),
+            Item::Methods(block) => self.within(&block.attrs, block.span, |this| {
+                this.constants(&block.consts);
+                ast::walk_item(this, item);
+            }),
+            Item::Extern(block) => self.within(&block.attrs, block.span, |this| {
+                block.functions.iter().for_each(|function| this.within(&function.attrs, function.span, |_| {}));
+            }),
         }
-        ast::walk_item(self, item);
     }
 
     fn visit_fn_decl(&mut self, function: &FnDecl) {
-        self.collect(&function.attrs, function.span);
-        ast::walk_fn_decl(self, function);
+        self.within(&function.attrs, function.span, |this| ast::walk_fn_decl(this, function));
     }
 }
 
@@ -301,7 +341,7 @@ struct Lints<'a> {
 
 impl Lints<'_> {
     fn type_of(&self, expr: &Expr) -> Option<Type> {
-        self.program.types.borrow().get(&std::ptr::from_ref(expr)).cloned()
+        self.program.types.borrow().get(expr).cloned()
     }
 
     fn is_result(&self, expr: &Expr) -> bool {
@@ -326,8 +366,12 @@ impl Lints<'_> {
                 let mut lint = Diagnostic::lint("PACO-L0007", UNHANDLED_RESULT, span, message)
                     .with_note("handle it with `?` or `match`, or write `let _ = ..` to discard it on purpose");
                 if is_statement {
-                    let start = Span::new(span.file_id(), span.start(), span.start());
-                    lint = lint.with_fix("discard it on purpose", vec![Edit::new(start, "let _ = ")]);
+                    let start = span.with_range(span.start(), span.start());
+                    lint = lint.with_fix(
+                        Applicability::Review,
+                        "discard it on purpose",
+                        vec![Edit::new(start, "let _ = ")],
+                    );
                 }
                 self.found.push(lint);
             }
@@ -430,7 +474,7 @@ impl Lints<'_> {
             self.found.push(
                 Diagnostic::lint("PACO-L0008", NEEDLESS_MOVE_SELF, *span, message)
                     .with_note("take `&self`, so that the caller keeps the value")
-                    .with_fix("borrow it", vec![Edit::new(*span, "&self")]),
+                    .with_fix(Applicability::Review, "borrow it", vec![Edit::new(*span, "&self")]),
             );
         }
     }
@@ -497,11 +541,12 @@ impl Visit for Lints<'_> {
             Expr::Loop { body, .. } | Expr::While { body, .. } => self.discarded_tail(body),
             Expr::Unsafe(_, span) if !self.program.unsafe_operations.borrow().iter().any(|at| contains(*span, *at)) => {
                 let message = "nothing in this block needs `unsafe`";
-                let keyword = Span::new(span.file_id(), span.start(), span.start() + "unsafe ".len());
-                self.found.push(
-                    Diagnostic::lint("PACO-L0010", NEEDLESS_UNSAFE, *span, message)
-                        .with_fix("remove `unsafe`", vec![Edit::new(keyword, "")]),
-                );
+                let keyword = span.with_range(span.start(), span.start() + "unsafe ".len());
+                self.found.push(Diagnostic::lint("PACO-L0010", NEEDLESS_UNSAFE, *span, message).with_fix(
+                    Applicability::Mechanical,
+                    "remove `unsafe`",
+                    vec![Edit::new(keyword, "")],
+                ));
             }
             Expr::MethodCall { receiver, method, args, span, .. } => {
                 if let ("get", [Expr::AssociatedCall { ty: Ty::Path(path, _), args: bounds, .. }]) =
@@ -562,7 +607,7 @@ impl Visit for MentionsSelf {
 impl SelfUses<'_> {
     /// A use of `self` or one of its fields by value.
     fn value(&mut self, place: &Expr) {
-        let ty = self.program.types.borrow().get(&std::ptr::from_ref(place)).cloned();
+        let ty = self.program.types.borrow().get(place).cloned();
         // Without the bounds in scope, a type parameter may be one that moves.
         self.moved |= !ty.is_some_and(|ty| !holds_generic(&ty) && satisfies(&ty, "Copy", self.program, None));
     }
@@ -576,7 +621,7 @@ impl Visit for SelfUses<'_> {
         match expr {
             Expr::Borrow { mutable, expr, .. } if is_self_place(expr) => self.moved |= mutable,
             Expr::MethodCall { receiver, args, .. } if is_self_place(receiver) => {
-                let by = self.program.receivers.borrow().get(&std::ptr::from_ref(receiver.as_ref())).copied();
+                let by = self.program.receivers.borrow().get(receiver.as_ref()).copied();
                 match by {
                     Some(mutable) => self.moved |= mutable,
                     None => self.value(receiver),
@@ -598,8 +643,7 @@ impl Visit for SelfUses<'_> {
                 }
             }
             Expr::Match { scrutinee, arms, .. } if is_self_place(scrutinee) => {
-                let borrowed =
-                    self.program.borrowed_matches.borrow().get(&std::ptr::from_ref(scrutinee.as_ref())).copied();
+                let borrowed = self.program.borrowed_matches.borrow().get(scrutinee.as_ref()).copied();
                 match borrowed {
                     Some(mutable) => self.moved |= mutable,
                     None => self.value(scrutinee),

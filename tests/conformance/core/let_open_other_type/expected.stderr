@@ -1,0 +1,6 @@
+error[PACO-E0302] input.paco:10:14: type mismatch: expected Vec<T>, found Vec<K>
+error[PACO-E0302] input.paco:14:14: type mismatch: expected Vec<T>, found Vec<i64>
+error[PACO-E0302] input.paco:18:14: type mismatch: expected Vec<T>, found Vec<Vec<T>>
+error[PACO-E0302] input.paco:24:14: type mismatch: expected Vec<T>, found Vec<K>
+error[PACO-E0302] input.paco:33:9: type mismatch: expected Vec<T>, found Vec<i64>
+

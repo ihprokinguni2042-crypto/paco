@@ -1,0 +1,115 @@
+module main;
+
+use stdlib::string;
+
+trait Graph {
+    type Node: Eq + Hash + Clone + Display;
+
+    fn edges(&self, from: &Self::Node) -> Vec<Self::Node>;
+
+    // A default method has them too.
+    fn describe(&self, from: &Self::Node) -> string {
+        let mut text = from.clone().display() + ":";
+        for next in self.edges(from) {
+            text += " " + next.display();
+        }
+        text
+    }
+}
+
+fn reachable<G: Graph>(graph: &G, from: G::Node) -> i64 {
+    let mut seen: Set<G::Node> = Set::new();
+    let mut left = [from].into_iter().collect<Vec<G::Node>>();
+    while let Some(node) = left.pop() {
+        if !seen.contains(&node) {
+            left.extend(graph.edges(&node));
+            seen.insert(node);
+        }
+    }
+    seen.len()
+}
+
+struct Walk<G: Graph> {
+    graph: G,
+    seen: Map<G::Node, i64>,
+
+    fn visit(&mut self, node: G::Node) -> i64 {
+        let times = self.seen.get(&node).map(|n| *n).unwrap_or(0) + 1;
+        self.seen.insert(node.clone(), times);
+        times
+    }
+}
+
+struct Ring {
+    size: i64,
+}
+
+methods Ring: Graph {
+    type Node = i64;
+
+    fn edges(&self, from: &i64) -> Vec<i64> {
+        [(*from + 1) % self.size].into_iter().collect()
+    }
+}
+
+struct Tree {
+    type Node = string;
+
+    fn edges(&self, from: &string) -> Vec<string> {
+        if from.len() == 3 {
+            return Vec::new();
+        }
+        ["l", "r"].into_iter().map(|side| *from + side).collect()
+    }
+}
+
+// The bound may name the trait's parameter and another associated type.
+trait Convert<T> {
+    type Out: Into<T>;
+    type All: Iter<Item = Self::Out>;
+
+    fn all(self) -> Self::All;
+}
+
+struct Small {
+    n: i64,
+}
+
+methods Small: Into<string> {
+    fn into(self) -> string {
+        "small " + self.n.display()
+    }
+}
+
+struct Smalls {
+    list: Vec<Small>,
+}
+
+methods Smalls: Convert<string> {
+    type Out = Small;
+    type All = VecIntoIter<Small>;
+
+    fn all(self) -> VecIntoIter<Small> {
+        self.list.into_iter()
+    }
+}
+
+fn texts<C: Convert<string>>(from: C) -> Vec<string> {
+    let mut out: Vec<string> = Vec::new();
+    for item in from.all() {
+        out.push(item.into());
+    }
+    out
+}
+
+fn main() {
+    print(reachable(&Ring { size: 5 }, 2));
+    print(reachable(&Tree {}, ""));
+    print(Ring { size: 5 }.describe(&4));
+    print(Tree {}.describe(&"l"));
+    let mut walk = Walk { graph: Ring { size: 3 }, seen: Map::new() };
+    walk.visit(1);
+    print(walk.visit(1));
+    print(walk.graph.size);
+    print(texts(Smalls { list: [Small { n: 1 }, Small { n: 2 }].into_iter().collect() }));
+}

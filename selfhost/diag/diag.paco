@@ -2,24 +2,29 @@ module diag;
 
 use pacoc/span;
 
+#[derive(Eq)]
 pub struct Label {
     pub span: span::Span,
     pub message: string,
 }
 
-pub struct Suggestion {
+/// A change that repairs the program. The front end only has fixes that are
+/// certain, which the Rust compiler calls mechanical.
+#[derive(Eq)]
+pub struct Fix {
+    pub title: string,
     pub span: span::Span,
     pub replacement: string,
-    pub message: string,
 }
 
 /// An error, the only severity the lexer and the parser report.
+#[derive(Eq)]
 pub struct Diagnostic {
     code: string,
     primary: Label,
     secondary: Vec<Label>,
     notes: Vec<string>,
-    suggestion: Option<Suggestion>,
+    fixes: Vec<Fix>,
 
     pub fn error(code: string, span: span::Span, message: string) -> Diagnostic {
         Diagnostic {
@@ -27,7 +32,7 @@ pub struct Diagnostic {
             primary: Label { span, message },
             secondary: Vec::new(),
             notes: Vec::new(),
-            suggestion: None
+            fixes: Vec::new()
         }
     }
 
@@ -43,27 +48,30 @@ pub struct Diagnostic {
         diagnostic
     }
 
-    pub fn with_suggestion(self, suggestion: Suggestion) -> Diagnostic {
+    pub fn with_fix(self, fix: Fix) -> Diagnostic {
         let mut diagnostic = self;
-        diagnostic.suggestion = Some(suggestion);
+        diagnostic.fixes.push(fix);
         diagnostic
     }
 }
 
 pub struct Reporter {
     diagnostics: Vec<Diagnostic>,
+    /// Where there has been a diagnostic, so that only one at the same place is
+    /// compared with the others.
+    places: Set<span::Span>,
 
     pub fn new() -> Reporter {
-        Reporter { diagnostics: Vec::new() }
+        Reporter { diagnostics: Vec::new(), places: Set::new() }
     }
 
     pub fn push(&mut self, diagnostic: Diagnostic) {
-        self.diagnostics.push(diagnostic);
-    }
-
-    /// Takes over what `other` holds.
-    pub fn append(&mut self, other: Reporter) {
-        self.diagnostics.extend(other.diagnostics);
+        // The place of `place op= value` is read and written.
+        let place = diagnostic.primary.span;
+        if !self.places.contains(&place) || !self.diagnostics.contains(&diagnostic) {
+            self.places.insert(place);
+            self.diagnostics.push(diagnostic);
+        }
     }
 
     pub fn has_errors(&self) -> bool {
@@ -120,7 +128,7 @@ fn render_diagnostic(output: &mut StringBuf, sources: &span::SourceMap, diagnost
     for note in &diagnostic.notes {
         output.push_str("  note: " + *note + "\n");
     }
-    if let Some(suggestion) = &diagnostic.suggestion {
-        output.push_str("  help: " + suggestion.message + " -> `" + suggestion.replacement + "`\n");
+    for fix in &diagnostic.fixes {
+        output.push_str("  fix (mechanical): " + fix.title + "\n");
     }
 }

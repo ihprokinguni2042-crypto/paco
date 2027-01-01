@@ -37,17 +37,27 @@ mod generic_aggregate_codegen_differential;
 mod generic_enum_variant_layout_inference;
 mod guide;
 mod http_server_example;
+mod incremental;
 mod iterator_protocol;
 mod iterator_protocol_compiled;
+#[cfg(target_os = "linux")]
+mod lazy_runtime;
 mod leak_check;
 mod lints;
+mod lsp;
+#[cfg(target_os = "linux")]
+mod map_memory;
 mod matrix_shapes;
+mod migrate_command;
 mod module_fetch;
 mod new_command;
 mod numerics;
 mod operator_overloading;
 mod paco_test_command;
 mod prelude_errors;
+mod query;
+#[cfg(target_os = "linux")]
+mod read_memory;
 mod reduced_floats;
 mod run_cache;
 mod run_command;
@@ -69,6 +79,8 @@ mod test_assertions;
 mod test_attribute_placement;
 mod test_file_exclusion;
 mod toolchain;
+mod transitive_dependencies;
+mod unchanged;
 mod unsafe_ffi_codegen;
 mod unstable_features;
 

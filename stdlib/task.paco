@@ -5,3 +5,15 @@ module task;
 pub fn cancelled() -> bool {
     rt_cancelled()
 }
+
+/// Starts `work` in a task of its own, with a stack of `bytes`, rounded up to
+/// the page size, for work that recurses deeper than the others. It is address
+/// space, so a large one costs only the pages that `work` reaches. Panics when
+/// `bytes` is below 65536.
+pub fn with_stack<T>(bytes: i64, work: move fn() -> T) -> JoinHandle<T> {
+    if bytes < 65536 {
+        panic("a task's stack has at least 65536 bytes")
+    }
+    rt_next_stack(bytes as u64);
+    spawn work()
+}

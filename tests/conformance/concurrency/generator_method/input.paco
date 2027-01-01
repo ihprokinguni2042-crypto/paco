@@ -76,6 +76,14 @@ fn main() {
         let mut first = reader.items();
         print(first.next().unwrap());
     }
+    for item in reader.items() {
+        print(item + reader.left);
+    }
+    {
+        let mut first = reader.items();
+        let mut second = reader.items();
+        print(first.next().unwrap() + second.next().unwrap() + reader.left);
+    }
     let names: Vec<&string> = reader.names().collect();
     print(names[1]);
     for item in reader.drain() {

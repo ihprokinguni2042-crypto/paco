@@ -1,0 +1,22 @@
+use stdlib::string;
+
+fn main() {
+    print("".is_empty());
+    print(" ".is_empty());
+    print("a".trim_start().is_empty());
+    let mut ages: Map<string, i64> = Map::new();
+    print(ages.is_empty());
+    ages.insert("Ana", 31);
+    print(ages.is_empty());
+    let _ = ages.remove(&"Ana");
+    print(ages.is_empty());
+    let mut seen: Set<i64> = Set::new();
+    print(seen.is_empty());
+    seen.insert(3);
+    print(seen.is_empty());
+    let mut text = StringBuf::new();
+    text.push_str("");
+    print(text.is_empty());
+    text.push('é');
+    print(text.is_empty());
+}

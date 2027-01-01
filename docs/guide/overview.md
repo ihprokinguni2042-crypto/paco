@@ -59,7 +59,8 @@ fn main() {
   format strings: join text with `+` and `x.display()`.
 - `Mutex` and `RefCell` have no guard: `m.update(|v| *v += 1)`, `m.read(|v| v.len())`.
 - Functions are not `async`. Any call can wait, and only its task is suspended.
-- `&v` on an `Rc`, `Arc` or `Box` is accepted where a `&T` is expected.
+- `&v` on an `Rc`, `Arc` or `Box` is accepted where a `&T` is expected, and a `&mut T`
+  is accepted as the argument for a `&T`.
 
 ## Different from Go
 
@@ -76,9 +77,29 @@ fn main() {
 
 ```
 paco check --json main.paco   types and borrows, as one JSON object per line
+paco fix                      make the fixes marked `mechanical`: imports, `&`, `;`
 paco explain PACO-E0504       what a diagnostic means, its cause and its fix
 paco fmt --write main.paco    the only formatting there is
 paco test                     the #[test] functions of every _test.paco file
+```
+
+A fix marked `review` is a decision, and `placeholder` leaves a `todo()`: read those
+and make them yourself.
+
+For `paco explain`, diagnostic codes are case-insensitive and the `PACO-` prefix
+is optional.
+
+To find something out, ask the compiler. A symbol is a path, such as `Vec::push`,
+`stdlib::string::trim` or `geo/shape::area`, or a `<file>:<line>:<column>`:
+
+```
+paco query sig Vec::push         parameters, and whether each is moved or borrowed
+paco query doc <symbol>          declaration and documentation
+paco query refs <symbol>         every use in the project
+paco query type main.paco:6:9    the type of an expression
+paco query outline main.paco     what a file declares
+paco query todos                 each `todo()`, with the type that belongs there
+paco rename <symbol> <name>      the edits of a rename; --write makes them
 ```
 
 Then `paco run` to run the program, and `paco build --release` for the binary

@@ -1,0 +1,55 @@
+trait Sized<const N: i64> {
+    fn all(&self) -> [i64; N];
+}
+
+trait Holds<T> {
+    fn put(&self, x: T);
+}
+
+trait Source {
+    type Item;
+
+    fn next(&self) -> Self::Item;
+}
+
+struct A {
+}
+
+methods A: Sized<i64> {
+    fn all(&self) -> [i64; 3] {
+        [1, 2, 3]
+    }
+}
+
+methods A: Holds<3> {
+    fn put(&self, x: i64) {}
+}
+
+methods A: Holds<i64> {
+    fn put(&mut self, x: i64) {}
+}
+
+fn a<T: Sized<bool>>(x: &T) {}
+
+fn b<T: Holds<3>>(x: &T) {}
+
+fn c<T: Holds<Missing>>(x: &T) {}
+
+fn d<T: Source<Item = Missing>>(x: &T) {}
+
+fn e<dim D, T: Sized<D>>(x: &T) {}
+
+/// What a bound may name.
+fn f<T: Source, U: Holds<T::Item>, V: Holds<Vec<U>>>(x: &T) {}
+
+struct Kept<T: Holds<Gone>> {
+    x: T,
+
+    fn m<U: Holds<Self>, V: Holds<Lost>>(&self, u: U, v: V) {}
+}
+
+methods<T: Clone> Vec<T> {
+    fn m<U: Holds<Vec<Self>>, V: Holds<Away>>(&self, u: U, v: V) {}
+}
+
+fn main() {}

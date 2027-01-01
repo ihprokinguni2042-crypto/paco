@@ -1,0 +1,27 @@
+module main;
+
+// Each `Next` is a larger type than the last, so no answer is ever reached.
+
+trait State {
+    type Next: State;
+
+    fn name(&self) -> string;
+}
+
+struct Grows<T> {
+    value: Option<T>,
+    type Next = Grows<Option<T>>;
+
+    fn name(&self) -> string {
+        "grows"
+    }
+}
+
+fn name<T: State>(state: T) -> string {
+    state.name()
+}
+
+fn main() {
+    let state: Grows<i64> = Grows { value: None };
+    print(name(state));
+}

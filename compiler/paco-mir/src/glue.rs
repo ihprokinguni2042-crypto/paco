@@ -206,9 +206,12 @@ pub const MAX_REGISTER_OWNERS: usize = 32;
 /// Maps each type with a user `fn drop(&mut self)` to that function's symbol.
 /// The keys are canonical (`TypeLayouts::canonical`): a type is `Item` in the
 /// body of its `drop` and `a::Item` where another module holds one.
-pub fn user_drop_fns(bodies: &[(String, Body)], layouts: &TypeLayouts<'_>) -> HashMap<Type, String> {
+pub fn user_drop_fns<'b>(
+    bodies: impl IntoIterator<Item = (&'b str, &'b Body)>,
+    layouts: &TypeLayouts<'_>,
+) -> HashMap<Type, String> {
     bodies
-        .iter()
+        .into_iter()
         .filter_map(|(name, body)| {
             let [LocalDecl { ty: Type::Borrow { mutable: true, ty }, .. }] = &body.locals[..body.param_count] else {
                 return None;
@@ -218,8 +221,8 @@ pub fn user_drop_fns(bodies: &[(String, Body)], layouts: &TypeLayouts<'_>) -> Ha
             // A body name carries its module prefix (`root::Msg::drop`); the
             // type's own name in this body may be bare, so accept the
             // qualified form as the same method.
-            ((name == &expected || name.ends_with(&format!("::{expected}"))) && body.return_ty == Type::Unit)
-                .then(|| (layouts.canonical(ty), name.clone()))
+            ((name == expected || name.ends_with(&format!("::{expected}"))) && body.return_ty == Type::Unit)
+                .then(|| (layouts.canonical(ty), name.to_string()))
         })
         .collect()
 }
@@ -299,7 +302,8 @@ pub fn children(ty: &Type, layouts: &TypeLayouts<'_>) -> Vec<Type> {
     }
 }
 
-fn body_types(body: &Body, out: &mut Vec<Type>) {
+/// The type of each local and place of `body`, some more than once.
+pub fn body_types(body: &Body, out: &mut Vec<Type>) {
     out.extend(body.locals.iter().map(|local| local.ty.clone()));
     for block in &body.blocks {
         for statement in &block.statements {
@@ -340,8 +344,8 @@ fn place_types(place: &Place, out: &mut Vec<Type>) {
 
 /// Every type reachable from `bodies` that owns heap storage or runs a user
 /// destructor, i.e. every type that needs drop and clone glue.
-pub fn owning_types<V>(
-    bodies: &[(String, Body)],
+pub fn owning_types<'b, V>(
+    bodies: impl IntoIterator<Item = &'b Body>,
     layouts: &TypeLayouts<'_>,
     user_drops: &HashMap<Type, V>,
 ) -> Vec<Type> {
@@ -353,9 +357,13 @@ pub fn owning_types<V>(
 
 /// Every concrete type the values of `bodies` hold or reach, less those
 /// already in `seen`.
-pub fn reachable_types(bodies: &[(String, Body)], layouts: &TypeLayouts<'_>, seen: &mut HashSet<Type>) -> Vec<Type> {
+pub fn reachable_types<'b>(
+    bodies: impl IntoIterator<Item = &'b Body>,
+    layouts: &TypeLayouts<'_>,
+    seen: &mut HashSet<Type>,
+) -> Vec<Type> {
     let mut pending = vec![Type::String];
-    for (_, body) in bodies {
+    for body in bodies {
         body_types(body, &mut pending);
     }
     let mut reached = Vec::new();
@@ -363,13 +371,31 @@ pub fn reachable_types(bodies: &[(String, Body)], layouts: &TypeLayouts<'_>, see
         if unresolved(&ty) || !seen.insert(ty.clone()) {
             continue;
         }
-        match &ty {
-            Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => pending.push(ty.as_ref().clone()),
-            _ => pending.extend(children(&ty, layouts)),
-        }
+        pending.extend(next_types(&ty, layouts));
         reached.push(ty);
     }
     reached
+}
+
+/// The concrete types that a value of type `ty` holds or reaches, with `ty`.
+pub fn types_from(ty: &Type, layouts: &TypeLayouts<'_>) -> Vec<Type> {
+    let (mut seen, mut pending, mut reached) = (HashSet::new(), vec![ty.clone()], Vec::new());
+    while let Some(ty) = pending.pop() {
+        if unresolved(&ty) || !seen.insert(ty.clone()) {
+            continue;
+        }
+        pending.extend(next_types(&ty, layouts));
+        reached.push(ty);
+    }
+    reached
+}
+
+/// The types reached from a value of type `ty` in one step.
+pub fn next_types(ty: &Type, layouts: &TypeLayouts<'_>) -> Vec<Type> {
+    match ty {
+        Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => vec![ty.as_ref().clone()],
+        _ => children(ty, layouts),
+    }
 }
 
 /// The fields glue visits for a struct or tuple, with their byte offsets.

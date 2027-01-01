@@ -1,0 +1,25 @@
+trait Source {
+    type Item;
+    fn get(&self) -> Self::Item;
+}
+
+struct Line<T> {
+    at: T,
+    type Tangent = Gradient;
+    type Point = T;
+    type Same = Self::Point;
+}
+
+enum Shape {
+    Circle,
+    type Item = Vec<Radius>;
+}
+
+struct List { at: i64 }
+
+methods List: Source {
+    type Item = Entry;
+    fn get(&self) -> i64 { self.at }
+}
+
+fn main() {}

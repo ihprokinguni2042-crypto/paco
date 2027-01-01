@@ -1,6 +1,7 @@
 //! Stable sorting of primitive slices, shared by compiled code and the
 //! compile-time interpreter.
 
+use std::cmp::Ordering;
 use std::slice::from_raw_parts_mut as parts;
 
 use crate::float::float_to_f64;
@@ -29,8 +30,18 @@ pub fn sort_element_size(kind: i32) -> usize {
     }
 }
 
-/// Sorts `len` elements of `kind` in place, stably. Floats follow the IEEE
-/// total order: `-NaN < -inf < ... < -0.0 < 0.0 < ... < inf < NaN`.
+/// The IEEE total order, `-inf < ... < -0.0 < 0.0 < ... < inf`, with every NaN
+/// after it as one value: the sign and the payload of the NaN that an operation
+/// gives depend on the processor and on what the compiler evaluates itself.
+fn compare_floats(a: f64, b: f64) -> Ordering {
+    match (a.is_nan(), b.is_nan()) {
+        (false, false) => a.total_cmp(&b),
+        (a, b) => a.cmp(&b),
+    }
+}
+
+/// Sorts `len` elements of `kind` in place, stably; floats by
+/// [`compare_floats`].
 ///
 /// # Safety
 /// `data` must point to `len` initialized, suitably aligned elements of
@@ -50,12 +61,29 @@ pub unsafe fn sort_raw(data: *mut u8, len: usize, kind: i32) {
             SORT_U16 => parts(data.cast::<u16>(), len).sort(),
             SORT_U32 => parts(data.cast::<u32>(), len).sort(),
             SORT_U64 => parts(data.cast::<u64>(), len).sort(),
-            SORT_F32 => parts(data.cast::<f32>(), len).sort_by(f32::total_cmp),
-            SORT_F64 => parts(data.cast::<f64>(), len).sort_by(f64::total_cmp),
+            SORT_F32 => {
+                let floats = parts(data.cast::<f32>(), len);
+                // Looking for a NaN once costs less than in each comparison.
+                if floats.iter().any(|value| value.is_nan()) {
+                    floats.sort_by(|a, b| compare_floats(f64::from(*a), f64::from(*b)));
+                } else {
+                    floats.sort_by(f32::total_cmp);
+                }
+            }
+            SORT_F64 => {
+                let floats = parts(data.cast::<f64>(), len);
+                // Looking for a NaN once costs less than in each comparison.
+                if floats.iter().any(|value| value.is_nan()) {
+                    floats.sort_by(|a, b| compare_floats(*a, *b));
+                } else {
+                    floats.sort_by(f64::total_cmp);
+                }
+            }
             SORT_F16 | SORT_BF16 => {
                 let code = kind - SORT_F16;
-                parts(data.cast::<u16>(), len)
-                    .sort_by(|a, b| float_to_f64(u32::from(*a), code).total_cmp(&float_to_f64(u32::from(*b), code)));
+                parts(data.cast::<u16>(), len).sort_by(|a, b| {
+                    compare_floats(float_to_f64(u32::from(*a), code), float_to_f64(u32::from(*b), code))
+                });
             }
             _ => {}
         }
@@ -90,11 +118,12 @@ mod tests {
         let sorted: Vec<i64> = ints.chunks(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect();
         assert_eq!(sorted, [-3, 0, 5, 9]);
 
-        let mut floats: Vec<u8> = [2.0f64, f64::NAN, -0.0, 0.0, -1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut floats: Vec<u8> =
+            [-f64::NAN, 2.0f64, f64::NAN, -0.0, 0.0, -1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
         sort_bytes(&mut floats, SORT_F64);
         let sorted: Vec<f64> = floats.chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
         assert_eq!(sorted[..4], [-1.0, -0.0, 0.0, 2.0]);
-        assert!(sorted[1].is_sign_negative() && sorted[4].is_nan());
+        assert!(sorted[1].is_sign_negative() && sorted[4..].iter().all(|v| v.is_nan()));
 
         let mut bytes = vec![3u8, 1, 2];
         sort_bytes(&mut bytes, SORT_U8);

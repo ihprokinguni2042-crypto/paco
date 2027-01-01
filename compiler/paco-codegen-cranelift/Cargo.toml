@@ -24,6 +24,7 @@ target-lexicon = "0.13"
 path = "src/lib.rs"
 
 [dev-dependencies]
+gimli = { version = "0.33.0", default-features = false, features = ["read", "std"] }
 cranelift-jit = "0.135.2"
 paco-borrow.workspace = true
 paco-runtime-ffi = { path = "../../runtime/paco-runtime-ffi" }

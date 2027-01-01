@@ -1,0 +1,7 @@
+error[PACO-E0602] input.paco:10:9: borrow of local `s` is stored in `self`, which outlives it
+  note at input.paco:11:5: `s` is dropped here
+error[PACO-E0602] input.paco:16:9: borrow of local `s` is stored in `self`, which outlives it
+  note at input.paco:21:5: `s` is dropped here
+error[PACO-E0602] input.paco:25:9: borrow of local `s` is stored in `self`, which outlives it
+  note at input.paco:30:5: `s` is dropped here
+

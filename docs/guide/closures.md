@@ -85,6 +85,65 @@ fn main() {
 - A `move` closure can't change its captures (`PACO-E0307`), or capture a borrow
   (`PACO-E0602`). Keep what it changes in an `Arc<Mutex<T>>`.
 - A closure captures whole variables: one that names `user.name` borrows `user`.
+- A `match` in a closure binds `&mut` when a `&mut` leads to the place, as `self` in a
+  `&mut self` method does, and no `&` is on the way. The closure then borrows the value
+  exclusively, even when it only reads it: using it elsewhere before the closure's last
+  use is `PACO-E0604`. A field or an element of a `Copy` type is still copied, so its
+  parts are values.
+
+```paco
+module main;
+
+struct Counter {
+    last: Option<Vec<i64>>,
+
+    fn record(&mut self, n: i64) {
+        let mut add = || {
+            match self.last {
+                Some(seen) => seen.push(n),
+                None => {}
+            }
+        };
+        add();
+    }
+}
+
+fn main() {
+    let mut counter = Counter { last: Some(Vec::new()) };
+    counter.record(7);
+    match counter.last {
+        Some(seen) => print(seen.len()),
+        None => {}
+    }
+}
+```
+
+```paco,error=E0604
+module main;
+
+struct Counter {
+    name: Option<string>,
+
+    fn label(&self) {}
+
+    fn show(&mut self) {
+        let read = || {
+            match self.name {
+                Some(name) => print(name),
+                None => {}
+            }
+        };
+        self.label();
+        read();
+    }
+}
+
+fn main() {
+    let mut counter = Counter { name: Some("hits") };
+    counter.show();
+}
+```
+
 - Function values move. `clone()` copies the pointer of a `move fn`; a `fn` has no
   `clone`.
 - Calling a `fn` value needs it owned or behind `&mut`. Behind `&` it is

@@ -1,3 +1,4 @@
 error[PACO-E0302] input.paco:1:42: type mismatch: expected string, found i64
 error[PACO-E0307] input.paco:2:46: cannot assign to immutable binding `n`
+  fix (review): declare `n` as `mut`
 error[PACO-E0360] input.paco:3:30: cannot infer the type of this binding (`Vec<_>`); add a type annotation

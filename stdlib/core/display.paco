@@ -22,6 +22,82 @@ pub methods char {
     pub fn display(&self) -> string {
         char_to_string(self)
     }
+
+    /// The character with this code point; `None` for a surrogate (U+D800 to
+    /// U+DFFF) and past U+10FFFF.
+    pub fn from_u32(code: u32) -> Option<char> {
+        if code > 1114111 || code >= 55296 && code <= 57343 {
+            return Option::None;
+        }
+        let found = &code as *const u32 as *const char;
+        // SAFETY: a `char` is a `u32` that holds a code point, checked above.
+        Option::Some(unsafe { *found })
+    }
+
+    /// How many bytes it takes in a string, from 1 to 4.
+    pub fn len_utf8(&self) -> i64 {
+        let code = self as i64;
+        if code < 128 {
+            1
+        } else if code < 2048 {
+            2
+        } else if code < 65536 {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// Whether it is one of `0` to `9`.
+    pub fn is_ascii_digit(&self) -> bool {
+        self >= '0' && self <= '9'
+    }
+
+    /// Whether it is one of `a` to `z`.
+    pub fn is_ascii_lowercase(&self) -> bool {
+        self >= 'a' && self <= 'z'
+    }
+
+    /// Whether it is one of `A` to `Z`.
+    pub fn is_ascii_uppercase(&self) -> bool {
+        self >= 'A' && self <= 'Z'
+    }
+
+    /// Whether it is one of `a` to `z` or `A` to `Z`.
+    pub fn is_ascii_alphabetic(&self) -> bool {
+        self.is_ascii_lowercase() || self.is_ascii_uppercase()
+    }
+
+    /// Whether it is an ASCII letter or digit.
+    pub fn is_ascii_alphanumeric(&self) -> bool {
+        self.is_ascii_alphabetic() || self.is_ascii_digit()
+    }
+
+    /// Whether it is what `string::trim` removes: a space, `\t`, `\n`, `\v`,
+    /// `\f` or `\r`.
+    pub fn is_ascii_whitespace(&self) -> bool {
+        let code = self as i64;
+        code == 32 || code >= 9 && code <= 13
+    }
+
+    /// The value of the digit in base `radix`, `None` when it isn't one:
+    /// `'f'.to_digit(16)` is `Some(15)`. Panics unless `radix` is 2 to 36.
+    pub fn to_digit(&self, radix: i64) -> Option<i64> {
+        if radix < 2 || radix > 36 {
+            panic("to_digit of base " + radix.to_string() + ", which is not 2 to 36");
+        }
+        let code = self as i64;
+        let value = if self.is_ascii_digit() {
+            code - 48
+        } else if self.is_ascii_lowercase() {
+            code - 87
+        } else if self.is_ascii_uppercase() {
+            code - 55
+        } else {
+            radix
+        };
+        if value < radix { Option::Some(value) } else { Option::None }
+    }
 }
 
 pub methods string {

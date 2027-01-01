@@ -1,20 +1,52 @@
-//! `selfhost/`, the front end written in Paco (#293), prints what the Rust one
-//! does for every Paco file of the repository.
+//! `selfhost/`, the compiler written in Paco (#293), prints what the Rust one
+//! does for every Paco file of the repository, as far as it goes.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use paco_syntax::ast::Module;
 
 use crate::scratch::{Scratch, dir};
 
 #[path = "../../paco-syntax/examples/dump.rs"]
 mod dump;
+#[path = "../../paco-match/examples/dump_matches.rs"]
+mod dump_matches;
+#[path = "../../paco-resolve/examples/dump_names.rs"]
+mod dump_names;
+#[path = "../../paco-types/examples/dump_types.rs"]
+mod dump_types;
+
+const COMMANDS: [&str; 6] = ["tokens", "ast", "resolve", "locals", "matches", "types"];
+
+/// `stdlib/core`, which `types` also reads.
+struct Prelude {
+    files: Vec<PathBuf>,
+    module: Module,
+}
+
+impl Prelude {
+    fn load() -> Self {
+        let files = paco_files(&repository().join("stdlib/core"));
+        let sources: Vec<String> =
+            files.iter().map(|file| std::fs::read_to_string(file).expect("source should be readable")).collect();
+        Self { files, module: dump_types::parse_prelude(&sources) }
+    }
+}
+
+/// What the Rust compiler prints for `pacoc <command> <path>`.
+fn expected(command: &str, path: &str, source: &str, prelude: &Prelude) -> Result<String, String> {
+    match command {
+        "tokens" | "ast" => dump::run(command, path, source),
+        "matches" => dump_matches::run(command, path, source),
+        "types" => dump_types::run(command, path, source, &prelude.module),
+        _ => dump_names::run(command, path, source),
+    }
+}
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
-
-/// Holds the deepest tree the parser accepts in an unoptimised `pacoc`.
-const STACK_SIZE: &str = "268435456";
 
 /// Every `.paco` file under `root`, in path order.
 fn paco_files(root: &Path) -> Vec<PathBuf> {
@@ -55,16 +87,16 @@ fn build(flags: &[&str]) -> Scratch {
 }
 
 /// How `pacoc <command> <file>` differs from the Rust front end, if it does.
-fn difference(pacoc: &Path, command: &str, file: &Path) -> Option<String> {
+fn difference(pacoc: &Path, command: &str, file: &Path, prelude: &Prelude) -> Option<String> {
     let path = file.to_str().expect("path should be UTF-8");
     let source = std::fs::read_to_string(file).expect("source should be readable");
-    let (stdout, stderr, status) = match dump::run(command, path, &source) {
+    let (stdout, stderr, status) = match expected(command, path, &source, prelude) {
         Ok(text) => (text, String::new(), 0),
         Err(diagnostics) => (String::new(), diagnostics, 1),
     };
     let output = Command::new(pacoc)
         .args([command, path])
-        .env("PACO_TASK_STACK", STACK_SIZE)
+        .args(prelude.files.iter().filter(|_| command == "types"))
         .output()
         .expect("pacoc should run");
     let printed = [String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)];
@@ -89,8 +121,10 @@ fn difference(pacoc: &Path, command: &str, file: &Path) -> Option<String> {
 #[test]
 fn the_front_end_in_paco_prints_what_the_rust_one_does() {
     let root = repository();
-    let files: Vec<PathBuf> =
-        ["tests/conformance", "stdlib", "selfhost"].iter().flat_map(|folder| paco_files(&root.join(folder))).collect();
+    let files: Vec<PathBuf> = ["tests/conformance", "stdlib", "selfhost", "compiler/paco-driver/tests/selfhost"]
+        .iter()
+        .flat_map(|folder| paco_files(&root.join(folder)))
+        .collect();
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
     for flags in crate::backend_flag_sets() {
         let pacoc = build(flags);
@@ -100,9 +134,12 @@ fn the_front_end_in_paco_prints_what_the_rust_one_does() {
                 .map(|files| {
                     scope.spawn(|| {
                         paco_driver::with_deep_stack(|| {
-                            let runs = files.iter().flat_map(|file| ["tokens", "ast"].map(|command| (command, file)));
-                            runs.filter_map(|(command, file)| difference(&pacoc, command, file)).collect::<Vec<_>>()
+                            let prelude = Prelude::load();
+                            let runs = files.iter().flat_map(|file| COMMANDS.map(|command| (command, file)));
+                            runs.filter_map(|(command, file)| difference(&pacoc, command, file, &prelude))
+                                .collect::<Vec<_>>()
                         })
+                        .expect("a deep stack")
                     })
                 })
                 .collect();

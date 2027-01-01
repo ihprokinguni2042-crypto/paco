@@ -20,4 +20,18 @@ fn changed() {
     print(items.next().unwrap());
 }
 
+methods Reader {
+    iter fn drain(&mut self) -> i64 {
+        self.left -= 1;
+        yield self.left;
+    }
+}
+
+fn read_while_drained() {
+    let mut reader = Reader { left: 1 };
+    let mut items = reader.drain();
+    print(reader.left);
+    print(items.next().unwrap());
+}
+
 fn main() {}

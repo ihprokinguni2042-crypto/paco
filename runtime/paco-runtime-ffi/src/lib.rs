@@ -11,6 +11,7 @@
 //! Every handle is an `Arc` raw pointer: `paco_rt_*_retain` adds an owner,
 //! `paco_rt_*_release` drops one, and the last release frees the handle.
 
+use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 
 use paco_runtime::select::{Arm, Limit, select};
@@ -22,6 +23,8 @@ mod fd;
 mod fs;
 mod helpers;
 mod math;
+#[cfg(all(target_os = "linux", target_arch = "x86_64", any(target_env = "musl", test)))]
+mod memcpy;
 mod net;
 mod os_error;
 mod panic;
@@ -46,14 +49,30 @@ pub use time::*;
 
 static RUNTIME: OnceLock<paco_runtime::Runtime> = OnceLock::new();
 
+/// What `PACO_BLOCKING_THREADS` says, when it is set.
+static BLOCKING_THREADS: OnceLock<NonZeroUsize> = OnceLock::new();
+
+/// The process-global runtime. The first call starts its threads, so a program
+/// that never needs it doesn't pay for them.
 fn runtime() -> &'static paco_runtime::Runtime {
-    RUNTIME.get().expect("paco_rt_init was not called before this entry point")
+    RUNTIME.get_or_init(|| {
+        let worker_count = std::thread::available_parallelism().map_or(1, |count| count.get());
+        let mut runtime = paco_runtime::Runtime::new(worker_count);
+        if let Some(&threads) = BLOCKING_THREADS.get() {
+            runtime.limit_blocking(threads);
+        }
+        runtime
+    })
 }
 
-/// Initializes the process-global runtime. Must be called exactly once,
-/// before any other `paco_rt_*` entry point; [`paco_rt_main`] calls it
-/// before the program's `main` runs. Ends the process with status 2 when
-/// `PACO_TASK_STACK` isn't a valid stack size or `PACO_BLOCKING_THREADS` a
+/// The runtime, if something has needed it.
+fn started_runtime() -> Option<&'static paco_runtime::Runtime> {
+    RUNTIME.get()
+}
+
+/// Reads the environment variables that set up the runtime. [`paco_rt_main`]
+/// calls it before the program's `main` runs. Ends the process with status 2
+/// when `PACO_TASK_STACK` isn't a valid stack size or `PACO_BLOCKING_THREADS` a
 /// positive number.
 #[unsafe(no_mangle)]
 pub extern "C" fn paco_rt_init() {
@@ -63,16 +82,13 @@ pub extern "C" fn paco_rt_init() {
         eprintln!("PACO_TASK_STACK: {error}");
         std::process::exit(2);
     }
-    let worker_count = std::thread::available_parallelism().map_or(1, |count| count.get());
-    let mut runtime = paco_runtime::Runtime::new(worker_count);
     if let Some(threads) = std::env::var_os("PACO_BLOCKING_THREADS") {
         let Some(threads) = threads.to_str().and_then(|threads| threads.parse().ok()) else {
             eprintln!("PACO_BLOCKING_THREADS: not a positive number of threads");
             std::process::exit(2);
         };
-        runtime.limit_blocking(threads);
+        let _ = BLOCKING_THREADS.set(threads);
     }
-    RUNTIME.set(runtime).unwrap_or_else(|_| panic!("paco_rt_init was called more than once"));
 }
 
 /// An owned, 16-byte-aligned byte buffer — safely over-aligned for every
@@ -454,3 +470,20 @@ refcounted!(SenderOpaque, paco_rt_sender_retain, paco_rt_sender_release);
 refcounted!(ReceiverOpaque, paco_rt_receiver_retain, paco_rt_receiver_release);
 refcounted!(ListenerOpaque, paco_rt_tcp_listener_retain, paco_rt_tcp_listener_release);
 refcounted!(StreamOpaque, paco_rt_tcp_stream_retain, paco_rt_tcp_stream_release);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_calls_at_the_same_time_get_one_runtime() {
+        let start = std::sync::Barrier::new(8);
+        let address = || {
+            start.wait();
+            std::ptr::from_ref(crate::runtime()).addr()
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8).map(|_| scope.spawn(address)).collect();
+            let found: Vec<_> = threads.into_iter().map(|thread| thread.join().expect("no panic")).collect();
+            assert!(found.windows(2).all(|pair| pair[0] == pair[1]), "{found:?}");
+        });
+    }
+}

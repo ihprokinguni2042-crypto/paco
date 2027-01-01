@@ -66,7 +66,7 @@ fn read_code_point(text: &[]u8, at: i64, end: i64) -> Escape {
     if !hexadecimal {
         return Escape { value: Err("`\\u{...}` takes one to six hexadecimal digits"), len };
     }
-    match char_from_code(code) {
+    match char::from_u32(code as u32) {
         Some(ch) => Escape { value: Ok(ch), len },
         None => {
             let digits = text_between(text, at + 1, digits_end);
@@ -121,37 +121,6 @@ pub fn len_utf8(ch: char) -> i64 {
 /// The bytes from `start` to `end`, which are character boundaries.
 pub fn text_between(text: &[]u8, start: i64, end: i64) -> string {
     string_from_bytes(text, start, end).expect("a token starts and ends on character boundaries")
-}
-
-/// The character with the code point `code`, or `None` for a surrogate or a
-/// value past U+10FFFF.
-fn char_from_code(code: i64) -> Option<char> {
-    let mut bytes = "\u{10000}".to_bytes();
-    let mut len = 0;
-    if code < 128 {
-        return Some(code as u8 as char);
-    }
-    if code < 2048 {
-        bytes[0] = (192 | (code >> 6)) as u8;
-        len = 1;
-    } else if code < 65536 {
-        bytes[0] = (224 | (code >> 12)) as u8;
-        bytes[1] = (128 | ((code >> 6) & 63)) as u8;
-        len = 2;
-    } else if code < 1114112 {
-        bytes[0] = (240 | (code >> 18)) as u8;
-        bytes[1] = (128 | ((code >> 12) & 63)) as u8;
-        bytes[2] = (128 | ((code >> 6) & 63)) as u8;
-        len = 3;
-    } else {
-        return None;
-    }
-    bytes[len] = (128 | (code & 63)) as u8;
-    // A surrogate is not UTF-8, so this is where one is refused.
-    match string_from_bytes(&bytes, 0, len + 1) {
-        Some(text) => text.chars().next(),
-        None => None,
-    }
 }
 
 /// The value of `ch` as a digit of base `radix`, up to 16.

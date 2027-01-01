@@ -1,6 +1,6 @@
 use paco_diag::Reporter;
 use paco_span::SourceMap;
-use paco_syntax::{lex::lex, parse::parse_module};
+use paco_syntax::{lex::lex, parse::parse_into};
 use paco_types::check_module;
 
 const TENSOR: &str = "
@@ -16,7 +16,7 @@ fn check_source(source: &str) -> Option<String> {
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = match parse_module(&tokens, &mut reporter) {
+    let module = match parse_into(&mut sources, &tokens, &mut reporter) {
         Ok(module) if !reporter.has_errors() => module,
         _ => return Some(reporter.emit_to_string(&sources)),
     };
@@ -60,11 +60,11 @@ fn matching_static_dimensions_type_check() {
 }
 
 #[test]
-fn mismatched_static_dimensions_report_both_values_at_the_call() {
+fn mismatched_static_dimensions_report_both_values_at_the_argument() {
     let error = rejects("fn f(a: &Tensor<i64, 768, 3072>) {}\nfn main(t: Tensor<i64, 512, 3072>) { f(&t) }");
     assert!(error.contains("PACO-E0336"), "{error}");
     assert!(error.contains("dimension 0 expected `768`, found `512`"), "{error}");
-    assert!(error.contains("main.paco:7:38:"), "the call expression is the primary span: {error}");
+    assert!(error.contains("main.paco:7:40:"), "the argument is the primary span: {error}");
 }
 
 #[test]

@@ -70,6 +70,23 @@ fn aggregate_copies_use_the_memcpy_intrinsic() {
 }
 
 #[test]
+fn a_value_passed_through_functions_is_not_copied_by_them() {
+    let module = parse(
+        "struct Pair { a: string, b: string, c: string }
+        fn made() -> Pair { let pair = Pair { a: \"a\", b: \"b\", c: \"c\" }; pair }
+        fn passed() -> Pair { let pair = made(); pair }
+        fn read(pair: Pair) -> i64 { 1 }
+        fn main() { let pair = passed(); print(read(pair)); }",
+    );
+    let layouts = TypeLayouts::from_module(&module);
+    let mut bodies = lower(&module, Profile::Debug);
+    paco_mir::forward_moves(&mut bodies);
+    let ir = backend(&bodies, &layouts).ir(&Target { triple: None, profile: Profile::Debug }).unwrap();
+    let copies = ir.lines().filter(|line| line.contains("call void @llvm.memcpy") && line.contains("i64 48"));
+    assert_eq!(copies.count(), 0, "{ir}");
+}
+
+#[test]
 fn release_pipeline_shrinks_a_compute_heavy_program() {
     let module = parse(&conformance_source("core/collatz_steps"));
     let layouts = TypeLayouts::from_module(&module);
@@ -139,4 +156,32 @@ fn allocations_go_through_the_runtime_allocator_not_libc() {
         }
         assert!(ir.contains("@paco_free("), "{case}");
     }
+}
+
+fn release_ir(source: &str) -> String {
+    let module = parse(source);
+    let layouts = TypeLayouts::from_module(&module);
+    backend(&lower(&module, Profile::Release), &layouts)
+        .ir(&Target { triple: None, profile: Profile::Release })
+        .expect("the module should compile")
+}
+
+#[test]
+fn a_call_that_cannot_unwind_is_not_checked() {
+    let ir = release_ir(
+        "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+        fn main() { let n = fib(30); }",
+    );
+    assert!(!ir.contains("load atomic"), "{ir}");
+}
+
+#[test]
+fn a_call_that_can_unwind_is_checked_through_its_callers() {
+    let ir = release_ir(
+        "fn first(n: i64) -> i64 { if n > 0 { first(n - 1) + 1 } else { panic(\"end\"); 0 } }
+        fn second(n: i64) -> i64 { if n > 0 { second(n - 1) + 1 } else { first(3) } }
+        fn main() { print(second(2)); }",
+    );
+    assert!(ir.contains("load atomic"), "{ir}");
+    assert!(ir.contains("!\"branch_weights\""), "{ir}");
 }

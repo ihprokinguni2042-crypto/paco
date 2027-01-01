@@ -98,6 +98,8 @@ pub enum TokenKind {
     CaretEqual,
     LessLessEqual,
     GreaterGreaterEqual,
+    /// All of a function's body, from [`lex_around`].
+    Body,
     Error,
     Eof,
 }
@@ -134,29 +136,62 @@ pub struct Comment {
 /// Lexes `source`, returning the tokens and the comments separately. The
 /// parser's token stream contains no comments; the formatter puts them back.
 pub fn lex_with_comments(source: &str, file_id: FileId, reporter: &mut Reporter) -> (Vec<Token>, Vec<Comment>) {
-    Lexer { source, file_id, reporter, tokens: Vec::new(), comments: Vec::new(), offset: 0 }.run()
+    let (tokens, comments, _) = lex_around(source, file_id, reporter, &mut |_, _| None);
+    (tokens, comments)
+}
+
+/// Says where a function's body ends, for one that need not be read: its place
+/// among the bodies of the file and the byte of its `{` give the byte after `}`.
+pub type KnownBody<'a> = dyn FnMut(usize, usize) -> Option<usize> + 'a;
+
+/// `lex_with_comments` that makes one [`TokenKind::Body`] of each body that
+/// `known` has the end of. Also returns the byte where each body starts: the
+/// first `{` after a `fn` and its name.
+pub fn lex_around(
+    source: &str,
+    file_id: FileId,
+    reporter: &mut Reporter,
+    known: &mut KnownBody<'_>,
+) -> (Vec<Token>, Vec<Comment>, Vec<usize>) {
+    let lexer = Lexer {
+        source,
+        file_id,
+        reporter,
+        tokens: Vec::new(),
+        comments: Vec::new(),
+        // A byte order mark that some editors write isn't part of the program.
+        offset: paco_span::mark_len(source),
+        known,
+        bodies: Vec::new(),
+        in_header: false,
+    };
+    lexer.run()
 }
 
 pub fn lex(source: &str, file_id: FileId, reporter: &mut Reporter) -> Vec<Token> {
     lex_with_comments(source, file_id, reporter).0
 }
 
-struct Lexer<'a, 'reporter> {
+struct Lexer<'a, 'reporter, 'known> {
     source: &'a str,
     file_id: FileId,
     reporter: &'reporter mut Reporter,
     tokens: Vec<Token>,
     comments: Vec<Comment>,
     offset: usize,
+    known: &'reporter mut KnownBody<'known>,
+    bodies: Vec<usize>,
+    /// After a `fn` and its name, before a `{`.
+    in_header: bool,
 }
 
-impl Lexer<'_, '_> {
-    fn run(mut self) -> (Vec<Token>, Vec<Comment>) {
+impl Lexer<'_, '_, '_> {
+    fn run(mut self) -> (Vec<Token>, Vec<Comment>, Vec<usize>) {
         while !self.is_at_end() {
             self.scan_token();
         }
         self.tokens.push(Token::new(TokenKind::Eof, "", Span::new(self.file_id, self.offset, self.offset)));
-        (self.tokens, self.comments)
+        (self.tokens, self.comments, self.bodies)
     }
 
     fn scan_token(&mut self) {
@@ -168,7 +203,7 @@ impl Lexer<'_, '_> {
         match ch {
             '(' => self.push(TokenKind::LeftParen, start),
             ')' => self.push(TokenKind::RightParen, start),
-            '{' => self.push(TokenKind::LeftBrace, start),
+            '{' => self.left_brace(start),
             '}' => self.push(TokenKind::RightBrace, start),
             '[' => self.push(TokenKind::LeftBracket, start),
             ']' => self.push(TokenKind::RightBracket, start),
@@ -246,9 +281,23 @@ impl Lexer<'_, '_> {
             _ => {
                 let span = Span::new(self.file_id, start, self.offset);
                 self.tokens.push(Token::new(TokenKind::Error, &self.source[start..self.offset], span));
-                self.reporter.push(Diagnostic::error("PACO-E0100", span, format!("invalid character `{ch}`")));
+                // A byte order mark can't be seen, so it is named.
+                let shown = if ch == '\u{feff}' { "U+FEFF".to_string() } else { ch.to_string() };
+                self.reporter.push(Diagnostic::error("PACO-E0100", span, format!("invalid character `{shown}`")));
             }
         }
+    }
+
+    fn left_brace(&mut self, start: usize) {
+        if std::mem::take(&mut self.in_header) {
+            self.bodies.push(start);
+            if let Some(end) = (self.known)(self.bodies.len() - 1, start) {
+                self.offset = end;
+                self.tokens.push(Token::new(TokenKind::Body, "", Span::new(self.file_id, start, end)));
+                return;
+            }
+        }
+        self.push(TokenKind::LeftBrace, start);
     }
 
     fn string(&mut self, start: usize) {
@@ -437,6 +486,8 @@ impl Lexer<'_, '_> {
             "_" => TokenKind::Underscore,
             _ => TokenKind::Identifier,
         };
+        self.in_header |=
+            kind == TokenKind::Identifier && self.tokens.last().is_some_and(|token| token.kind == TokenKind::Fn);
         self.push(kind, start);
     }
 

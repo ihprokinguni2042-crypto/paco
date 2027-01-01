@@ -1,0 +1,50 @@
+module main;
+
+struct Counter {
+    name: string,
+    at: i64,
+
+    pub const FIRST: i64 = 7;
+
+    fn drop(&mut self) {
+        print("drop " + self.name + " " + self.at.to_string());
+    }
+}
+
+fn fill(rows: &mut Vec<i64>) -> i64 {
+    rows.push(1);
+    rows.len()
+}
+
+fn step(counter: &mut Counter) -> i64 {
+    counter.at += 1;
+    counter.at
+}
+
+fn first(items: &mut []i64) -> i64 {
+    items[0] += 1;
+    items[0]
+}
+
+fn label(pair: &mut (i64, string)) -> string {
+    let (n, text) = pair;
+    *n += 1;
+    text.clone() + n.to_string()
+}
+
+fn next(n: &mut i64) -> i64 {
+    *n += 1;
+    *n
+}
+
+fn main() {
+    // Each time round, the values are new ones.
+    for _ in 0..2 {
+        print(fill(&mut Vec::new()));
+        print(step(&mut Counter { name: "a", at: 1 }));
+        print(first(&mut [1, 2]));
+        print(first(&mut [5; 3]));
+        print(label(&mut (1, "n")));
+        print(next(&mut Counter::FIRST));
+    }
+}

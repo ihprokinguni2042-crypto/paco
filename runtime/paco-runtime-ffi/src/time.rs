@@ -21,8 +21,25 @@ pub extern "C" fn paco_rt_monotonic_ns() -> u64 {
     MONOTONIC_EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
-/// Nanoseconds of wall-clock time since the Unix epoch.
+/// Nanoseconds of wall-clock time since the Unix epoch, or 0 before it.
 #[unsafe(no_mangle)]
 pub extern "C" fn paco_rt_wall_ns() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).expect("system clock is set before the Unix epoch").as_nanos() as u64
+    unix_ns(SystemTime::now())
+}
+
+/// A panic here would end the process: its caller is C code.
+fn unix_ns(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_before_1970_is_the_epoch() {
+        assert_eq!(unix_ns(UNIX_EPOCH - Duration::from_secs(1)), 0);
+        assert_eq!(unix_ns(UNIX_EPOCH), 0);
+        assert_eq!(unix_ns(UNIX_EPOCH + Duration::from_micros(7)), 7000);
+    }
 }

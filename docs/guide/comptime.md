@@ -28,6 +28,9 @@ fn main() {
 Call it inside `comptime { ... }`, which is an expression. An overflow or a panic there
 is a compile error.
 
+A literal in the block takes the type that the context expects of it, as in any other
+block: in `const MASK: u8 = comptime { 15 * 16 };`, the numbers are `u8`.
+
 ## Generating code
 
 The second is a function that reads a type and returns code. A trait names its function
@@ -86,6 +89,10 @@ A `quote` holds a `methods` block, an expression, a `match` arm or a field of a 
 literal. `Code::ident(name)` is an expression that names a variable, and
 `Code::join(pieces, separator)` joins expressions. The generated code is type-checked
 like the rest, and errors in it are reported at the `#[derive(..)]`.
+
+A derive runs before what the module's derives write exists, so its function, and what
+it calls, can only call methods written by hand. Any other compile-time code can call
+the derived ones: `comptime { a == b }` works on a type with `#[derive(Eq)]`.
 
 For an enum, build one arm for each variant:
 

@@ -394,6 +394,32 @@ fn test_project(name: &str, files: &[(&str, &str)], target: &str) -> Result<Stri
         .map(|output| output.stdout)
 }
 
+/// `paco test` with a path that does not exist fails with an error naming
+/// the path as it was typed, and runs no test of the directory around it.
+#[test]
+fn a_missing_path_is_an_error_naming_it() {
+    let dir = scratch::dir("missing_path");
+    fs::write(dir.join("a_test.paco"), "#[test]\nfn works() {}\n").unwrap();
+
+    for missing in [dir.join("typo"), dir.join("missing/a_test.paco")] {
+        let missing = missing.to_str().expect("a UTF-8 path");
+        let cli = Cli::try_parse_from(["paco", "test", missing]).expect("valid arguments");
+        let error = run(cli).expect_err("a missing path is refused");
+        assert!(error.contains(&format!("`{missing}`")), "{error}");
+        assert!(!error.contains("running"), "{error}");
+    }
+
+    // A flag or a filter after the path doesn't change which argument is
+    // the path.
+    let missing = dir.join("typo");
+    let missing = missing.to_str().expect("a UTF-8 path");
+    for extra in ["--bench", "works"] {
+        let cli = Cli::try_parse_from(["paco", "test", missing, extra]).expect("valid arguments");
+        let error = run(cli).expect_err("a missing path is refused");
+        assert!(error.contains(&format!("`{missing}`")), "{error}");
+    }
+}
+
 const MAIN: &str = "module demo;\n\nfn double(x: i64) -> i64 { x * 2 }\n\nfn main() { print(double(1)) }\n";
 
 #[test]
@@ -471,4 +497,63 @@ fn a_test_under_tests_is_found_by_its_file_and_by_its_directory() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// A `#[test]` or `#[bench]` with the wrong signature is reported at the
+/// function, in its own file, and not at the call in the generated entry.
+#[test]
+fn a_wrong_test_or_bench_signature_is_reported_at_the_function() {
+    let cases = [
+        ("test_with_parameter", "test", "fn a(x: i64) {}", "fn a()"),
+        ("bench_without_parameter", "bench", "fn a() {}", "fn a(b: &mut Bencher)"),
+        ("bench_with_other_parameter", "bench", "fn a(x: i64) {}", "fn a(b: &mut Bencher)"),
+    ];
+    for (name, attribute, function, expected) in cases {
+        let dir = scratch::dir(name);
+        let file = dir.join("a_test.paco");
+        fs::write(&file, format!("module demo;\n\n#[{attribute}]\n{function}\n")).unwrap();
+
+        for json in [false, true] {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_paco"));
+            command.arg("test").arg(&file);
+            if attribute == "bench" {
+                command.arg("--bench");
+            }
+            if json {
+                command.arg("--json");
+            }
+            let output = command.output().unwrap();
+            let text =
+                format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+
+            assert!(!output.status.success(), "{name}: {text}");
+            assert!(!text.contains("<paco test main>"), "{name}: {text}");
+            assert!(text.contains("PACO-E0305"), "{name}: {text}");
+            assert!(text.contains(expected), "{name}: {text}");
+            assert!(text.contains("a_test.paco"), "{name}: {text}");
+            let line = if json { "\"line\":4" } else { "a_test.paco:4:" };
+            assert!(text.contains(line), "{name}: {text}");
+        }
+    }
+}
+
+/// Every spelling the type checker reads as `Bencher`: bare, through `core`
+/// or an alias of it, and with or without an empty argument list.
+#[test]
+fn a_bench_may_spell_bencher_any_way_that_names_it() {
+    let dir = scratch::dir("bencher_spellings");
+    let source: String = ["Bencher", "Bencher<>", "core::Bencher", "core::Bencher<>"]
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| format!("#[bench]\nfn spelling_{index}(b: &mut {ty}) {{\n    b.iter(|| 1);\n}}\n\n"))
+        .collect();
+    fs::write(dir.join("a_test.paco"), source).unwrap();
+    // The alias takes the name `core` away, so it needs a file of its own.
+    let aliased = "use stdlib::core as c;\n\n#[bench]\nfn aliased(b: &mut c::Bencher) {\n    b.iter(|| 1);\n}\n";
+    fs::write(dir.join("b_test.paco"), aliased).unwrap();
+
+    let cli = Cli::try_parse_from(["paco", "test", "--bench", dir.to_str().unwrap()]).unwrap();
+    let output = run(cli).unwrap_or_else(|error| panic!("{error}"));
+
+    assert!(output.stdout.contains("5 passed; 0 failed"), "{}", output.stdout);
 }

@@ -70,7 +70,8 @@ fn rewrite(module: &mut Module, uses: &[PathBuf], names: &HashMap<PathBuf, Strin
     let mut uses = uses.iter();
     module.items.retain_mut(|item| {
         let Item::Use(decl) = item else { return true };
-        let name = uses.next().and_then(|file| names.get(file)).expect("each `use` was resolved to a module");
+        // Only an editor's analysis goes on after a `use` that names no module.
+        let Some(name) = uses.next().and_then(|file| names.get(file)) else { return false };
         heads.insert(bound_name(decl).clone(), name.clone());
         decl.alias = None;
         decl.path.last_mut().expect("use path is never empty").clone_from(name);

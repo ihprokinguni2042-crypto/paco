@@ -1,363 +1,216 @@
-//! `extract-domain-libraries` task 4.3: `paco fix` end to end, against the
-//! real `paco` binary (`module_fetch.rs`'s own conventions: a throwaway
-//! local git repository standing in for one of `github.com/pacolang/tensor`,
-//! `github.com/pacolang/math` or `github.com/pacolang/blas`, pre-fetched
-//! into the package cache the way a prior `paco get` would have left it —
-//! `paco fix` itself only edits `paco.mod`/sources; it does not fetch).
+//! `paco fix`: the mechanical fixes are made, the others are only shown, and a
+//! second run has nothing to do.
 
-use std::{fs, process::Command};
+use std::path::Path;
+use std::process::Command;
 
-use paco_driver::{
-    manifest,
-    pkg_cache::{self, RefKind},
-};
+use serde_json::{Value, json};
+use tempfile::TempDir;
 
-use crate::scratch;
-
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let output =
-        Command::new("git").arg("-C").arg(dir).args(args).output().expect("git should be installed for this test");
-    assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+struct Fixed {
+    text: String,
+    stdout: String,
+    stderr: String,
+    succeeded: bool,
 }
 
-/// The version `paco fix` writes into `paco.mod` for any of the three moved
-/// libraries, tagged on each throwaway repo below.
-const LIBRARY_TAG: &str = "v0.1.0-rc.1";
-
-const FAKE_TENSOR_MODULE: &str = r#"
-pub struct ShapeError {
-    pub axis: i64,
-    pub expected: i64,
-    pub found: i64,
+fn run(dir: &Path, args: &[&str]) -> (String, String, bool) {
+    let output = Command::new(env!("CARGO_BIN_EXE_paco")).args(args).current_dir(dir).output().expect("paco runs");
+    let text = |bytes| String::from_utf8(bytes).expect("the output is text");
+    (text(output.stdout), text(output.stderr), output.status.success())
 }
 
-pub fn element_count(shape: &[]i64) -> i64 {
-    let mut count = 1;
-    for i in 0..shape.len() {
-        count = count * shape[i]
-    }
-    count
-}
-
-pub struct Tensor<T: Numeric, const D: int...> {
-    data: []T,
-
-    pub fn zeros() -> Self {
-        let dims = D;
-        Tensor { data: slice_of_zeros<T>(element_count(&dims)) }
-    }
-
-    pub fn len(&self) -> i64 {
-        self.data.len()
-    }
-}
-
-methods<T: Numeric + Add, const D: int...> Tensor<T, D...> {
-    pub fn checked_add(&self, other: &Self) -> Result<Self, ShapeError> {
-        let mut out = slice_of_zeros<T>(self.data.len());
-        for i in 0..self.data.len() {
-            out[i] = self.data[i] + other.data[i]
-        }
-        Result::Ok(Tensor { data: out })
-    }
-
-    // Still present, matching the old library's semantics
-    // (`checked_add`'s own alias) -- so `paco fix` can type-check the
-    // pre-migration source, which still calls `.add`, before rewriting it.
-    pub fn add(&self, other: &Self) -> Result<Self, ShapeError> {
-        self.checked_add(other)
-    }
-}
-"#;
-
-const FAKE_MATH_MODULE: &str = "pub fn value() -> i64 { 9 }\n";
-
-fn throwaway_repo(name: &str, module_file_name: &str, module_source: &str) -> scratch::Scratch {
-    let dir = scratch::dir(name);
-    git(&dir, &["init", "--quiet"]);
-    git(&dir, &["config", "user.email", "test@example.com"]);
-    git(&dir, &["config", "user.name", "Test"]);
-    fs::create_dir_all(dir.join("src")).expect("src dir should be creatable");
-    fs::write(dir.join("src").join(module_file_name), module_source).expect("dependency source should be writable");
-    git(&dir, &["add", "."]);
-    git(&dir, &["commit", "--quiet", "-m", "init"]);
-    git(&dir, &["tag", LIBRARY_TAG]);
+fn program(source: &str) -> TempDir {
+    let dir = TempDir::new().expect("a directory");
+    std::fs::write(dir.path().join("main.paco"), source).expect("it is there");
     dir
 }
 
-/// A throwaway local git repository standing in for `github.com/pacolang/tensor`.
-fn throwaway_tensor_repo(name: &str) -> scratch::Scratch {
-    throwaway_repo(name, "tensor.paco", FAKE_TENSOR_MODULE)
+/// `paco fix main.paco`, and what the file holds then.
+fn fix(source: &str) -> Fixed {
+    let dir = program(source);
+    let (stdout, stderr, succeeded) = run(dir.path(), &["fix", "main.paco"]);
+    let text = std::fs::read_to_string(dir.path().join("main.paco")).expect("it is there");
+    Fixed { text, stdout, stderr, succeeded }
 }
 
-/// A throwaway local git repository standing in for `github.com/pacolang/math`.
-fn throwaway_math_repo(name: &str) -> scratch::Scratch {
-    throwaway_repo(name, "math.paco", FAKE_MATH_MODULE)
+/// The fixes `paco check --json` gives, of every diagnostic.
+fn offered(source: &str) -> Vec<Value> {
+    let dir = program(source);
+    let (stdout, ..) = run(dir.path(), &["check", "main.paco", "--json"]);
+    let lines = stdout.lines().map(|line| serde_json::from_str::<Value>(line).expect("it is there"));
+    lines.filter_map(|line| line["fixes"].as_array().cloned()).flatten().collect()
 }
 
-fn paco() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_paco"))
+/// `source` with the edits of a fix.
+fn with(source: &str, fix: &Value) -> String {
+    let mut text = source.to_string();
+    for edit in fix["edits"].as_array().expect("it is there").iter().rev() {
+        let at = |name: &str| edit[name].as_u64().expect("it is there") as usize;
+        text.replace_range(at("start")..at("end"), edit["replacement"].as_str().expect("it is there"));
+    }
+    text
 }
 
-/// Pre-fetches `repo` into `cache_root` at `module_path` under
-/// `LIBRARY_TAG` and writes a matching (but not-yet-declared-in-
-/// `paco.mod`) lock entry — `resolve_domain_use_path` looks lock entries
-/// up by dependency path and tag alone, so this is harmless until `paco
-/// fix` adds the same entry to `paco.mod`, exactly matching what a real
-/// prior `paco get` followed by `paco fix` would leave behind.
-fn prefetch_library(
-    module_path: &str,
-    repo: &std::path::Path,
-    cache_root: &std::path::Path,
-    program_dir: &std::path::Path,
-) {
-    let fetched = pkg_cache::fetch_into_cache(
-        cache_root,
-        module_path,
-        LIBRARY_TAG,
-        RefKind::TagOrBranch,
-        repo.to_str().expect("temp path should be UTF-8"),
-        None,
-    )
-    .expect("library should fetch from the local repo");
-    let mut lockfile =
-        manifest::Lockfile::read(&program_dir.join("paco.lock")).unwrap_or(manifest::Lockfile { packages: Vec::new() });
-    lockfile.packages.push(manifest::LockedPackage {
-        path: module_path.to_string(),
-        tag: Some(LIBRARY_TAG.to_string()),
-        commit: fetched.commit,
-        ..Default::default()
+fn the_fix(source: &str) -> (Value, Value, String) {
+    let fixes = offered(source);
+    let [fix] = fixes.as_slice() else { panic!("one fix: {fixes:?}") };
+    (fix["applicability"].clone(), fix["title"].clone(), with(source, fix))
+}
+
+#[test]
+fn a_missing_import_is_added_and_a_second_run_changes_nothing() {
+    let dir = program("use stdlib::fs;\n\nfn main() {\n    let _ = io::write(\"hi\");\n}\n");
+    let (stdout, stderr, succeeded) = run(dir.path(), &["fix"]);
+    assert!(succeeded, "{stdout}{stderr}");
+    // Each place is one of the file as it was.
+    let fixed = "fixed PACO-E1001 main.paco:4:13: import `stdlib::io`\nfixed PACO-E0302 main.paco:4:23: insert `&`\n";
+    assert_eq!(stdout, fixed);
+    let text = std::fs::read_to_string(dir.path().join("main.paco")).expect("it is there");
+    assert!(text.starts_with("use stdlib::fs;\nuse stdlib::io;\n\nfn main"), "{text}");
+    assert_eq!(run(dir.path(), &["fix"]), (String::new(), String::new(), true));
+    assert_eq!(std::fs::read_to_string(dir.path().join("main.paco")).expect("it is there"), text);
+}
+
+#[test]
+fn a_missing_import_is_added_after_a_byte_order_mark() {
+    let dir = program("\u{feff}fn main() {\n    let _ = io::write(&\"hi\");\n}\n");
+    let (stdout, stderr, succeeded) = run(dir.path(), &["fix"]);
+    assert!(succeeded, "{stdout}{stderr}");
+    let text = std::fs::read_to_string(dir.path().join("main.paco")).expect("it is there");
+    assert!(text.starts_with("\u{feff}use stdlib::io;\n\nfn main"), "{text:?}");
+}
+
+#[test]
+fn a_dry_run_says_the_same_and_changes_no_file() {
+    let source = "fn main() {\n    let x = 1\n    let _ = x;\n}\n";
+    let dir = program(source);
+    let (dry, ..) = run(dir.path(), &["fix", "--dry-run"]);
+    assert_eq!(dry, "fixed PACO-E0115 main.paco:2:14: insert `;` here\n");
+    assert_eq!(std::fs::read_to_string(dir.path().join("main.paco")).expect("it is there"), source);
+    assert_eq!(run(dir.path(), &["fix"]).0, dry);
+}
+
+#[test]
+fn an_argument_is_borrowed_where_a_shared_borrow_is_expected() {
+    let source = "fn take(v: &Vec<i64>) -> i64 { v.len() }\n\nfn main() {\n    let v: Vec<i64> = Vec::new();\n    let _ = take(v);\n}\n";
+    let fixed = fix(source);
+    assert!(fixed.succeeded, "{}", fixed.stderr);
+    assert!(fixed.text.contains("take(&v)"), "{}", fixed.text);
+}
+
+#[test]
+fn a_change_of_meaning_is_offered_and_not_made() {
+    let source = "fn add(v: &mut Vec<i64>) { v.push(1); }\n\nfn main() {\n    let mut v: Vec<i64> = Vec::new();\n    add(v);\n}\n";
+    let (applicability, title, text) = the_fix(source);
+    assert_eq!((applicability, title), (json!("review"), json!("insert `&mut`")));
+    assert!(text.contains("add(&mut v)"), "{text}");
+    let fixed = fix(source);
+    assert!(!fixed.succeeded);
+    assert_eq!((fixed.text.as_str(), fixed.stdout.as_str()), (source, ""));
+    assert!(fixed.stderr.contains("1 error left"), "{}", fixed.stderr);
+}
+
+#[test]
+fn a_binding_that_changes_is_declared_mut() {
+    let source = "fn main() {\n    let total = 0;\n    total = total + 1;\n    let _ = total;\n}\n";
+    let (applicability, _, text) = the_fix(source);
+    assert_eq!(applicability, "review");
+    assert!(text.contains("let mut total = 0;"), "{text}");
+    assert!(fix(&text).succeeded, "{text}");
+}
+
+#[test]
+fn a_move_out_of_a_borrow_is_offered_a_clone() {
+    let source = "struct P { name: string }\n\nfn name(p: &P) -> string {\n    return p.name;\n}\n\nfn main() {\n    let _ = name(&P { name: \"a\" });\n}\n";
+    let (applicability, _, text) = the_fix(source);
+    assert_eq!(applicability, "review");
+    assert!(text.contains("return p.name.clone();"), "{text}");
+}
+
+#[test]
+fn the_missing_arms_are_a_placeholder_that_compiles() {
+    let source = "enum Light {\n    Red,\n    Amber(i64),\n    Green { since: i64 },\n}\n\nfn wait(light: Light) -> i64 {\n    match light {\n        Light::Red => 1,\n    }\n}\n\nfn main() {\n    let _ = wait(Light::Red);\n}\n";
+    let (applicability, _, text) = the_fix(source);
+    assert_eq!(applicability, "placeholder");
+    assert!(text.contains("\n        Light::Amber(_) => todo(),\n        Light::Green { .. } => todo()"), "{text}");
+    assert!(fix(&text).succeeded, "{text}");
+    assert_eq!(fix(source).text, source);
+}
+
+#[test]
+fn a_function_that_does_not_exist_is_created_from_its_call() {
+    let source = "fn main() {\n    let size: i64 = measure(\"a\", 2);\n    let _ = size;\n}\n";
+    let (applicability, title, text) = the_fix(source);
+    assert_eq!((applicability, title), (json!("placeholder"), json!("create the function `measure`")));
+    assert!(text.contains(") -> i64 {\n    todo()\n}"), "{text}");
+    assert!(fix(&text).succeeded, "{text}");
+}
+
+#[test]
+fn the_json_names_each_fix_and_what_is_left() {
+    let dir = program("fn main() {\n    let _ = io::write(\"hi\");\n    nothing;\n}\n");
+    let (stdout, _, succeeded) = run(dir.path(), &["fix", "--json"]);
+    assert!(!succeeded);
+    let lines: Vec<Value> = stdout.lines().map(|line| serde_json::from_str(line).expect("it is there")).collect();
+    let [_, fixed, result] = lines.as_slice() else { panic!("{stdout}") };
+    let expected = json!({
+        "type": "fixed", "file": "main.paco", "line": 2, "column": 13,
+        "code": "PACO-E1001", "title": "import `stdlib::io`",
     });
-    lockfile.write(&program_dir.join("paco.lock")).expect("lock file should be writable");
+    assert_eq!(fixed, &expected);
+    assert_eq!((&result["ok"], &result["errors"]), (&json!(false), &json!(1)));
 }
 
 #[test]
-fn fix_rewrites_an_aliased_import_and_adds_the_dependency() {
-    let repo = throwaway_math_repo("aliased_repo");
-    let cache_root = scratch::dir("aliased_cache");
-    let program_dir = scratch::dir("aliased_program");
-    prefetch_library("github.com/pacolang/math", &repo, &cache_root, &program_dir);
-    fs::write(program_dir.join("paco.mod"), "module = \"example.com/myprogram\"\n").unwrap();
-    fs::write(program_dir.join("main.paco"), "use stdlib::math as m;\n\nfn main() {\n    print(m::value())\n}\n")
-        .unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
-
-    let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    assert_eq!(fixed, "use github.com/pacolang/math as m;\n\nfn main() {\n    print(m::value())\n}\n");
-
-    let manifest_text = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
-    let parsed = manifest::Manifest::parse(&manifest_text).unwrap();
-    assert_eq!(
-        parsed.dependencies,
-        ["github.com/pacolang/math", "github.com/pacolang/tensor"]
-            .map(|library| (library.to_string(), manifest::DependencySource::Tag(LIBRARY_TAG.to_string())))
-    );
-
-    // `paco check` (type-checking only, no codegen): an *aliased*
-    // `Domain`-kind import (`as m`) hits a pre-existing codegen panic
-    // (`paco-codegen-cranelift`, "undeclared function `j::value`") that
-    // reproduces on plain `use a.b/c as j;` with no `extract-domain-
-    // libraries` code involved at all -- confirmed independently and out
-    // of this task's paths (`compiler/paco-driver`, not
-    // `paco-codegen-cranelift`) to fix. `paco check` still proves the
-    // rewritten import resolves and type-checks cleanly, which is what
-    // this task owns; see the final report for the codegen finding.
-    let check =
-        paco().arg("check").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(check.status.success(), "paco check failed after `paco fix`: {}", String::from_utf8_lossy(&check.stderr));
-    assert!(
-        check.stderr.is_empty(),
-        "expected no warnings after `paco fix`: {}",
-        String::from_utf8_lossy(&check.stderr)
-    );
+fn a_manifest_is_for_mod_migrate() {
+    let dir = program("fn main() {}\n");
+    std::fs::write(dir.path().join("paco.mod"), "module = \"a\"\n").expect("it is there");
+    let (_, stderr, succeeded) = run(dir.path(), &["fix", "paco.mod"]);
+    assert!(!succeeded);
+    assert!(stderr.contains("paco mod migrate"), "{stderr}");
 }
 
+/// On every conformance program that has diagnostics: what `paco fix` changes can still be
+/// parsed.
 #[test]
-fn fix_rewrites_a_numerics_import_the_qualifier_and_the_add_call() {
-    let repo = throwaway_tensor_repo("numerics_repo");
-    let cache_root = scratch::dir("numerics_cache");
-    let program_dir = scratch::dir("numerics_program");
-    prefetch_library("github.com/pacolang/tensor", &repo, &cache_root, &program_dir);
-    fs::write(program_dir.join("paco.mod"), "module = \"example.com/myprogram\"\n").unwrap();
-    fs::write(
-        program_dir.join("main.paco"),
-        "use stdlib::numerics;\n\nfn main() {\n    let a = numerics::Tensor<f32, 4>::zeros();\n    let b = numerics::Tensor<f32, 4>::zeros();\n    match a.add(&b) {\n        Result::Ok(c) => print(c.len()),\n        Result::Err(e) => print(e.axis),\n    }\n}\n",
-    )
-    .unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
-
-    let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    assert!(fixed.starts_with("use github.com/pacolang/tensor;\n"), "{fixed}");
-    assert!(fixed.contains("tensor::Tensor<f32, 4>::zeros()"), "{fixed}");
-    assert!(!fixed.contains("numerics::"), "{fixed}");
-    assert!(fixed.contains("a.checked_add(&b)"), "{fixed}");
-    assert!(!fixed.contains(".add(&b)"), "{fixed}");
-
-    let run = paco().arg("run").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(run.status.success(), "paco run failed after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n");
-    assert!(run.stderr.is_empty(), "expected no warnings after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
+fn the_fixes_of_the_conformance_programs_leave_programs_that_parse() {
+    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance")];
+    let mut cases = Vec::new();
+    while let Some(directory) = directories.pop() {
+        let entries =
+            std::fs::read_dir(&directory).expect("it is there").map(|entry| entry.expect("it is there").path());
+        directories.extend(entries.filter(|path| path.is_dir()));
+        if directory.join("expected.stderr").exists() {
+            cases.push(directory);
+        }
+    }
+    let fixed: usize = std::thread::scope(|scope| {
+        let workers: Vec<_> = cases
+            .chunks(cases.len().div_ceil(8))
+            .map(|cases| scope.spawn(|| cases.iter().filter(|case| is_fixed_and_parses(case)).count()))
+            .collect();
+        workers.into_iter().map(|worker| worker.join().expect("it is there")).sum()
+    });
+    assert!(fixed >= 3, "{fixed} conformance programs have a mechanical fix");
 }
 
-#[test]
-fn fix_adds_a_dependency_for_each_moved_module_a_file_actually_uses() {
-    let tensor_repo = throwaway_tensor_repo("multi_tensor_repo");
-    let math_repo = throwaway_math_repo("multi_math_repo");
-    let cache_root = scratch::dir("multi_cache");
-    let program_dir = scratch::dir("multi_program");
-    prefetch_library("github.com/pacolang/tensor", &tensor_repo, &cache_root, &program_dir);
-    prefetch_library("github.com/pacolang/math", &math_repo, &cache_root, &program_dir);
-    fs::write(program_dir.join("paco.mod"), "module = \"example.com/myprogram\"\n").unwrap();
-    fs::write(
-        program_dir.join("main.paco"),
-        "use stdlib::numerics;\nuse stdlib::math;\n\nfn main() {\n    let t = numerics::Tensor<f32, 2, 2>::zeros();\n    print(t.len() + math::value())\n}\n",
-    )
-    .unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
-
-    let manifest_text = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
-    let parsed = manifest::Manifest::parse(&manifest_text).unwrap();
-    assert_eq!(parsed.dependencies.len(), 2, "{manifest_text}");
-    assert!(
-        parsed.dependencies.contains(&(
-            "github.com/pacolang/tensor".to_string(),
-            manifest::DependencySource::Tag(LIBRARY_TAG.to_string())
-        )),
-        "{manifest_text}"
-    );
-    assert!(
-        parsed.dependencies.contains(&(
-            "github.com/pacolang/math".to_string(),
-            manifest::DependencySource::Tag(LIBRARY_TAG.to_string())
-        )),
-        "{manifest_text}"
-    );
-
-    let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    assert!(fixed.contains("use github.com/pacolang/tensor;"), "{fixed}");
-    assert!(fixed.contains("use github.com/pacolang/math;"), "{fixed}");
-
-    let run = paco().arg("run").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(run.status.success(), "paco run failed after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "13\n");
+fn is_fixed_and_parses(case: &Path) -> bool {
+    let copy = TempDir::new().expect("a directory");
+    copy_all(case, copy.path());
+    let (stdout, stderr, _) = run(copy.path(), &["fix", "input.paco"]);
+    if !stdout.contains("fixed ") && !stderr.contains("fixed ") {
+        return false;
+    }
+    let (_, left, _) = run(copy.path(), &["check", "input.paco"]);
+    assert!(!left.contains("error[PACO-E01"), "{}: {stdout}{stderr}{left}", case.display());
+    true
 }
 
-#[test]
-fn fix_leaves_a_generic_receivers_same_named_method_untouched() {
-    let program_dir = scratch::dir("generic_receiver");
-    fs::write(program_dir.join("paco.mod"), "module = \"example.com/myprogram\"\n").unwrap();
-    let source = "trait Addable {\n    fn add(&self, other: &Self) -> Self;\n}\n\nfn f<T: Addable>(a: T, b: T) -> T {\n    a.add(&b)\n}\n\nfn main() {}\n";
-    fs::write(program_dir.join("main.paco"), source).unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
-
-    let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    assert_eq!(fixed, source, "a generic receiver's own `.add` must be left exactly as written");
-
-    let manifest_text = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
-    assert_eq!(
-        manifest_text, "module = \"example.com/myprogram\"\n",
-        "no moved import means no dependency should be added"
-    );
-}
-
-/// `blas` is an `extern` binding, so without `ffi` the fixed project would not
-/// compile, and it imports `math` and `tensor`, so without those either.
-#[test]
-fn fix_trusts_the_blas_library_it_adds_and_declares_what_it_imports() {
-    let program_dir = scratch::dir("fix_blas_program");
-    fs::write(program_dir.join("paco.mod"), "module = \"app\"\n").unwrap();
-    fs::write(program_dir.join("main.paco"), "use stdlib::blas;\n\nfn main() {}\n").unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
-    let manifest = manifest::Manifest::parse(&fs::read_to_string(program_dir.join("paco.mod")).unwrap()).unwrap();
-    assert_eq!(manifest.ffi, ["github.com/pacolang/blas"]);
-    let mut declared: Vec<_> = manifest.dependencies.iter().map(|(path, _)| path.as_str()).collect();
-    declared.sort_unstable();
-    assert_eq!(declared, ["github.com/pacolang/blas", "github.com/pacolang/math", "github.com/pacolang/tensor"]);
-}
-
-/// A file is type-checked for the calls to rewrite only after every file it
-/// imports has lost its old imports too.
-#[test]
-fn fix_rewrites_a_call_in_a_file_that_imports_another_old_file() {
-    let repo = throwaway_tensor_repo("two_files_repo");
-    let cache_root = scratch::dir("two_files_cache");
-    let program_dir = scratch::dir("two_files_program");
-    prefetch_library("github.com/pacolang/tensor", &repo, &cache_root, &program_dir);
-    fs::write(program_dir.join("paco.mod"), "module = \"app\"\n").unwrap();
-    fs::write(
-        program_dir.join("shapes.paco"),
-        "use stdlib::numerics;\n\npub fn four() -> numerics::Tensor<f32, 4> {\n    numerics::Tensor<f32, 4>::zeros()\n}\n",
-    )
-    .unwrap();
-    fs::write(
-        program_dir.join("main.paco"),
-        "use shapes;\n\nfn main() {\n    let a = shapes::four();\n    match a.add(&shapes::four()) {\n        Ok(c) => print(c.len()),\n        Err(e) => print(e.axis),\n    }\n}\n",
-    )
-    .unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(fix.status.success(), "paco fix failed: {}", String::from_utf8_lossy(&fix.stderr));
-    let fixed = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    assert!(fixed.contains("a.checked_add(&shapes::four())"), "{fixed}");
-
-    let run = paco().arg("run").arg(program_dir.join("main.paco")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(run.status.success(), "paco run failed after `paco fix`: {}", String::from_utf8_lossy(&run.stderr));
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "4\n");
-}
-
-#[test]
-fn fix_prints_nothing_when_there_is_nothing_to_change() {
-    let program_dir = scratch::dir("quiet_fix_program");
-    fs::write(program_dir.join("paco.mod"), "module = \"app\"\n").unwrap();
-    let source = "module app;\n\nstruct Counter {\n    n: i64,\n\n    fn add(&self, by: i64) -> i64 { self.n + by }\n}\n\nfn main() {\n    let c = Counter { n: 1 };\n    print(c.add(2));\n}\n";
-    fs::write(program_dir.join("main.paco"), source).unwrap();
-
-    let fix = paco().arg("fix").arg(program_dir.join("paco.mod")).output().unwrap();
-    assert!(fix.status.success());
-    assert_eq!((String::from_utf8_lossy(&fix.stdout), String::from_utf8_lossy(&fix.stderr)), ("".into(), "".into()));
-    assert_eq!(fs::read_to_string(program_dir.join("main.paco")).unwrap(), source);
-}
-
-#[test]
-fn fix_is_idempotent() {
-    let repo = throwaway_tensor_repo("idempotent_repo");
-    let cache_root = scratch::dir("idempotent_cache");
-    let program_dir = scratch::dir("idempotent_program");
-    prefetch_library("github.com/pacolang/tensor", &repo, &cache_root, &program_dir);
-    fs::write(program_dir.join("paco.mod"), "module = \"example.com/myprogram\"\n").unwrap();
-    fs::write(
-        program_dir.join("main.paco"),
-        "use stdlib::numerics;\n\nfn main() {\n    let a = numerics::Tensor<f32, 4>::zeros();\n    let b = numerics::Tensor<f32, 4>::zeros();\n    match a.add(&b) {\n        Result::Ok(c) => print(c.len()),\n        Result::Err(e) => print(e.axis),\n    }\n}\n",
-    )
-    .unwrap();
-
-    let first =
-        paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(first.status.success(), "first `paco fix` failed: {}", String::from_utf8_lossy(&first.stderr));
-    let fixed_once = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    let manifest_once = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
-
-    let second =
-        paco().arg("fix").arg(program_dir.join("paco.mod")).env("PACO_PKG_CACHE", &cache_root).output().unwrap();
-    assert!(second.status.success(), "second `paco fix` failed: {}", String::from_utf8_lossy(&second.stderr));
-    assert!(
-        second.stdout.is_empty(),
-        "a second `paco fix` should have nothing left to fix: {}",
-        String::from_utf8_lossy(&second.stdout)
-    );
-
-    let fixed_twice = fs::read_to_string(program_dir.join("main.paco")).unwrap();
-    let manifest_twice = fs::read_to_string(program_dir.join("paco.mod")).unwrap();
-    assert_eq!(fixed_once, fixed_twice);
-    assert_eq!(manifest_once, manifest_twice);
+fn copy_all(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("it is there");
+    for entry in std::fs::read_dir(from).expect("it is there").map(|entry| entry.expect("it is there").path()) {
+        let to = to.join(entry.file_name().expect("it is there"));
+        if entry.is_dir() { copy_all(&entry, &to) } else { std::fs::copy(&entry, to).map(|_| ()).expect("it is there") }
+    }
 }

@@ -1,0 +1,22 @@
+module main;
+
+use shapes;
+
+struct Sq {
+    side: i64,
+    type Unit = shapes::Unit;
+
+    fn unit(&self) -> shapes::Unit {
+        shapes::Unit { n: self.side }
+    }
+}
+
+fn total<S: shapes::Shape>(shape: &S) -> i64 {
+    let total: shapes::Total = shape.unit().into();
+    total.n
+}
+
+fn main() {
+    print(shapes::show(&Sq { side: 2 }));
+    print(total(&Sq { side: 2 }));
+}

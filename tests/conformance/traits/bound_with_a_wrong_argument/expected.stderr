@@ -1,0 +1,12 @@
+error[PACO-E0338] input.paco:18:18: expected a constant dimension or `Dyn`, found `i64`
+error[PACO-E0338] input.paco:24:18: expected a type argument, found a constant dimension
+error[PACO-E0340] input.paco:29:5: `methods A: Holds<i64>`: `put` is `fn(&mut self, i64)`, but `Holds` declares `fn(&self, i64)`
+error[PACO-E0338] input.paco:32:15: expected a constant dimension or `Dyn`, found `bool`
+error[PACO-E0338] input.paco:34:15: expected a type argument, found a constant dimension
+error[PACO-E0306] input.paco:36:15: type is not supported yet: Missing
+error[PACO-E0306] input.paco:38:23: type is not supported yet: Missing
+error[PACO-E0347] input.paco:40:22: a `const` parameter of `Sized` cannot take the run-time dimension `D`; declare the parameter `dim`
+error[PACO-E0306] input.paco:45:22: type is not supported yet: Gone
+error[PACO-E0306] input.paco:48:35: type is not supported yet: Lost
+error[PACO-E0306] input.paco:52:40: type is not supported yet: Away
+

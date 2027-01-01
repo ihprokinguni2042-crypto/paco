@@ -1,6 +1,9 @@
 //! String and scalar-to-text helpers shared by the runtime's C entry points
 //! and the compiler's compile-time evaluator.
 
+use std::hash::{BuildHasher, RandomState};
+use std::sync::OnceLock;
+
 pub fn encode_char(c: u32) -> ([u8; 4], usize) {
     let mut buf = [0u8; 4];
     let len = match c {
@@ -86,9 +89,56 @@ pub fn parse_float(bytes: &[u8]) -> Option<f64> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
-/// 64-bit FNV-1a, the hash `string` keys use.
-pub fn hash_bytes(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+/// The hash of a `string`: SipHash-1-3 with a key made from `seed`, so which
+/// strings collide can't be worked out without it.
+pub fn hash_string(bytes: &[u8], seed: u64) -> u64 {
+    sip_hash_1_3([seed, seed.rotate_left(32)], bytes)
+}
+
+fn sip_hash_1_3(key: [u64; 2], bytes: &[u8]) -> u64 {
+    let mut v = [
+        key[0] ^ 0x736f_6d65_7073_6575,
+        key[1] ^ 0x646f_7261_6e64_6f6d,
+        key[0] ^ 0x6c79_6765_6e65_7261,
+        key[1] ^ 0x7465_6462_7974_6573,
+    ];
+    let (words, rest) = bytes.as_chunks::<8>();
+    for word in words {
+        v = absorb(v, u64::from_le_bytes(*word));
+    }
+    let rest = rest.iter().rev().fold(0, |last, &byte| last << 8 | u64::from(byte));
+    v = absorb(v, (bytes.len() as u64) << 56 | rest);
+    v[2] ^= 0xff;
+    v = sip_round(sip_round(sip_round(v)));
+    v[0] ^ v[1] ^ v[2] ^ v[3]
+}
+
+fn absorb(mut v: [u64; 4], word: u64) -> [u64; 4] {
+    v[3] ^= word;
+    v = sip_round(v);
+    v[0] ^= word;
+    v
+}
+
+fn sip_round([mut a, mut b, mut c, mut d]: [u64; 4]) -> [u64; 4] {
+    a = a.wrapping_add(b);
+    c = c.wrapping_add(d);
+    b = b.rotate_left(13) ^ a;
+    d = d.rotate_left(16) ^ c;
+    a = a.rotate_left(32);
+    c = c.wrapping_add(b);
+    a = a.wrapping_add(d);
+    b = b.rotate_left(17) ^ c;
+    d = d.rotate_left(21) ^ a;
+    c = c.rotate_left(32);
+    [a, b, c, d]
+}
+
+/// The seed `Map` and `Set` hash with, which the system's random source gives
+/// once for the process.
+pub fn hash_seed() -> u64 {
+    static SEED: OnceLock<u64> = OnceLock::new();
+    *SEED.get_or_init(|| RandomState::new().hash_one(0))
 }
 
 pub fn int_to_string(value: i64) -> String {
@@ -99,12 +149,20 @@ pub fn uint_to_string(value: u64) -> String {
     value.to_string()
 }
 
+/// `value` with `digits` decimals, rounded from its exact value. The standard
+/// library checks that `digits` is 0 to 100.
+pub fn float_to_fixed(value: f64, digits: i64) -> String {
+    format!("{value:.*}", digits.clamp(0, 100) as usize)
+}
+
 pub fn bool_to_string(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::hash::{DefaultHasher, Hasher};
+
     use super::*;
 
     #[test]
@@ -123,6 +181,15 @@ mod tests {
     }
 
     #[test]
+    fn to_fixed_rounds_the_exact_value() {
+        assert_eq!(float_to_fixed(1.5, 2), "1.50");
+        assert_eq!(float_to_fixed(2.675, 2), "2.67");
+        assert_eq!(float_to_fixed(-0.5, 0), "-0");
+        assert_eq!(float_to_fixed(1e21, 1), "1000000000000000000000.0");
+        assert_eq!(float_to_fixed(f64::NAN, 2), "NaN");
+    }
+
+    #[test]
     fn byte_ranges_convert_only_when_valid_utf8() {
         let text = "héllo".as_bytes();
         assert_eq!(from_utf8_range(text, 0, 6), Some(text));
@@ -130,9 +197,22 @@ mod tests {
         assert_eq!(from_utf8_range(text, 3, 6), Some("llo".as_bytes()));
         assert_eq!(from_utf8_range(text, 4, 3), None);
         assert_eq!(from_utf8_range(text, 0, 7), None);
-        assert_eq!(hash_bytes(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(hash_bytes(b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert_ne!(hash_bytes(b"ab"), hash_bytes(b"ba"));
+    }
+
+    #[test]
+    fn strings_hash_with_sip_hash_1_3() {
+        // The first vector of the reference implementation, and then the
+        // standard library's own, whose key is 0.
+        let key = [0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908];
+        assert_eq!(sip_hash_1_3(key, b""), u64::from_le_bytes([0xdc, 0xc4, 0x0f, 0x05, 0x58, 0x01, 0xac, 0xab]));
+        let bytes: Vec<u8> = (0..=255).cycle().take(300).collect();
+        for len in 0..bytes.len() {
+            let mut std = DefaultHasher::new();
+            std.write(&bytes[..len]);
+            assert_eq!(hash_string(&bytes[..len], 0), std.finish(), "{len} bytes");
+        }
+        assert_ne!(hash_string(b"a", 1), hash_string(b"a", 2));
+        assert_eq!(hash_seed(), hash_seed());
     }
 
     #[test]

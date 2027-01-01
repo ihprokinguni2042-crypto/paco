@@ -63,10 +63,42 @@ pub(crate) fn diagnostics(reporter: &Reporter, sources: &SourceMap) {
     });
 }
 
+/// The lines, errors and warnings reported so far.
+pub(crate) fn mark() -> [usize; 3] {
+    REPORT.with_borrow(|report| report.as_ref().map_or([0; 3], |now| [now.lines.len(), now.errors, now.warnings]))
+}
+
+/// Forgets what was reported after `mark`.
+pub(crate) fn rewind([lines, errors, warnings]: [usize; 3]) {
+    with(|report| {
+        report.lines.truncate(lines);
+        (report.errors, report.warnings) = (errors, warnings);
+    });
+}
+
+/// Copies the lines reported so far into `report`.
+pub(crate) fn save(report: &mut crate::cache::Report) {
+    with(|current| {
+        report.lines.clone_from(&current.lines);
+        (report.errors, report.warnings) = (current.errors, current.warnings);
+    });
+}
+
+/// Reports what `save` copied.
+pub(crate) fn restore(report: &crate::cache::Report) {
+    with(|current| {
+        current.lines.extend_from_slice(&report.lines);
+        current.errors += report.errors;
+        current.warnings += report.warnings;
+    });
+}
+
 /// Runs a command given `--json`: everything it says, and its exit status.
 /// What it would have printed to stdout for a person is dropped.
 pub fn run_json(cli: Cli) -> (DriverOutput, i32) {
-    crate::deep_stack::with_deep_stack(|| run_reporting(cli))
+    crate::deep_stack::with_deep_stack(|| run_reporting(cli)).unwrap_or_else(|error| {
+        (DriverOutput { stdout: usage_error(error.trim_start_matches("error: ")), stderr: String::new() }, 1)
+    })
 }
 
 fn run_reporting(cli: Cli) -> (DriverOutput, i32) {
@@ -88,7 +120,7 @@ fn run_reporting(cli: Cli) -> (DriverOutput, i32) {
     (DriverOutput { stdout, stderr }, status)
 }
 
-/// What `--json` prints when the arguments themselves are wrong.
+/// What `--json` prints when the command did not start, as when its arguments are wrong.
 pub fn usage_error(message: &str) -> String {
     document(&[], Some(message), Map::new(), false)
 }

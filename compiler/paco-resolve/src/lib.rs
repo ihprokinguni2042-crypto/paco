@@ -13,9 +13,15 @@ use paco_syntax::ast::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ResolveError;
 
+/// Whether every module sees `name` without a declaration of it anywhere.
+pub fn is_built_in(name: &str) -> bool {
+    PRELUDE_VALUES.contains(&name)
+}
+
 const PRELUDE_VALUES: &[&str] = &[
     "print",
     "panic",
+    "todo",
     "Some",
     "None",
     "Ok",
@@ -24,7 +30,6 @@ const PRELUDE_VALUES: &[&str] = &[
     "spawn_blocking",
     "slice_of_zeros",
     "array_of_zeros",
-    "hash_of",
     "size_of",
     "align_of",
     "offset_of",
@@ -54,10 +59,12 @@ const PRELUDE_VALUES: &[&str] = &[
     // written) code called them.
     "string_concat",
     "string_join",
+    "string_join_borrowed",
     "int_to_string",
     "uint_to_string",
     "bool_to_string",
     "float_to_string",
+    "float_to_fixed",
     "char_to_string",
     "string_len_bytes",
     "string_char_at",
@@ -69,6 +76,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "string_from_bytes",
     "bytes_write_string",
     "string_hash",
+    "rt_hash_seed",
     "string_parse_float",
     "fs_read_to_string",
     "fs_write_string",
@@ -92,6 +100,7 @@ const PRELUDE_VALUES: &[&str] = &[
     "rt_scope_wait",
     "rt_scope_close",
     "rt_cancelled",
+    "rt_next_stack",
     "rt_wait_fd",
     "rt_exit",
     "rt_tcp_listen",
@@ -295,6 +304,13 @@ impl Locals {
         self.occurrences.get(&span)?.iter().find(|(bound, _)| bound == name).map(|(_, id)| *id)
     }
 
+    /// Every occurrence, in no particular order.
+    pub fn occurrences(&self) -> impl Iterator<Item = (&str, Span, LocalId)> {
+        self.occurrences
+            .iter()
+            .flat_map(|(&span, entries)| entries.iter().map(move |(name, id)| (name.as_str(), span, *id)))
+    }
+
     /// The local an `Expr::Ident` refers to, if it names one.
     pub fn expr(&self, expr: &Expr) -> Option<LocalId> {
         match expr {
@@ -392,6 +408,9 @@ impl Resolver<'_, '_> {
     }
 
     fn function(&mut self, function: &FnDecl, owner_params: &[GenericParam]) {
+        if function.is_unread {
+            return;
+        }
         if let Some(reporter) = self.reporter.as_deref_mut() {
             for param in &function.generics {
                 check_reserved_name(&param.name, param.span, reporter);

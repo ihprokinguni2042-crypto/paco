@@ -1,9 +1,9 @@
 error[PACO-E0604] input.paco:14:9: cannot borrow `p.right` as mutable because it is already borrowed by `last`
   note at input.paco:16:16: first borrow is here
-  note at input.paco:17:5: borrow is still used here
+  note at input.paco:15:16: borrow is still used here
 error[PACO-E0604] input.paco:24:9: cannot borrow `b` as mutable because it is already borrowed by `last`
   note at input.paco:26:16: first borrow is here
-  note at input.paco:27:5: borrow is still used here
+  note at input.paco:25:16: borrow is still used here
 error[PACO-E0604] input.paco:32:16: cannot borrow `p.right` as mutable because it is already borrowed by `last`
   note at input.paco:34:16: first borrow is here
   note at input.paco:35:5: borrow is still used here
@@ -12,7 +12,7 @@ error[PACO-E0604] input.paco:41:9: cannot borrow `p.right` as mutable because it
   note at input.paco:47:5: borrow is still used here
 error[PACO-E0604] input.paco:55:9: cannot borrow `p.right` as mutable because it is already borrowed by `next`
   note at input.paco:58:16: first borrow is here
-  note at input.paco:59:5: borrow is still used here
+  note at input.paco:57:16: borrow is still used here
 error[PACO-E0604] input.paco:67:5: cannot borrow `p.right` as mutable because it is already borrowed by `last`
   note at input.paco:65:16: first borrow is here
   note at input.paco:68:12: borrow is still used here

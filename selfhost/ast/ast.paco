@@ -156,6 +156,39 @@ pub struct GenericParam {
     pub kind: GenericParamKind,
     pub bounds: Vec<Ty>,
     pub span: span::Span,
+
+    pub fn is_const(&self) -> bool {
+        match &self.kind {
+            GenericParamKind::Const(_) | GenericParamKind::ConstPack(_) => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_dim(&self) -> bool {
+        match &self.kind {
+            GenericParamKind::Dim => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a use of the declaration gives this one a type argument.
+    pub fn takes_argument(&self) -> bool {
+        match &self.kind {
+            GenericParamKind::Lifetime | GenericParamKind::Projection => false,
+            _ => true,
+        }
+    }
+}
+
+/// The names of the parameters that take a type argument.
+pub fn generic_names(params: &Vec<GenericParam>) -> Vec<string> {
+    let mut names: Vec<string> = Vec::new();
+    for param in params {
+        if param.takes_argument() {
+            names.push(param.name.clone());
+        }
+    }
+    names
 }
 
 #[derive(Clone)]
@@ -258,6 +291,8 @@ pub struct FnSignature {
 #[derive(Clone)]
 pub struct AssocTypeDecl {
     pub name: string,
+    /// `type Item: Eq + Hash;`, only in a trait.
+    pub bounds: Vec<Ty>,
     pub default: Option<Ty>,
     pub span: span::Span,
 }
@@ -495,6 +530,19 @@ pub struct SelectArm {
     pub operation: Expr,
     pub body: Block,
     pub span: span::Span,
+
+    /// The limit of an arm that waits for `timeout(limit)`, which is part of
+    /// the `select` syntax and not a call.
+    pub fn timeout(&self) -> Option<&Expr> {
+        if let Expr::Call { callee, args, .. } = &self.operation {
+            if let Expr::Ident(name, _) = &**callee {
+                if self.binding.is_none() && *name == "timeout" && args.len() == 1 {
+                    return Some(&args[0]);
+                }
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone)]

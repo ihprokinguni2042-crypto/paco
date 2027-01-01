@@ -227,6 +227,14 @@ fn a_missing_variant_two_levels_down_is_reported_with_its_whole_path() {
 }
 
 #[test]
+fn every_missing_pattern_is_listed_once() {
+    let nested = analyze_match(&[arm(variant("Outcome", "Err", vec![variant("E", "A", vec![])]))], &"Outcome", &Types);
+
+    assert_eq!(nested.missing.first(), nested.missing_witness.as_ref());
+    assert_eq!(nested.missing, ["Outcome::Ok(_)", "Outcome::Err(E::B(_))"]);
+}
+
+#[test]
 fn a_nested_arm_already_covered_is_unreachable() {
     let arms = vec![
         arm(variant("Outcome", "Err", vec![variant("E", "A", vec![])])),
@@ -411,4 +419,16 @@ fn arm(pattern: Pat) -> MatchArm {
 
 fn span() -> Span {
     Span::new(FileId::new(0), 0, 0)
+}
+
+#[test]
+fn a_named_pattern_of_a_variant_without_field_names_covers_nothing() {
+    let some = Pat::Struct {
+        path: vec!["Maybe".to_string(), "Some".to_string()],
+        fields: Vec::new(),
+        rest: true,
+        span: span(),
+    };
+
+    assert_eq!(missed_by(&some, &"Maybe", &Types).as_deref(), Some("Maybe::Some(_)"));
 }

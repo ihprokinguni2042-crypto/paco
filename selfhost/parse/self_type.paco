@@ -42,7 +42,7 @@ fn expand_members(ty: ast::Ty, fns: &mut Vec<ast::FnDecl>, consts: &mut Vec<ast:
 fn declared_type(name: &string, generics: &Vec<ast::GenericParam>, span: span::Span) -> ast::Ty {
     let mut args: Vec<ast::Ty> = Vec::new();
     for param in generics {
-        if takes_argument(param) {
+        if param.takes_argument() {
             let name = param.name.clone();
             args.push(if is_pack(param) {
                 ast::Ty::Expand(name, param.span)

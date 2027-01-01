@@ -1,0 +1,37 @@
+module main;
+
+// The type parameters of a function are types of their own.
+
+fn first<T>(a: T, _b: T) -> T {
+    a
+}
+
+fn two_params<T, K>(a: Vec<T>, b: Vec<K>) -> Vec<T> {
+    first(a, b)
+}
+
+fn param_and_number<T>(a: Vec<T>, b: Vec<i64>) -> Vec<T> {
+    first(a, b)
+}
+
+fn param_and_its_vec<T>(a: Vec<T>, b: Vec<Vec<T>>) -> Vec<T> {
+    first(a, b)
+}
+
+fn through_a_variable<T, K>(a: Vec<T>, b: Vec<K>) -> Vec<T> {
+    let empty = Vec::new();
+    let all = first(empty, b);
+    first(a, all)
+}
+
+struct Table<T> {
+    rows: Vec<T>,
+
+    fn numbers(&mut self) {
+        let mut rows = Vec::new();
+        rows.push(1);
+        self.rows = rows;
+    }
+}
+
+fn main() {}

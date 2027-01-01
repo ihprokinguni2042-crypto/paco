@@ -63,13 +63,13 @@ fn fail_cases_are_rejected_by_build_without_a_binary() {
 }
 
 #[test]
-fn check_reports_a_static_shape_mismatch_at_the_call() {
+fn check_reports_a_static_shape_mismatch_at_the_argument() {
     let case = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/numerics/shape_mismatch_static");
     let file = copy_to_temp(&case);
     let result = run(Cli::try_parse_from(["paco", "check", file.to_str().unwrap()]).unwrap());
     let error = result.expect_err("a shape mismatch must fail `paco check`");
     assert!(error.contains("PACO-E0336"), "{error}");
-    assert!(error.contains(":15:11: shape mismatch: dimension 0 expected `768`, found `512`"), "{error}");
+    assert!(error.contains(":15:19: shape mismatch: dimension 0 expected `768`, found `512`"), "{error}");
 }
 
 #[test]

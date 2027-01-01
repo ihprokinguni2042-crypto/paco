@@ -1,0 +1,33 @@
+module shapes;
+
+trait Named {
+    fn name(&self) -> string;
+}
+
+pub struct Unit {
+    pub n: i64,
+
+    pub fn name(&self) -> string {
+        "unit " + self.n.display()
+    }
+}
+
+pub trait Shape {
+    type Unit: Named + Into<Total>;
+
+    fn unit(&self) -> Self::Unit;
+}
+
+pub struct Total {
+    pub n: i64,
+}
+
+methods Unit: Into<Total> {
+    fn into(self) -> Total {
+        Total { n: self.n * 10 }
+    }
+}
+
+pub fn show<S: Shape>(shape: &S) -> string {
+    shape.unit().name()
+}

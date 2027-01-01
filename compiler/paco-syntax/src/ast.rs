@@ -1,6 +1,6 @@
 //! Abstract syntax tree definitions and visitor infrastructure.
 
-use paco_span::Span;
+use paco_span::{Node, NodeId, Span};
 
 /// The method a desugared `for x in e` calls on `e` for its iterator: later
 /// passes read `e.$iter()` as `e` itself when `e`'s type has `next`, else as
@@ -146,6 +146,10 @@ pub struct FnDecl {
     pub is_comptime: bool,
     pub extern_abi: Option<String>,
     pub attrs: Vec<Attribute>,
+    /// Its body is a [`TokenKind::Body`](crate::lex::TokenKind::Body), and
+    /// `{ loop {} }` here: the last check had nothing against the function and
+    /// nothing around it changed, so there is nothing to check.
+    pub is_unread: bool,
     pub span: Span,
 }
 
@@ -374,6 +378,8 @@ pub struct FnSignature {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssocTypeDecl {
     pub name: String,
+    /// `type Item: Eq + Hash;`, only in a trait.
+    pub bounds: Vec<Ty>,
     pub default: Option<Ty>,
     pub span: Span,
 }
@@ -395,6 +401,27 @@ pub struct MethodsBlock {
 }
 
 impl MethodsBlock {
+    /// Whether the block takes a dimension that is not an argument of its type,
+    /// as `N` in `methods<dim N> Holder<(Cells<N>, f32)>` and in
+    /// `methods<const N: i64> Cells<N + 1>`. The arguments of the type then
+    /// don't say that there is a value to pass, so an instance of a method is
+    /// keyed by the block's own parameters.
+    pub fn has_inner_dimension(&self) -> bool {
+        let args = match &self.target {
+            Ty::Generic { args, .. } | Ty::Array(args, _) => &args[..],
+            Ty::Slice(element, _) => std::slice::from_ref(&**element),
+            _ => &[],
+        };
+        let is_argument = |param: &GenericParam| {
+            args.iter().any(|arg| match arg {
+                Ty::Path(path, _) => path.first() == Some(&param.name),
+                Ty::Expand(name, _) => *name == param.name,
+                _ => false,
+            })
+        };
+        self.generics.iter().any(|param| (param.is_dim() || param.is_const()) && !is_argument(param))
+    }
+
     /// Names each method after the block's trait. Run once the target and the
     /// trait hold no splice; running it again changes nothing.
     pub fn qualify_methods(&mut self) {
@@ -488,6 +515,7 @@ pub struct LetStmt {
     pub mutable: bool,
     pub pattern: Pat,
     pub ty: Option<Ty>,
+    /// `None` only after a reported error.
     pub value: Option<Expr>,
     pub span: Span,
 }
@@ -785,6 +813,30 @@ pub enum Pat {
     /// (`walk_arm`). Substitution replaces it before anything else reads
     /// the pattern.
     Splice(Box<Expr>, Span),
+}
+
+macro_rules! nodes {
+    ($($node:ty => $span:expr),+ $(,)?) => {
+        $(impl Node for $node {
+            fn node(&self) -> Option<NodeId> {
+                ($span)(self).node()
+            }
+        })+
+    };
+}
+
+// A block has the same number as a body and as an expression.
+nodes! {
+    Expr => crate::parse::expr_span,
+    Pat => crate::parse::pat_span,
+    Ty => crate::parse::ty_span,
+    Block => |block: &Block| block.span,
+    LetStmt => |statement: &LetStmt| statement.span,
+    Param => |param: &Param| param.span,
+    FnDecl => |function: &FnDecl| function.span,
+    StructDecl => |decl: &StructDecl| decl.span,
+    EnumDecl => |decl: &EnumDecl| decl.span,
+    MethodsBlock => |block: &MethodsBlock| block.span,
 }
 
 /// The `Expr::Splice` nodes in `pattern`, outermost first.
@@ -1190,8 +1242,8 @@ fn walk_const_mut<V: MutVisit + ?Sized>(visitor: &mut V, constant: &mut ConstDec
 }
 
 fn walk_assoc_types_mut<V: MutVisit + ?Sized>(visitor: &mut V, types: &mut [AssocTypeDecl]) {
-    for ty in types.iter_mut().filter_map(|decl| decl.default.as_mut()) {
-        visitor.visit_ty_mut(ty);
+    for decl in types {
+        decl.bounds.iter_mut().chain(&mut decl.default).for_each(|ty| visitor.visit_ty_mut(ty));
     }
 }
 

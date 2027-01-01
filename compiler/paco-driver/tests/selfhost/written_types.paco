@@ -1,0 +1,363 @@
+// What `pacoc types` must read as the Rust compiler does, and few programs
+// write: dimensions in their canonical form, and types with errors in them.
+
+struct Grid<const N: i64, const M: i64> {
+    cells: [i64; N],
+}
+
+struct Pack<T, const R: i64...> {
+    x: T,
+}
+
+struct View<dim D> {
+    x: i64,
+}
+
+struct Uses<const N: i64, const M: i64> {
+    a: Grid<N, M>,
+    b: Grid<N + N, 2 * N>,
+    c: Grid<N * (M - 2) + 3 * (N + 1), N - (M - 1)>,
+    d: Grid<2 * N / 2, N % 4 * M>,
+    e: Grid<10 / 0, 1 * -N>,
+    f: Grid<9223372036854775807 * 2 + N, N * 9223372036854775807 * 3>,
+    g: Grid<18446744073709551615, 9223372036854775808>,
+    h: Grid<1 * -9223372036854775808, 1 - 5>,
+    i: Pack<i64, N, 3 * 4, Dyn>,
+    j: Pack<N, 2>,
+    k: Pack<2, 2>,
+    l: Pack,
+    m: Grid<i64, 1>,
+    n: Grid<1>,
+    o: [i64; 3 - 5],
+    p: [i64; Dyn],
+    q: [[u8; N * 2]; M],
+    r: [int; Q],
+    s: Pack<>,
+    t: Grid<Z, N + Z>,
+    u: core::Option<Vec<uint>>,
+    v: &dyn Missing,
+    w: Box<dyn Shape>,
+    x: Rc<dyn Bad>,
+    y: move fn(&mut i64, f16) -> (),
+    z: unsafe extern "C" fn(*const u8, *mut i64),
+    a1: Grid<N - N + 7, 1 * (N - M) * (N + M)>,
+    b1: View<Dyn>,
+    c1: Grid<Dyn, N>,
+    e1: Grid<2 * (N * M + 3) - M * N * 2 - 6, 0 - N * N * M + M / 2 * (M / 2) - 5>,
+    d1: Grid<0 + -9223372036854775808 / -1, N * M * (M * N) - N>,
+}
+
+trait Shape {
+    fn area(&self) -> f64;
+}
+
+trait Bad {
+    fn new() -> Self;
+}
+
+fn f<dim D, const N: i64, const R: i64...>(a: View<D>, b: Grid<D, N>, c: Grid<D * 2, N>, d: Pack<i64, N, R...>, e: Pack<i64, R...>, g: [i64; D], h: Pack<i64, D...>, i: Pack<i64, R..., N>) -> View<?b> {
+    a
+}
+
+trait Source<T> {
+    type Item;
+    type Key;
+
+    fn read(&self) -> Self::Item;
+}
+
+trait Eq {
+    type Rhs;
+
+    fn same(&self, other: &Self::Rhs) -> bool;
+}
+
+struct Holder<T: Source<i64, Item = bool>, U: Clone + Nothing + core::Ord> {
+    item: T::Item,
+    u: U,
+}
+
+methods<T: Source<i64, Item = Vec<u8>>> Holder<T, i64> {
+    fn first(&self) -> T::Item {
+        panic("")
+    }
+
+    fn other<U: Source<T::Item, Item = T::Key, Key = [T::Item; 2]>>(&self, a: U::Item, b: U::Key) -> T::Item {
+        panic("")
+    }
+}
+
+fn bounds<A: Eq, B: Eq<Rhs = A::Rhs>, C: Eq<i64>, D: Source, E: Source<int, Other = i64, Item = Missing>>(a: A::Rhs, b: B::Rhs, c: C::Rhs, d: D::Key, e: E::Item) {}
+
+fn iterates<I: Iter<Item = (i64, string)>, J: Iter, K: x::Copy>(i: I::Item, j: J::Item) -> Option<I::Item> where J::Item: Ord {
+    None
+}
+
+methods Uses<3, 4>: Shape {
+    fn area(&self) -> f64 {
+        1.0
+    }
+}
+
+methods<const N: i64> Uses<N, 5>: Shape {}
+
+methods<const N: i64> Uses<3, N>: Shape {}
+
+methods<const N: i64> Uses<N + 1, N>: Shape {}
+
+methods<T: Source<i64, Item = bool>> Holder<T, bool>: Source<(T, T::Item)> {
+    type Item = Option<T::Key>;
+    type Key = [Self; 2];
+}
+
+methods<A> Holder<A, bool>: Source<A> {}
+
+methods<A> Holder<A, char>: Source<Vec<A>> {}
+
+methods<A> Holder<Vec<A>, char>: Source<A> {}
+
+methods<T, const R: i64...> Pack<T, 1, R...>: Shape {}
+
+methods<T> Pack<T, 2>: Shape {}
+
+methods Pack<i64, 1, 2, 3>: Shape {}
+
+methods Pack<i64>: Shape {}
+
+methods Vec<fn(i64) -> bool>: Shape {}
+
+methods<A> Vec<fn(A) -> bool>: Shape {}
+
+methods Vec<move fn(i64) -> bool>: Shape {}
+
+methods i64: Shape {}
+
+methods i32: Shape {}
+
+methods []u8: Shape {}
+
+methods<const N: i64> [&mut u8; N]: Shape {}
+
+methods [&u8; 2]: Shape {}
+
+methods [&mut u8; 2]: Shape {}
+
+methods &i64: Shape {}
+
+methods (i64, i64): Shape {}
+
+methods Missing: Shape {}
+
+methods<T> T: Shape {}
+
+methods View<3>: Missing<i64> {}
+
+methods View<4>: Shape<i64> {}
+
+methods View<5>: Source<Missing> {}
+
+methods string: Display {}
+
+methods Vec<bool>: Default {}
+
+trait Asks<T, const N: i64> {
+    type Out;
+    type Seen;
+
+    fn give(&self, by: T, more: &[]T) -> Self::Out;
+
+    fn see(&mut self, all: Option<(Self::Seen, [T; N])>);
+
+    fn both<U>(self, x: U, y: fn(Self) -> T) -> (U, Row<N + 1>);
+
+    fn make() -> Self;
+
+    fn given(&self) -> i64 {
+        1
+    }
+}
+
+struct Row<const N: i64> {
+}
+
+struct Asked<A> {
+    a: A,
+}
+
+/// Every associated type comes from a method.
+methods<A, const M: i64> Asked<A>: Asks<Vec<A>, M> {
+    fn give(&self, by: Vec<A>, more: &[]Vec<A>) -> Option<A> {
+        None
+    }
+
+    fn see(&mut self, all: Option<(&A, [Vec<A>; M])>) {}
+
+    fn both<V>(self, x: V, y: fn(Asked<A>) -> Vec<A>) -> (V, Row<M + 1>) {
+        loop {}
+    }
+
+    fn make() -> Self {
+        loop {}
+    }
+}
+
+/// The dimension stays a parameter.
+methods<const M: i64> Row<M>: Asks<i64, M> {
+    type Out = Self;
+    type Seen = bool;
+
+    fn give(&self, by: i64, more: &[]i64) -> Self::Out {
+        loop {}
+    }
+
+    fn see(&mut self, all: Option<(bool, [i64; M])>) {}
+
+    fn both<V>(self, x: V, y: fn(Row<M>) -> i64) -> (V, Row<1 + M>) {
+        loop {}
+    }
+
+    fn make() -> Row<M> {
+        loop {}
+    }
+
+    fn given(&self) -> i64 {
+        2
+    }
+}
+
+/// None of these is what the trait declares.
+methods<const M: i64> i64: Asks<i64, M> {
+    type Out = i64;
+    type Seen = i64;
+
+    fn give(&mut self, by: i64, more: &[]i64) -> i64 {
+        1
+    }
+
+    fn see(&mut self, all: Option<(i64, [i64; 3])>) {}
+
+    fn both(self, x: i64, y: fn(i64) -> i64) -> (i64, Row<3>) {
+        loop {}
+    }
+
+    unsafe fn make() -> i64 {
+        1
+    }
+
+    fn given(self) -> i64 {
+        1
+    }
+}
+
+methods<const M: i64> bool: Asks<i64, M> {
+    type Out = i64;
+    type None = i64;
+
+    fn give(&self, by: i64, more: &[]i64) -> i64 {
+        1
+    }
+
+    fn other(&self) {}
+}
+
+methods<const M: i64> char: Asks<i64, M> {
+    type Out = i64;
+
+    fn give(&self, by: i64, more: &[]i64) -> i64 {
+        1
+    }
+
+    fn see(&mut self, all: Option<i64>) {}
+
+    fn both<U>(self, x: U, y: fn(char) -> i64) -> (U, Row<M + 1>) {
+        loop {}
+    }
+
+    fn make() -> char {
+        'a'
+    }
+}
+
+trait Twice {
+    type Item;
+
+    fn one(&self) -> Self::Item;
+
+    fn two(&self) -> Self::Item;
+}
+
+/// Two methods mention `Item`, so neither gives it.
+methods char: Twice {
+    fn one(&self) -> i64 {
+        1
+    }
+
+    fn two(&self) -> i64 {
+        1
+    }
+}
+
+trait Items {
+    fn items(&self) -> Generator<i64>;
+}
+
+methods char: Items {
+    iter fn items(&self) -> i64 {
+        yield 1;
+    }
+}
+
+methods bool: Items {
+    comptime fn items(&self) -> Generator<i64> {
+        loop {}
+    }
+}
+
+/// A trait's constant parameter takes a number.
+trait Sized<const N: i64> {
+    fn all(&self) -> [i64; N];
+}
+
+methods Row<4>: Sized<3> {
+    fn all(&self) -> [i64; 3] {
+        [1, 2, 3]
+    }
+}
+
+methods Row<5>: Sized<3> {
+    fn all(&self) -> [i64; 2] {
+        [1, 2]
+    }
+}
+
+methods Row<6>: Sized<bool> {
+    fn all(&self) -> [i64; 2] {
+        [1, 2]
+    }
+}
+
+fn three<T: Sized<3>, U: Sized<bool>, V: Shows<3>>(x: &T, y: &U) {}
+
+fn unknown<T: Shows<Missing>, U: Gives<Item = Missing>, V: Shows<T::Item>>(x: &T) {}
+
+methods<T: Shows<Lost>, dim D> Asked<T> {
+    fn inner<U: Shows<Vec<Self>>, V: Sized<D>>(&self, x: U) {}
+}
+
+trait Shows<T> {
+    fn shows(&self) -> T;
+}
+
+trait Gives {
+    type Item;
+
+    fn gives<U: Shows<Self::Item>, V: Shows<Gone>>(&self, x: U);
+}
+
+/// A trait's bounds on its associated types are the parameter's too.
+trait Graph<E> {
+    type Node: Shows<Self> + Source<E, Self::Edge>;
+    type Edge: Nope + Shows<Gone>;
+}
+
+fn walk<G: Graph<bool>>(graph: &G, start: G::Node) where G::Node: Shows<G> + Eq + Clone {}

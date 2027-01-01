@@ -1,0 +1,260 @@
+module dump;
+
+use pacoc/ast;
+use pacoc/matching;
+use pacoc/text;
+use stdlib::string;
+
+/// A few lines per `match`, in source order: what no arm covers, then what
+/// each arm leaves out, whether its range is empty and what makes it
+/// unreachable.
+pub fn dump_matches(module_: &ast::Module) -> string {
+    let mut out = StringBuf::new();
+    let mut dumper = MatchDumper { out: &mut out, shapes: PatternShapes { module_ } };
+    dumper.visit_module(module_);
+    out.to_string()
+}
+
+struct MatchDumper {
+    out: &mut StringBuf,
+    shapes: PatternShapes,
+}
+
+methods MatchDumper: ast::Visit {
+    fn visit_expr(&mut self, expr: &ast::Expr) {
+        if let ast::Expr::Match { arms, span, .. } = expr {
+            push_range(self.out, span.start(), span.end());
+            self.out.push('\n');
+            dump_arms(self.out, arms, &self.shapes);
+        }
+        ast::walk_expr(&mut self, expr);
+    }
+}
+
+fn dump_arms(out: &mut StringBuf, arms: &Vec<ast::MatchArm>, shapes: &PatternShapes) {
+    let mut column: Vec<ast::Pat> = Vec::new();
+    for arm in arms {
+        column.push(arm.pattern.clone());
+    }
+    let report = matching::analyze_match(arms, &column, shapes);
+    if let Some(witness) = &report.missing_witness {
+        out.push_str("  missing " + witness.clone() + "\n");
+    }
+    for index in 0..arms.len() {
+        let line = "  " + index.to_string();
+        if let Some(missed) = matching::missed_by(&arms[index].pattern, &column, shapes) {
+            out.push_str(line.clone() + " misses " + missed + "\n");
+        }
+        if let Some(range) = matching::empty_range(&arms[index].pattern) {
+            out.push_str(line.clone() + " is empty: " + range + "\n");
+        }
+    }
+    for arm in &report.unreachable_arms {
+        out.push_str("  " + arm.index.to_string() + " unreachable: " + arm.witness.clone() + "\n");
+    }
+}
+
+/// Reads the type of a value off the patterns it is matched with, since there
+/// is no type checker here: a type is the list of those patterns.
+struct PatternShapes {
+    module_: &ast::Module,
+
+    /// The type that has the constructor `path`.
+    fn named(&self, path: &Vec<string>, heads: &Vec<ast::Pat>) -> matching::Shape<Vec<ast::Pat>> {
+        if path.is_empty() {
+            return matching::Shape::Unknown;
+        }
+        let last = &path[path.len() - 1];
+        if path.len() >= 2 {
+            let name = &path[path.len() - 2];
+            for item in &self.module_.items {
+                if let ast::Item::Enum(declared) = item {
+                    if declared.name == *name {
+                        return matching::Shape::Closed(variants_of(declared, heads));
+                    }
+                }
+            }
+        }
+        match *last {
+            "Some" | "None" => { return option(heads); }
+            "Ok" | "Err" => {
+                return two(constructor("Result::Ok", 1, heads), constructor("Result::Err", 1, heads));
+            }
+            _ => {}
+        }
+        for item in &self.module_.items {
+            if let ast::Item::Struct(declared) = item {
+                if declared.name == *last {
+                    return one(with_names(last.clone(), names_of(&declared.fields), heads));
+                }
+            }
+        }
+        matching::Shape::Unknown
+    }
+}
+
+methods PatternShapes: matching::Signature {
+    type Ty = Vec<ast::Pat>;
+
+    fn shape(&self, column: &Vec<ast::Pat>) -> matching::Shape<Vec<ast::Pat>> {
+        let mut heads: Vec<ast::Pat> = Vec::new();
+        for pattern in column {
+            push_heads(pattern, &mut heads);
+        }
+        for head in &heads {
+            match head {
+                ast::Pat::Literal(ast::Literal::Bool(_), _) => {
+                    return two(constructor("true", 0, &heads), constructor("false", 0, &heads));
+                }
+                ast::Pat::Literal(ast::Literal::Int { .. }, _) => { return ints(&heads); }
+                ast::Pat::Literal(ast::Literal::Char(_), _) => { return matching::Shape::Chars; }
+                ast::Pat::Literal(_, _) => { return matching::Shape::Open; }
+                ast::Pat::Range { start, .. } => {
+                    return match &**start {
+                        ast::Pat::Literal(ast::Literal::Char(_), _) => matching::Shape::Chars,
+                        _ => ints(&heads),
+                    };
+                }
+                ast::Pat::Tuple(items, _) => { return one(constructor("", items.len(), &heads)); }
+                ast::Pat::Enum { path, .. } | ast::Pat::Struct { path, .. } => {
+                    return self.named(path, &heads);
+                }
+                ast::Pat::Ident(name, _) if *name == "None" => { return option(&heads); }
+                _ => {}
+            }
+        }
+        matching::Shape::Unknown
+    }
+}
+
+fn variants_of(declared: &ast::EnumDecl, heads: &Vec<ast::Pat>) -> Vec<matching::Constructor<Vec<ast::Pat>>> {
+    let mut constructors: Vec<matching::Constructor<Vec<ast::Pat>>> = Vec::new();
+    for variant in &declared.variants {
+        let name = declared.name.clone() + "::" + variant.name.clone();
+        constructors.push(match &variant.fields {
+            ast::VariantFields::Unit => constructor(name, 0, heads),
+            ast::VariantFields::Tuple(types) => constructor(name, types.len(), heads),
+            ast::VariantFields::Struct(fields) => with_names(name, names_of(fields), heads),
+        });
+    }
+    constructors
+}
+
+fn names_of(fields: &Vec<ast::FieldDecl>) -> Vec<string> {
+    let mut names: Vec<string> = Vec::new();
+    for field in fields {
+        names.push(field.name.clone());
+    }
+    names
+}
+
+fn one(only: matching::Constructor<Vec<ast::Pat>>) -> matching::Shape<Vec<ast::Pat>> {
+    let mut constructors: Vec<matching::Constructor<Vec<ast::Pat>>> = Vec::new();
+    constructors.push(only);
+    matching::Shape::Closed(constructors)
+}
+
+fn two(
+    first: matching::Constructor<Vec<ast::Pat>>,
+    second: matching::Constructor<Vec<ast::Pat>>,
+) -> matching::Shape<Vec<ast::Pat>> {
+    let mut constructors: Vec<matching::Constructor<Vec<ast::Pat>>> = Vec::new();
+    constructors.push(first);
+    constructors.push(second);
+    matching::Shape::Closed(constructors)
+}
+
+/// `i8` when every integer in `heads` is one, so that arms can cover the whole
+/// type, and `i64` otherwise.
+fn ints(heads: &Vec<ast::Pat>) -> matching::Shape<Vec<ast::Pat>> {
+    let mut last: u64 = 127;
+    for head in heads {
+        let small = match head {
+            ast::Pat::Range { start, end, .. } => is_small(start) && is_small(end),
+            _ => is_small(head),
+        };
+        if !small {
+            last = 9223372036854775807;
+        }
+    }
+    matching::Shape::Ints { min: matching::Position::new(true, last + 1), max: matching::Position::new(false, last) }
+}
+
+fn is_small(pattern: &ast::Pat) -> bool {
+    match pattern {
+        ast::Pat::Literal(ast::Literal::Int { negative, magnitude }, _) => {
+            *magnitude <= 127 || *negative && *magnitude == 128
+        }
+        _ => true,
+    }
+}
+
+fn option(heads: &Vec<ast::Pat>) -> matching::Shape<Vec<ast::Pat>> {
+    two(constructor("Option::Some", 1, heads), constructor("Option::None", 0, heads))
+}
+
+/// The constructor `name` with `arity` fields in order, each of the type that
+/// the patterns in its place have.
+fn constructor(name: string, arity: i64, heads: &Vec<ast::Pat>) -> matching::Constructor<Vec<ast::Pat>> {
+    let mut fields: Vec<Vec<ast::Pat>> = Vec::new();
+    for index in 0..arity {
+        let mut column: Vec<ast::Pat> = Vec::new();
+        for head in heads {
+            match head {
+                ast::Pat::Tuple(items, _) if name == "" => push_item(items, index, &mut column),
+                ast::Pat::Enum { path, fields, .. } if ends_alike(path, &name) => {
+                    push_item(fields, index, &mut column);
+                }
+                _ => {}
+            }
+        }
+        fields.push(column);
+    }
+    matching::Constructor { name, fields, names: Vec::new() }
+}
+
+fn push_item(items: &Vec<ast::Pat>, index: i64, column: &mut Vec<ast::Pat>) {
+    if index < items.len() {
+        column.push(items[index].clone());
+    }
+}
+
+/// As `constructor`, for fields with `names`.
+fn with_names(name: string, names: Vec<string>, heads: &Vec<ast::Pat>) -> matching::Constructor<Vec<ast::Pat>> {
+    let mut fields: Vec<Vec<ast::Pat>> = Vec::new();
+    for field in &names {
+        let mut column: Vec<ast::Pat> = Vec::new();
+        for head in heads {
+            if let ast::Pat::Struct { path, fields: patterns, .. } = head {
+                if ends_alike(path, &name) {
+                    for (written, pattern) in patterns {
+                        if *written == *field {
+                            column.push(pattern.clone());
+                        }
+                    }
+                }
+            }
+        }
+        fields.push(column);
+    }
+    matching::Constructor { name, fields, names }
+}
+
+fn ends_alike(path: &Vec<string>, name: &string) -> bool {
+    !path.is_empty() && path[path.len() - 1] == text::after_last(name, &"::")
+}
+
+/// Adds the patterns that `pattern` stands for: the alternatives of an
+/// or-pattern, and what a binding or a reference wraps.
+fn push_heads(pattern: &ast::Pat, heads: &mut Vec<ast::Pat>) {
+    match pattern {
+        ast::Pat::Or(alternatives, _) => {
+            for alternative in alternatives {
+                push_heads(alternative, heads);
+            }
+        }
+        ast::Pat::Binding { pattern, .. } => push_heads(pattern, heads),
+        ast::Pat::Reference { pattern, .. } => push_heads(pattern, heads),
+        _ => heads.push(pattern.clone()),
+    }
+}

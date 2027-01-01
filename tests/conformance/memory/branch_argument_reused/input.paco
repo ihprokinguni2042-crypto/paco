@@ -1,0 +1,31 @@
+struct Store {
+    n: i64,
+}
+
+fn grow(s: &mut Store) -> &i64 {
+    s.n += 1;
+    &s.n
+}
+
+fn show(s: &Store) -> &i64 {
+    &s.n
+}
+
+fn pick(c: bool, a: &mut Store, b: &mut Store) {
+    let r = grow(if c { a } else { b });
+    print(*r);
+    a.n += 10;
+    grow(if c { a } else { a });
+    grow(match c { true => a, false => b });
+    grow({ b });
+    print(a.n + b.n);
+    print(*show(if c { b } else { a }));
+    a.n -= 1;
+}
+
+fn main() {
+    let mut a = Store { n: 1 };
+    let mut b = Store { n: 100 };
+    pick(true, &mut a, &mut b);
+    pick(false, &mut a, &mut b);
+}

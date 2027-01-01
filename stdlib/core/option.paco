@@ -72,6 +72,40 @@ pub enum Option<T> {
         }
     }
 
+    /// The option itself when it has a value for which `f` is true, `None`
+    /// otherwise.
+    pub fn filter(self, f: fn(&T) -> bool) -> Option<T> {
+        match self {
+            Option::Some(value) => if f(&value) { Option::Some(value) } else { Option::None },
+            Option::None => Option::None,
+        }
+    }
+
+    /// Whether there is a value for which `f` is true.
+    pub fn is_some_and(self, f: fn(T) -> bool) -> bool {
+        match self {
+            Option::Some(value) => f(value),
+            Option::None => false,
+        }
+    }
+
+    /// The option itself when it has a value, `other` when it doesn't. `other`
+    /// is evaluated even when unused; see `or_else`.
+    pub fn or(self, other: Option<T>) -> Option<T> {
+        match self {
+            Option::Some(value) => Option::Some(value),
+            Option::None => other,
+        }
+    }
+
+    /// The option itself when it has a value, what `f` returns when it doesn't.
+    pub fn or_else(self, f: fn() -> Option<T>) -> Option<T> {
+        match self {
+            Option::Some(value) => Option::Some(value),
+            Option::None => f(),
+        }
+    }
+
     /// `Ok` with the value, or `Err(err)` when there is none, so `?` can
     /// propagate the absence as an error.
     pub fn ok_or<E>(self, err: E) -> Result<T, E> {
@@ -127,10 +161,10 @@ pub methods<T: Ord> Option<T> {
 }
 
 pub methods<T: Hash> Option<T> {
-    pub fn hash(&self) -> u64 {
+    pub fn hash(&self, seed: u64) -> u64 {
         match self {
-            Option::Some(value) => (1, value.hash()).hash(),
-            Option::None => 0.hash(),
+            Option::Some(value) => (1, value.hash(seed)).hash(seed),
+            Option::None => 0.hash(seed),
         }
     }
 }

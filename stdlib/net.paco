@@ -11,6 +11,11 @@ const LONGEST: i64 = 9223372036854775807;
 pub struct NetError {
     pub kind: io::ErrorKind,
     pub message: string,
+
+    /// The operating system's message.
+    pub fn display(&self) -> string {
+        self.message.clone()
+    }
 }
 
 fn error(code: i64) -> NetError {

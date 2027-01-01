@@ -1,0 +1,11 @@
+module main;
+
+// The literals in a `comptime` block have to fit the type that is expected.
+
+const BIG: u8 = comptime { 300 };
+const WRONG: u8 = comptime { let n: i64 = 3; n };
+
+fn main() {
+    print(BIG);
+    print(WRONG);
+}

@@ -1,9 +1,10 @@
 //! The stacks tasks run on. Each has the size
-//! `PACO_TASK_STACK` sets, followed by a guard page, and never grows or
-//! moves: compiled code holds borrows into it.
+//! `PACO_TASK_STACK` sets, unless the program chose one for its task, followed
+//! by a guard page, and never grows or moves: compiled code holds borrows into
+//! it.
 
 use std::ffi::OsStr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use corosensei::stack::Stack as _;
 
@@ -44,20 +45,94 @@ pub fn set_stack_size(value: &OsStr) -> Result<(), InvalidStackSize> {
     Ok(())
 }
 
+/// Gives the next task that the calling one starts a stack of `bytes`.
+pub fn set_next_stack_size(bytes: u64) {
+    let size = chosen_size(bytes);
+    crate::locals::with(|locals| locals.next_stack = Some(size));
+}
+
 fn stack_size() -> usize {
     *SIZE.get_or_init(|| DEFAULT_SIZE.next_multiple_of(crate::overflow::page_size()))
 }
 
-/// Creates a stack, or ends the process when the system has no memory or no
-/// memory mapping left for one.
-pub fn new_stack() -> Stack {
-    let size = stack_size();
-    crate::overflow::reserve_handler_stack();
-    Stack::new(size).unwrap_or_else(|error| {
-        crate::flush_stdout();
-        eprintln!("fatal: could not create a task's stack ({size} bytes): {error}");
-        std::process::abort()
-    })
+/// How much memory the stacks of finished tasks hold at most, while they wait
+/// for the next ones.
+const MAX_KEPT_BYTES: usize = 16 * 1024 * 1024;
+
+/// How much of a kept stack stays in memory, from the end where tasks start.
+#[cfg(target_os = "linux")]
+fn kept_bytes() -> usize {
+    64 * 1024
+}
+
+/// All of it: a stack doesn't give its memory back here.
+#[cfg(not(target_os = "linux"))]
+fn kept_bytes() -> usize {
+    stack_size()
+}
+
+/// How many stacks are kept.
+fn max_kept() -> usize {
+    MAX_KEPT_BYTES / kept_bytes()
+}
+
+static KEPT: Kept = Kept(Mutex::new(Vec::new()));
+
+struct Kept(Mutex<Vec<Stack>>);
+
+impl Kept {
+    fn stacks(&self) -> std::sync::MutexGuard<'_, Vec<Stack>> {
+        self.0.lock().expect("nothing panics with the kept stacks locked")
+    }
+
+    fn take(&self) -> Option<Stack> {
+        self.stacks().pop()
+    }
+
+    /// Keeps `stack`, or gives it back when there are enough.
+    fn put(&self, stack: Stack) -> Option<Stack> {
+        let mut stacks = self.stacks();
+        if stacks.len() >= max_kept() {
+            return Some(stack);
+        }
+        stacks.push(stack);
+        None
+    }
+}
+
+/// The size of a stack that the program asks `bytes` for.
+fn chosen_size(bytes: u64) -> usize {
+    let size = usize::try_from(bytes).unwrap_or(usize::MAX).clamp(MIN_SIZE, isize::MAX as usize);
+    size.next_multiple_of(crate::overflow::page_size())
+}
+
+/// Takes the stack of a finished task, for a later one or to free it. Only
+/// those of the process's size are kept.
+pub fn recycle_stack(stack: Stack, frame: &StackFrame) {
+    if frame.size != stack_size() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    stack.trim(kept_bytes());
+    drop(KEPT.put(stack));
+}
+
+/// The stack of a finished task or a new one, of `chosen` bytes or of the
+/// process's size. Ends the process when the system has no memory or no memory
+/// mapping left for one.
+pub fn new_stack(chosen: Option<usize>) -> (Stack, StackFrame) {
+    let size = chosen.unwrap_or_else(stack_size);
+    let kept = if size == stack_size() { KEPT.take() } else { None };
+    let stack = kept.unwrap_or_else(|| {
+        crate::overflow::reserve_handler_stack();
+        Stack::new(size).unwrap_or_else(|error| {
+            crate::flush_stdout();
+            eprintln!("fatal: could not create a task's stack ({size} bytes): {error}");
+            std::process::abort()
+        })
+    });
+    let frame = StackFrame::new(&stack, size, chosen.is_some());
+    (stack, frame)
 }
 
 /// Linux limits how many mappings a process has (65530 by default), and a
@@ -121,6 +196,17 @@ mod linux {
                 Ok(stack)
             }
         }
+
+        /// Gives the memory of the stack back to the system, except the
+        /// `keep` bytes at its base. The stack must not be in use.
+        pub(super) fn trim(&self, keep: usize) {
+            let page = crate::overflow::page_size();
+            let Some(len) = self.len.checked_sub(page + keep.next_multiple_of(page)) else { return };
+            // SAFETY: the range starts above the guard page and ends inside the
+            // mapping, and no task runs on it, so nothing needs what it holds.
+            // A failure only leaves the pages where they are.
+            unsafe { libc::madvise(self.limit.byte_add(page), len, libc::MADV_DONTNEED) };
+        }
     }
 
     impl Drop for Stack {
@@ -153,11 +239,13 @@ pub struct StackFrame {
     #[cfg_attr(unix, expect(dead_code, reason = "Unix compares the guard page only"))]
     pub(crate) base: usize,
     pub(crate) size: usize,
+    /// Whether the program chose the size, rather than `PACO_TASK_STACK`.
+    pub(crate) chosen: bool,
 }
 
 impl StackFrame {
-    pub fn new(stack: &Stack) -> Self {
-        Self { limit: stack.limit().get(), base: stack.base().get(), size: stack_size() }
+    fn new(stack: &Stack, size: usize, chosen: bool) -> Self {
+        Self { limit: stack.limit().get(), base: stack.base().get(), size, chosen }
     }
 }
 
@@ -177,11 +265,24 @@ mod tests {
         assert!(parse(&usize::MAX.to_string()).is_ok(), "rounding does not overflow");
     }
 
+    #[test]
+    fn a_kept_stack_is_the_next_one_and_there_is_a_limit() {
+        let kept = Kept(Mutex::new(Vec::new()));
+        assert!(kept.take().is_none());
+        let max = max_kept();
+        assert!((1..=256).contains(&max));
+        let stacks: Vec<Stack> = (0..=max).map(|_| new_stack(None).0).collect();
+        let limits: Vec<_> = stacks.iter().map(|stack| stack.limit()).collect();
+        let rejected: Vec<_> = stacks.into_iter().filter_map(|stack| kept.put(stack)).collect();
+        assert_eq!(rejected.iter().map(|stack| stack.limit()).collect::<Vec<_>>(), limits[max..]);
+        assert_eq!(kept.take().map(|stack| stack.limit()), Some(limits[max - 1]));
+    }
+
     /// `main` is not a worker: it has no `ThreadGuard`, and it creates stacks.
     #[cfg(windows)]
     #[test]
     fn a_stack_has_room_for_the_overflow_handler_whichever_thread_creates_it() {
-        let guaranteed = std::thread::spawn(|| new_stack().teb_fields().GuaranteedStackBytes).join().unwrap();
+        let guaranteed = std::thread::spawn(|| new_stack(None).0.teb_fields().GuaranteedStackBytes).join().unwrap();
         assert!(guaranteed >= crate::overflow::HANDLER_STACK as usize, "{guaranteed} bytes");
     }
 }

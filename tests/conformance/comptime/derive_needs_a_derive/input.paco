@@ -1,0 +1,39 @@
+module main;
+
+#[derivable(derive_answer)]
+trait Answer {
+    fn answer(&self) -> i64;
+}
+
+#[derive(Eq)]
+struct Position {
+    line: i64,
+}
+
+comptime fn starts_here() -> bool {
+    Position { line: 1 } == Position { line: 1 }
+}
+
+comptime fn pair_starts_here() -> bool {
+    (Position { line: 1 }, 0) == (Position { line: 1 }, 0)
+}
+
+comptime fn derive_answer(T: type) -> Code {
+    let value = if starts_here() && pair_starts_here() { 1 } else { 2 };
+    quote {
+        methods #(T) {
+            fn answer(&self) -> i64 {
+                #(value)
+            }
+        }
+    }
+}
+
+#[derive(Answer)]
+struct Question {
+    id: i64,
+}
+
+fn main() {
+    print(Question { id: 1 }.answer());
+}

@@ -1,12 +1,27 @@
-/// Formats a float with the fewest significant digits that read back to the
-/// same value in its own format; `round` maps an `f64` to the nearest value of
-/// that format. Plain decimal for exponents in `-7 < e < 21`, `1e21` style
-/// outside it.
-pub fn format_float(value: f64, round: impl Fn(f64) -> f64) -> String {
+/// Formats `value` with the fewest significant digits that read back to the
+/// same value in the format `code` names: a small-format code,
+/// [`FLOAT_CODE_F32`] or [`FLOAT_CODE_F64`]. Plain decimal for exponents in
+/// `-7 < e < 21`, `1e21` style outside it.
+pub fn format_float_code(value: f64, code: i32) -> String {
     if !value.is_finite() || value == 0.0 {
         return value.to_string();
     }
-    let shortest = (0..17)
+    let shortest = match code {
+        FLOAT_CODE_F64 => value,
+        // An `f64` holds the digits of every `f32`.
+        FLOAT_CODE_F32 => format!("{:e}", value as f32).parse().expect("decimal"),
+        small => shortest_small(value, small),
+    };
+    let scientific = format!("{shortest:e}");
+    let exponent: i32 =
+        scientific.split_once('e').expect("`{:e}` has an exponent").1.parse().expect("integer exponent");
+    if (-7 < exponent) && (exponent < 21) { shortest.to_string() } else { scientific }
+}
+
+/// The value with the fewest digits that rounds to `value` in a small format,
+/// which Rust can't print.
+fn shortest_small(value: f64, code: i32) -> f64 {
+    (0..17)
         .flat_map(|precision| {
             let nearest = format!("{value:.precision$e}");
             let (mantissa, exponent) = nearest.split_once('e').expect("`{:e}` has an exponent");
@@ -15,22 +30,8 @@ pub fn format_float(value: f64, round: impl Fn(f64) -> f64) -> String {
             [digits, digits - 1, digits + 1]
                 .map(|digits| format!("{digits}e{exponent}").parse::<f64>().expect("decimal"))
         })
-        .find(|candidate| round(*candidate).to_bits() == value.to_bits())
-        .unwrap_or(value);
-    let scientific = format!("{shortest:e}");
-    let exponent: i32 =
-        scientific.split_once('e').expect("`{:e}` has an exponent").1.parse().expect("integer exponent");
-    if (-7 < exponent) && (exponent < 21) { shortest.to_string() } else { scientific }
-}
-
-/// Formats `value` with the shortest digits for the format `code` names: a
-/// small-format code, [`FLOAT_CODE_F32`] or [`FLOAT_CODE_F64`].
-pub fn format_float_code(value: f64, code: i32) -> String {
-    format_float(value, |x| match code {
-        FLOAT_CODE_F64 => x,
-        FLOAT_CODE_F32 => f64::from(x as f32),
-        small => float_to_f64(float_from_f64(x, small), small),
-    })
+        .find(|candidate| float_to_f64(float_from_f64(*candidate, code), code).to_bits() == value.to_bits())
+        .unwrap_or(value)
 }
 
 pub const FLOAT_CODE_F32: i32 = 4;
@@ -112,7 +113,7 @@ pub fn float_from_int(value: i128, code: i32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{float_from_int, float_to_f64, format_float};
+    use super::{FLOAT_CODE_F32, FLOAT_CODE_F64, float_from_int, float_to_f64, format_float_code};
 
     #[test]
     fn integers_round_once_to_a_small_float() {
@@ -129,7 +130,7 @@ mod tests {
     }
 
     fn f64(value: f64) -> String {
-        format_float(value, |x| x)
+        format_float_code(value, FLOAT_CODE_F64)
     }
 
     #[test]
@@ -149,6 +150,18 @@ mod tests {
             (9007199254740993.0, "9007199254740992"),
             (5e-324, "5e-324"),
             (f64::MAX, "1.7976931348623157e308"),
+            (f64::MIN_POSITIVE, "2.2250738585072014e-308"),
+            (2.225073858507201e-308, "2.225073858507201e-308"),
+            (1.5e-323, "1.5e-323"),
+            (1e-6, "0.000001"),
+            (9.99999999999e-7, "9.99999999999e-7"),
+            (999999999999999900000.0, "999999999999999900000"),
+            (1.0000000000000001e21, "1.0000000000000001e21"),
+            (1e22, "1e22"),
+            (1e23, "1e23"),
+            (2f64.powi(53), "9007199254740992"),
+            (-123456789.12345679, "-123456789.12345679"),
+            (5.0 / 3.0, "1.6666666666666667"),
         ];
         for (value, expected) in cases {
             assert_eq!(f64(value), expected);
@@ -157,9 +170,17 @@ mod tests {
 
     #[test]
     fn narrow_formats_use_their_own_precision() {
-        let f32 = |value: f32| format_float(f64::from(value), |x| f64::from(x as f32));
+        let f32 = |value: f32| format_float_code(f64::from(value), FLOAT_CODE_F32);
         assert_eq!(f32(0.1), "0.1");
         assert_eq!(f32(16777216.0), "16777216");
         assert_eq!(f32(1.2621775e-29), "1.2621775e-29");
+        assert_eq!(f32(f32::MAX), "3.4028235e38");
+        assert_eq!(f32(1e-45), "1e-45");
+        assert_eq!(f32(-5_632_817.0 / 4.0), "-1408204.3");
+        // `f16`, `bf16` and FP8.
+        assert_eq!(format_float_code(0.0999755859375, 0), "0.1");
+        assert_eq!(format_float_code(65504.0, 0), "65500");
+        assert_eq!(format_float_code(0.10009765625, 1), "0.1");
+        assert_eq!(format_float_code(0.1015625, 2), "0.1");
     }
 }

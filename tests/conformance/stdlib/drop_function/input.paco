@@ -1,0 +1,28 @@
+module main;
+
+struct File {
+    name: string,
+
+    fn drop(&mut self) {
+        print("close " + self.name);
+    }
+}
+
+fn main() {
+    let first = File { name: "first" };
+    let _second = File { name: "second" };
+    drop(first);
+    drop(1);
+    print("still open: second");
+
+    let (tx, rx) = channel<i64>(1);
+    let sender = tx.clone();
+    let task = spawn {
+        for n in 0..3 {
+            let _ = sender.send(n);
+        }
+    };
+    drop(tx);
+    print(rx.sum());
+    task.join().unwrap();
+}

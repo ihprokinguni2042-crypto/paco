@@ -1,0 +1,3 @@
+error[PACO-E0112] input.paco:2:14: expected `=` and a value: a `let` gives its variable one
+error[PACO-E0112] input.paco:3:19: expected `=` and a value: a `let` gives its variable one
+

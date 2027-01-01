@@ -1,0 +1,26 @@
+module main;
+
+// A type of the program may have the name the compiler gives the numbers.
+
+struct number {
+    text: &string,
+}
+
+struct Outer {
+    count: i64,
+    held: number,
+}
+
+fn put(outer: &mut Outer, text: &string) {
+    outer.held = number { text };
+}
+
+fn main() {
+    let base = "a" + "b";
+    let mut outer = Outer { count: 1, held: number { text: &base } };
+    {
+        let inner = "c" + "d";
+        put(&mut outer, &inner);
+    }
+    print(outer.held.text);
+}

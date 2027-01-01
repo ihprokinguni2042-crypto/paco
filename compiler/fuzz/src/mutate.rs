@@ -159,7 +159,8 @@ pub fn mutate(data: &mut [u8], size: usize, max_size: usize, seed: u32) -> usize
         let pieces = Pieces::of(source)?;
         let mut random = Random(seed | 1);
         attempt(max_size, || change(source, &pieces, &mut random))
-    });
+    })
+    .expect("a deep stack");
     match changed {
         Some(text) => {
             data[..text.len()].copy_from_slice(text.as_bytes());
@@ -185,7 +186,8 @@ pub fn crossover(first: &[u8], second: &[u8], out: &mut [u8], seed: u32) -> usiz
             let expression = random.pick(&from.expressions)?;
             Some(replace(first, random.pick(&into.expressions)?, &second[expression]))
         })
-    });
+    })
+    .expect("a deep stack");
     let Some(text) = crossed else { return 0 };
     out[..text.len()].copy_from_slice(text.as_bytes());
     text.len()

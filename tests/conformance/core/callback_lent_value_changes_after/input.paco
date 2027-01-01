@@ -1,0 +1,56 @@
+// A generic function changes what it lent to a callback once that returns: a
+// `T` can't be a borrow of it.
+struct Parser {
+    depth: i64,
+
+    fn nested<T>(&mut self, parse: fn(&mut Parser) -> T) -> T {
+        self.depth += 1;
+        let result = parse(&mut self);
+        self.depth -= 1;
+        result
+    }
+
+    fn number(&mut self) -> Result<i64, string> {
+        if self.depth > 2 { Err("too deep") } else { Ok(self.depth) }
+    }
+
+    /// `T` is the `Result` itself, not what it holds.
+    fn deeper(&mut self) -> Result<i64, string> {
+        self.nested(|p: &mut Parser| p.nested(|p: &mut Parser| p.number()))
+    }
+}
+
+/// Takes the borrow, and lends it on.
+fn lend<T>(parser: &mut Parser, f: fn(&mut Parser) -> Option<T>) -> Option<T> {
+    let result = f(parser);
+    parser.depth += 10;
+    result
+}
+
+/// A generic function that passes its own callback on.
+fn pass_on<U>(parser: &mut Parser, f: fn(&mut Parser) -> Option<U>) -> Option<U> {
+    lend(parser, f)
+}
+
+fn show(result: Result<i64, string>) {
+    match result {
+        Ok(number) => print(number),
+        Err(problem) => print(problem),
+    }
+}
+
+fn depth(parser: &mut Parser) -> Option<i64> {
+    Some(parser.depth)
+}
+
+fn main() {
+    let mut parser = Parser { depth: 0 };
+    print(parser.nested(|p: &mut Parser| p.depth));
+    show(parser.deeper());
+    match pass_on(&mut parser, depth) {
+        Some(depth) => print(depth),
+        None => print("none"),
+    }
+    show(parser.deeper());
+    print(parser.depth);
+}

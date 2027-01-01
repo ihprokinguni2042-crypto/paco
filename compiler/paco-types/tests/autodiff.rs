@@ -1,6 +1,6 @@
 use paco_diag::Reporter;
 use paco_span::SourceMap;
-use paco_syntax::{lex::lex, parse::parse_module};
+use paco_syntax::{lex::lex, parse::parse_into};
 use paco_types::check_module;
 
 const PRELUDE: &str = "
@@ -28,7 +28,7 @@ fn check_source(source: &str) -> Option<String> {
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = match parse_module(&tokens, &mut reporter) {
+    let module = match parse_into(&mut sources, &tokens, &mut reporter) {
         Ok(module) if !reporter.has_errors() => module,
         _ => return Some(reporter.emit_to_string(&sources)),
     };

@@ -28,6 +28,12 @@ unsafe fn lent(scope: *const u64) -> ManuallyDrop<Arc<Scope>> {
     ManuallyDrop::new(unsafe { Arc::from_raw(*scope as *const Scope) })
 }
 
+/// Gives the task that the calling one starts next a stack of `bytes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn paco_rt_next_stack(bytes: u64) {
+    paco_runtime::set_next_stack_size(bytes);
+}
+
 /// Makes the calling task's next [`paco_rt_spawn`](crate::paco_rt_spawn) start
 /// its task in `scope`, which reports its panic if nobody joins it.
 ///

@@ -1,0 +1,344 @@
+module types;
+
+use pacoc/ast;
+use stdlib::string;
+
+const BOX: string = "Box";
+
+/// What a parameter of a struct or an enum takes.
+#[derive(Copy, Clone)]
+enum ParamKind {
+    Type,
+    Const,
+    Pack,
+    Dim,
+}
+
+fn param_kinds(params: &Vec<ast::GenericParam>) -> Vec<ParamKind> {
+    let mut kinds: Vec<ParamKind> = Vec::new();
+    for param in params {
+        match &param.kind {
+            ast::GenericParamKind::Lifetime | ast::GenericParamKind::Projection => {}
+            ast::GenericParamKind::Type => kinds.push(ParamKind::Type),
+            ast::GenericParamKind::Const(_) => kinds.push(ParamKind::Const),
+            ast::GenericParamKind::ConstPack(_) => kinds.push(ParamKind::Pack),
+            ast::GenericParamKind::Dim => kinds.push(ParamKind::Dim),
+        }
+    }
+    kinds
+}
+
+/// What is known of a struct or an enum.
+struct TypeInfo {
+    generics: Vec<string>,
+    kinds: Vec<ParamKind>,
+
+    fn declared(params: &Vec<ast::GenericParam>) -> TypeInfo {
+        TypeInfo { generics: ast::generic_names(params), kinds: param_kinds(params) }
+    }
+}
+
+struct TraitInfo {
+    generics: Vec<string>,
+    /// The first method a vtable cannot hold, and why, which makes `dyn` of
+    /// this trait an error.
+    vtable_unsafe: Option<string>,
+
+    fn declared(decl: &ast::TraitDecl) -> TraitInfo {
+        TraitInfo { generics: ast::generic_names(&decl.generics), vtable_unsafe: vtable_unsafe_method(decl) }
+    }
+}
+
+/// One `T: Trait<Args, Name = Type>` bound, with its types resolved.
+#[derive(Clone)]
+pub struct Bound {
+    /// The trait's identity: its plain name for a prelude trait, `self::Name`
+    /// for one the module being checked declares.
+    pub id: string,
+    pub args: Vec<Type>,
+    /// The associated types the bound fixes.
+    pub assoc: Vec<(string, Type)>,
+}
+
+/// What is known of a trait before any type is resolved.
+struct TraitHead {
+    generics: Vec<string>,
+    kinds: Vec<ParamKind>,
+    assoc: Vec<string>,
+    /// What the trait requires of its associated types, as written.
+    assoc_bounds: Vec<(string, Vec<ast::Ty>)>,
+
+    fn declared(decl: &ast::TraitDecl) -> TraitHead {
+        let mut assoc: Vec<string> = Vec::new();
+        let mut assoc_bounds: Vec<(string, Vec<ast::Ty>)> = Vec::new();
+        for declared in &decl.assoc_types {
+            assoc.push(declared.name.clone());
+            if !declared.bounds.is_empty() {
+                assoc_bounds.push((declared.name.clone(), declared.bounds.clone()));
+            }
+        }
+        TraitHead { generics: ast::generic_names(&decl.generics), kinds: param_kinds(&decl.generics), assoc, assoc_bounds }
+    }
+}
+
+/// What the names of a module's declarations stand for.
+pub struct Program {
+    structs: Map<string, TypeInfo>,
+    enums: Map<string, TypeInfo>,
+    traits: Map<string, TraitInfo>,
+    /// By identity. A prelude trait that is not `pub` has none.
+    trait_heads: Map<string, TraitHead>,
+    /// What each trait in `trait_heads` asks of a type.
+    trait_sigs: Map<string, TraitSigs>,
+    impls: Vec<ImplInfo>,
+    /// The methods of the blocks in `impls`, by `method_key`.
+    impl_sigs: Map<string, FunctionSig>,
+    /// The structs and enums the module being checked declares.
+    own_types: Set<string>,
+
+    /// The names `module_` can use, with `prelude` in scope.
+    pub fn new(module_: &ast::Module, prelude: &ast::Module) -> Program {
+        let mut program = Program {
+            structs: Map::new(),
+            enums: Map::new(),
+            traits: Map::new(),
+            trait_heads: Map::new(),
+            trait_sigs: Map::new(),
+            impls: Vec::new(),
+            impl_sigs: Map::new(),
+            own_types: Set::new()
+        };
+        program.register_prelude_structs();
+        for item in &module_.items {
+            match item {
+                ast::Item::Struct(decl) => program.own_types.insert(decl.name.clone()),
+                ast::Item::Enum(decl) => program.own_types.insert(decl.name.clone()),
+                _ => {}
+            }
+        }
+        if !program.own_types.contains(&BOX) {
+            program.register_handle_struct(BOX);
+        }
+        program.collect_trait_heads(module_, prelude);
+        let imported = program.import_type_shapes(prelude);
+        program.import_traits(prelude);
+        program.collect_trait_sigs(prelude, "");
+        program.import_impls(prelude);
+        program.collect_types(module_, &imported);
+        program.collect_traits(module_);
+        program.collect_trait_sigs(module_, "self::");
+        program
+    }
+
+    /// The prelude types that no module declares.
+    fn register_prelude_structs(&mut self) {
+        let handles = [
+            "Sender", "Receiver", "JoinHandle", "Arc", "Generator", "LendingGenerator", "Rc", "Cell", "RefCell",
+            "Mutex", "RwLock"
+        ];
+        for name in &handles {
+            self.register_handle_struct(name.clone());
+        }
+        for name in &["SendError", "RecvError", "TcpListener", "TcpStream", "TaskPanic"] {
+            self.structs.insert(name.clone(), TypeInfo { generics: Vec::new(), kinds: Vec::new() });
+        }
+    }
+
+    /// A built-in type of one type parameter, with no fields to name.
+    fn register_handle_struct(&mut self, name: string) {
+        let mut generics: Vec<string> = Vec::new();
+        generics.push("T");
+        let mut kinds: Vec<ParamKind> = Vec::new();
+        kinds.push(ParamKind::Type);
+        self.structs.insert(name, TypeInfo { generics, kinds });
+    }
+
+    /// The names of the types it adds: the module may declare them again.
+    fn import_type_shapes(&mut self, module_: &ast::Module) -> Set<string> {
+        let mut imported: Set<string> = Set::new();
+        for item in &module_.items {
+            match item {
+                ast::Item::Struct(decl) if decl.is_pub && !self.has_type(&decl.name) => {
+                    self.structs.insert(decl.name.clone(), TypeInfo::declared(&decl.generics));
+                    imported.insert(decl.name.clone());
+                }
+                ast::Item::Enum(decl) if decl.is_pub && !self.has_type(&decl.name) => {
+                    self.enums.insert(decl.name.clone(), TypeInfo::declared(&decl.generics));
+                    imported.insert(decl.name.clone());
+                }
+                _ => {}
+            }
+        }
+        imported
+    }
+
+    fn collect_trait_heads(&mut self, module_: &ast::Module, prelude: &ast::Module) {
+        for item in &prelude.items {
+            if let ast::Item::Trait(decl) = item {
+                if decl.is_pub {
+                    self.trait_heads.insert(decl.name.clone(), TraitHead::declared(decl));
+                }
+            }
+        }
+        for item in &module_.items {
+            if let ast::Item::Trait(decl) = item {
+                self.trait_heads.insert("self::" + decl.name, TraitHead::declared(decl));
+            }
+        }
+    }
+
+    fn import_traits(&mut self, module_: &ast::Module) {
+        for item in &module_.items {
+            if let ast::Item::Trait(decl) = item {
+                if decl.is_pub && !self.traits.contains_key(&decl.name) {
+                    self.traits.insert(decl.name.clone(), TraitInfo::declared(decl));
+                }
+            }
+        }
+    }
+
+    fn collect_types(&mut self, module_: &ast::Module, imported: &Set<string>) {
+        for item in &module_.items {
+            match item {
+                ast::Item::Struct(decl) if !self.has_type(&decl.name) || imported.contains(&decl.name) => {
+                    self.structs.insert(decl.name.clone(), TypeInfo::declared(&decl.generics));
+                }
+                ast::Item::Enum(decl) if !self.has_type(&decl.name) || imported.contains(&decl.name) => {
+                    self.enums.insert(decl.name.clone(), TypeInfo::declared(&decl.generics));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn collect_traits(&mut self, module_: &ast::Module) {
+        let mut own: Set<string> = Set::new();
+        for item in &module_.items {
+            if let ast::Item::Trait(decl) = item {
+                // An imported trait of the same name is shadowed instead.
+                if !self.has_type(&decl.name) && !own.contains(&decl.name) {
+                    self.traits.insert(decl.name.clone(), TraitInfo::declared(decl));
+                    own.insert(decl.name.clone());
+                }
+            }
+        }
+    }
+
+    fn has_type(&self, name: &string) -> bool {
+        self.structs.contains_key(name) || self.enums.contains_key(name)
+    }
+
+    /// `core::Name` and the prelude's bare `Name` are the same declaration.
+    fn resolve_type_key(&self, path: &Vec<string>) -> string {
+        if path.len() == 2 && path[0] == "core" && self.has_type(&path[1]) {
+            return path[1].clone();
+        }
+        path.join(&"::")
+    }
+
+    /// The key in `traits` of the trait that `path` names.
+    fn trait_key(&self, path: &Vec<string>) -> Option<string> {
+        let name = path.join(&"::");
+        if self.traits.contains_key(&name) { Some(name) } else { None }
+    }
+
+    /// The identity of the trait `path` names, or `None` when no trait has
+    /// that name.
+    fn trait_id(&self, path: &Vec<string>) -> Option<string> {
+        let last = &path[path.len() - 1];
+        if path.len() == 1 {
+            let own = "self::" + *last;
+            if self.trait_heads.contains_key(&own) {
+                return Some(own);
+            }
+        }
+        let id = if path.len() == 2 && path[0] == "core" { last.clone() } else { path.join(&"::") };
+        if self.trait_heads.contains_key(&id) {
+            return Some(id);
+        }
+        if is_builtin_trait(last) { Some(last.clone()) } else { None }
+    }
+
+    /// Whether the type `key` can own a `dyn Trait`.
+    fn owns_dyn(&self, key: &string) -> bool {
+        (*key == BOX || *key == "Rc" || *key == "Arc") && !self.own_types.contains(key)
+    }
+}
+
+/// The traits the checker decides without a declaration, so a bound naming one
+/// is valid in a module checked without the prelude.
+fn is_builtin_trait(name: &string) -> bool {
+    match *name {
+        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "Eq" | "Ord" | "Clone" | "Copy" | "Display" => true,
+        "Numeric" | "Float" | "Differentiable" | "Hash" | "Pullback" | "From" | "Into" | "Drop" => true,
+        "Index" | "IndexMut" | "Iter" | "Call" | "Default" => true,
+        _ => false,
+    }
+}
+
+/// The first method of `decl` a vtable cannot hold, and why: a call through
+/// `dyn` passes the value's address and nothing about its type.
+fn vtable_unsafe_method(decl: &ast::TraitDecl) -> Option<string> {
+    for method in &decl.fns {
+        if let Some(reason) = vtable_problem(method) {
+            return Some("method `" + method.name + "` " + reason);
+        }
+    }
+    None
+}
+
+fn vtable_problem(method: &ast::FnSignature) -> Option<string> {
+    if method.params.is_empty() || !is_self(&method.params[0].pattern) {
+        return Some("has no `self` receiver");
+    }
+    match &method.params[0].ty {
+        ast::Ty::Borrow { .. } => {}
+        _ => return Some("takes `self` by value"),
+    }
+    if !method.generics.is_empty() {
+        return Some("is generic");
+    }
+    let mut mentions = match &method.return_ty {
+        Some(ty) => mentions_self(ty),
+        None => false,
+    };
+    for index in 1..method.params.len() {
+        mentions = mentions || mentions_self(&method.params[index].ty);
+    }
+    if mentions { Some("mentions `Self` outside its receiver") } else { None }
+}
+
+fn is_self(pattern: &ast::Pat) -> bool {
+    match pattern {
+        ast::Pat::Ident(name, _) => *name == "self",
+        _ => false,
+    }
+}
+
+fn mentions_self(ty: &ast::Ty) -> bool {
+    match ty {
+        ast::Ty::Path(path, _) => path[0] == "Self",
+        ast::Ty::Generic { path, args, .. } => path[0] == "Self" || any_mentions_self(args),
+        ast::Ty::Tuple(items, _) => any_mentions_self(items),
+        ast::Ty::Slice(ty, _) => mentions_self(ty),
+        ast::Ty::Borrow { ty, .. } => mentions_self(ty),
+        ast::Ty::RawPointer { ty, .. } => mentions_self(ty),
+        ast::Ty::Array(args, _) => mentions_self(&args[0]),
+        ast::Ty::Fn { params, return_ty, .. } => {
+            any_mentions_self(params) || match return_ty {
+                Some(ty) => mentions_self(ty),
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn any_mentions_self(types: &Vec<ast::Ty>) -> bool {
+    for ty in types {
+        if mentions_self(ty) {
+            return true;
+        }
+    }
+    false
+}

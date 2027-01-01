@@ -8,12 +8,12 @@ autotests = false
 
 [dependencies]
 clap.workspace = true
+mimalloc = { version = "0.1.52", default-features = false }
 paco-borrow.workspace = true
 paco-codegen-cranelift.workspace = true
 paco-comptime.workspace = true
 paco-codegen-llvm.workspace = true
 paco-diag.workspace = true
-paco-hir.workspace = true
 paco-link.workspace = true
 paco-match.workspace = true
 paco-mir.workspace = true
@@ -22,9 +22,13 @@ paco-span.workspace = true
 paco-syntax.workspace = true
 paco-test-harness.workspace = true
 paco-types.workspace = true
+semver = "1.0.28"
 serde_json.workspace = true
 toml.workspace = true
 twox-hash = { version = "2.1.4", default-features = false, features = ["std", "xxhash3_128"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 default = ["llvm"]

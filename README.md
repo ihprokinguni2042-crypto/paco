@@ -132,7 +132,7 @@ Change `Grid<512, 3072>` in `main` to `Grid<768, 3072>` and check again. Run `pa
 | --- | --- |
 | `paco check main.paco` | Check types and borrowing without building a binary |
 | `paco fmt --write main.paco` | Format the file in place |
-| `paco get` | Fetch the dependencies declared in `paco.mod` |
+| `paco get` | Fetch the dependencies in `paco.mod`, and theirs |
 | `paco test` | Run the project’s tests |
 | `paco explain PACO-E0336` | Look up the cause and fix for a diagnostic |
 | `paco guide ownership` | Read how Paco does one thing, or list the topics with `paco guide` |
@@ -155,6 +155,10 @@ Add `compiler/target/release` to `PATH` and keep `paco` and `paco-compile` toget
 </details>
 
 ### Editors and coding agents
+
+`paco query` answers one question about a program in JSON, such as `paco query sig Vec::push` or `paco query refs geo/shape::area`, and `paco rename` renames a definition in the whole project. They are for scripts and coding agents, and give the same answers as the editor. `paco fix` makes the fixes that can only be right, such as a missing import or `&`.
+
+`paco lsp` is a language server: any editor that speaks the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) can start it to complete code, show errors while you type, types and documentation on hover, definitions, references and formatting, and to rename a name in the whole project. The [VS Code extension](editors/vscode) does it for you.
 
 An editor or agent can use the [diagnostic code](docs/diagnostics/README.md) and source location to find a problem even when the wording changes. Use `paco check main.paco --json` for [JSON Lines](AGENTS.md#diagnostic-contract).
 
@@ -191,7 +195,7 @@ The [ecosystem guide](docs/ecosystem.md) explains how libraries are versioned se
 <details>
 <summary>Working on Paco</summary>
 
-The [compiler](compiler/) and [runtime](runtime/) are written in Rust. The [standard library](stdlib/) is written in Paco. See the [compiler architecture](docs/compiler/architecture.md), [ecosystem](docs/ecosystem.md) and [roadmap](docs/implementation/requirements.md). [`selfhost/`](selfhost/) holds the first stage of a compiler written in Paco: its lexer and parser.
+The [compiler](compiler/) and [runtime](runtime/) are written in Rust. The [standard library](stdlib/) is written in Paco. See the [compiler architecture](docs/compiler/architecture.md), [ecosystem](docs/ecosystem.md) and [roadmap](docs/implementation/requirements.md). [`selfhost/`](selfhost/) holds the start of a compiler written in Paco: the lexer, the parser, name resolution, `match` analysis, and the types and bounds that declarations write.
 
 Start with an [issue](https://github.com/pacolang/paco/issues). Read [AGENTS.md](AGENTS.md), branch from `main` as `<type>/<issue>` and use [Conventional Commits](https://www.conventionalcommits.org/). Link the issue in your pull request.
 

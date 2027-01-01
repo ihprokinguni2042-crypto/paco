@@ -1,0 +1,10 @@
+9223372036854775807
+dimension `N` = `B + 1` overflows i64 or divides by zero
+dimension `N` = `B - 1` overflows i64 or divides by zero
+dimension `N` = `B * C` overflows i64 or divides by zero
+dimension `N` = `B * C` overflows i64 or divides by zero
+dimension `N` = `B * C` overflows i64 or divides by zero
+0
+0
+9223372036854775807
+9223372036854775807

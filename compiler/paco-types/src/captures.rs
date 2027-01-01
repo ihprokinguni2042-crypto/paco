@@ -85,7 +85,7 @@ impl Finder<'_, '_> {
     }
 
     fn type_of(&self, expr: &Expr) -> Option<Type> {
-        self.program.types.borrow().get(&std::ptr::from_ref(expr)).cloned()
+        self.program.types.borrow().get(expr).cloned()
     }
 
     fn local(&mut self, expr: &Expr, used: Use) {
@@ -111,7 +111,7 @@ impl Finder<'_, '_> {
     /// What using a part of the value `base` gives in this way does to `base`:
     /// behind a shared borrow or a raw pointer, only the pointer is read.
     fn through(&self, base: &Expr, used: Use) -> Use {
-        if self.program.seen_through.borrow().contains_key(&std::ptr::from_ref(base)) {
+        if self.program.seen_through.borrow().contains_key(base) {
             return Use::Shared;
         }
         match self.type_of(base) {
@@ -135,7 +135,7 @@ impl Finder<'_, '_> {
 
     /// How a method call borrows the receiver `expr`, if it does.
     fn receiver_use(&self, expr: &Expr) -> Option<Use> {
-        let by = self.program.receivers.borrow().get(&std::ptr::from_ref(expr)).copied();
+        let by = self.program.receivers.borrow().get(expr).copied();
         by.map(|mutable| if mutable { Use::Mutable } else { Use::Shared })
     }
 }
@@ -156,7 +156,7 @@ impl Visit for Finder<'_, '_> {
                 self.place(expr, if mutable { Use::Mutable } else { Use::Value });
             }
             Expr::Closure { .. } => {
-                let nested = self.program.captures.borrow().get(&std::ptr::from_ref(expr)).cloned();
+                let nested = self.program.captures.borrow().get(expr).cloned();
                 for (id, mode) in nested.unwrap_or_default() {
                     if captured(id, self.context).is_some() {
                         // Taking the value out is an error, reported where it is written.
@@ -194,8 +194,7 @@ impl Visit for Finder<'_, '_> {
                 }
             }
             Expr::Match { scrutinee, arms, .. } => {
-                let borrowed =
-                    self.program.borrowed_matches.borrow().get(&std::ptr::from_ref(scrutinee.as_ref())).copied();
+                let borrowed = self.program.borrowed_matches.borrow().get(scrutinee.as_ref()).copied();
                 match borrowed {
                     Some(mutable) => self.place(scrutinee, if mutable { Use::Mutable } else { Use::Shared }),
                     None => self.visit_expr(scrutinee),

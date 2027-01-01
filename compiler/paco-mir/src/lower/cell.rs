@@ -31,6 +31,12 @@ impl Lowerer<'_> {
         matches!(owner, "Rc" | "Arc") && self.is_cell_type(owner)
     }
 
+    /// Whether `type_name` is the prelude's `Sender`, whose `clone` adds a
+    /// sender to the channel.
+    pub(super) fn is_sender(&self, type_name: &str) -> bool {
+        type_name == "Sender" && self.registry.struct_field_order(type_name).is_none()
+    }
+
     pub(super) fn cell_call(&mut self, op: &str, args: Vec<Operand>, ty: Type) -> Operand {
         self.emit_call(CallTarget(format!("$cell::{op}")), args, ty)
     }
@@ -225,9 +231,9 @@ impl Lowerer<'_> {
     /// Lowers `then` with `expr`, a receiver or a field base, standing for a
     /// `&` of the value in the `Rc`s and `Arc`s around it.
     pub(super) fn through_shared<R>(&mut self, expr: &Expr, then: impl FnOnce(&mut Self) -> R) -> R {
-        let key = std::ptr::from_ref(expr);
-        let count = match self.typed.seen_through().get(&key) {
-            Some(count) if !self.seen_through.contains_key(&key) => *count,
+        let key = expr.node();
+        let count = match self.typed.seen_through().get(key) {
+            Some(count) if !self.seen_through.contains_key(key) => *count,
             _ => return then(self),
         };
         let mut handle = self.lower_handle_receiver(expr);
@@ -264,9 +270,11 @@ impl Lowerer<'_> {
             ty = strip_borrow(&value_ty).clone();
         }
         let result = then(self);
-        self.evaluated_places.remove(&key);
-        self.evaluated_places.extend(previous.map(|place| (key, place)));
-        self.seen_through.remove(&key);
+        self.evaluated_places.remove(key);
+        if let Some(place) = previous {
+            self.evaluated_places.insert(key, place);
+        }
+        self.seen_through.remove(key);
         result
     }
 }

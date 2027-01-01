@@ -1,6 +1,7 @@
 error[PACO-E0501] input.paco:6:5: use of moved value `a`
   note at input.paco:5:13: value moved here
-error[PACO-E0601] input.paco:9:13: borrow of local `n` cannot outlive its owner
+error[PACO-E0601] input.paco:9:26: borrow of local `n` cannot outlive its owner
   note at input.paco:9:29: `n` is dropped here
 error[PACO-E0501] input.paco:19:9: use of moved value `a`
   note at input.paco:18:17: value moved here
+

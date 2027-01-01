@@ -58,7 +58,7 @@ impl Lowerer<'_> {
             panic!("closure should type-check to a function type, found {closure_ty:?}")
         };
         // A scope's task outlives the block that writes it.
-        let is_move = is_move || self.typed.scope_roles().get(&std::ptr::from_ref(expr)) == Some(&ScopeRole::Task);
+        let is_move = is_move || self.typed.scope_roles().get(expr) == Some(&ScopeRole::Task);
         let (slots, dims_offset) = self.environment_slots(expr);
         let dims = self.dimension_captures();
         let thunk_name = fresh_thunk_name("closure");
@@ -117,7 +117,7 @@ impl Lowerer<'_> {
     /// Where the environment of `closure` keeps each capture, and where the
     /// captures end.
     fn environment_slots(&self, closure: &Expr) -> (Vec<Slot>, i64) {
-        let captures = self.typed.captures().get(&std::ptr::from_ref(closure)).cloned().unwrap_or_default();
+        let captures = self.typed.captures().get(closure).cloned().unwrap_or_default();
         let mut offset = CAPTURES_OFFSET;
         let mut slots = Vec::with_capacity(captures.len());
         for (id, mode) in captures {
@@ -284,6 +284,7 @@ fn outline_env_drop(owned: &[&Slot], profile: Profile, span: Span) -> Body {
         param_count: 1,
         extern_c: false,
         generator_params: None,
+        signature: None,
         return_ty: Type::Unit,
         span,
         spans: Vec::new(),

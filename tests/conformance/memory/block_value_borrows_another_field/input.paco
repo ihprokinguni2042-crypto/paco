@@ -1,0 +1,24 @@
+module main;
+
+// A block gives `&*r` after it made `r` point to another field.
+
+struct Pair {
+    a: string,
+    b: string,
+}
+
+fn main() {
+    let mut p = Pair { a: "fir" + "st", b: "sec" + "ond" };
+    let mut r = &p.a;
+    let mut slot: Option<&string> = None;
+    let out = &mut slot;
+    *out = Some({
+        r = &p.b;
+        &*r
+    });
+    p.b = "replace" + "ment";
+    match slot {
+        Some(s) => print(s),
+        None => {}
+    }
+}

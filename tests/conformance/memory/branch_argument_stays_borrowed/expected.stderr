@@ -1,0 +1,23 @@
+error[PACO-E0607] input.paco:20:5: cannot assign to `a.v` while it is borrowed
+  note at input.paco:19:26: first borrow is here
+  note at input.paco:21:12: borrow is still used here
+error[PACO-E0607] input.paco:26:5: cannot assign to `b.v` while it is borrowed
+  note at input.paco:25:37: first borrow is here
+  note at input.paco:27:12: borrow is still used here
+error[PACO-E0607] input.paco:32:5: cannot assign to `a.v` while it is borrowed
+  note at input.paco:31:37: first borrow is here
+  note at input.paco:33:12: borrow is still used here
+error[PACO-E0607] input.paco:38:5: cannot assign to `a.v` while it is borrowed
+  note at input.paco:37:21: first borrow is here
+  note at input.paco:39:12: borrow is still used here
+error[PACO-E0607] input.paco:44:5: cannot assign to `a.v` while it is borrowed
+  note at input.paco:43:21: first borrow is here
+  note at input.paco:45:12: borrow is still used here
+error[PACO-E0607] input.paco:50:5: cannot assign to `a.v` while it is borrowed
+  note at input.paco:49:22: first borrow is here
+  note at input.paco:51:12: borrow is still used here
+error[PACO-E0605] input.paco:55:33: cannot borrow `a` because another call argument already borrows it
+  note at input.paco:55:17: first borrow is here
+error[PACO-E0607] input.paco:64:5: cannot assign to `a.v` while it is borrowed
+  note at input.paco:63:27: first borrow is here
+  note at input.paco:65:12: borrow is still used here

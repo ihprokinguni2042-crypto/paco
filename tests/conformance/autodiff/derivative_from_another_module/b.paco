@@ -1,0 +1,23 @@
+module b;
+
+use a;
+
+// The derivative of a method of `a`, registered in a module that only imports
+// it and sees nothing private of `T2`.
+pub struct AddPullback<T: Numeric + Add + Copy, const D: int> {
+    type Seed = a::T2<T, D>;
+    type Gradients = (a::T2<T, D>, a::T2<T, D>);
+
+    pub fn pullback(self, seed: a::T2<T, D>) -> (a::T2<T, D>, a::T2<T, D>) {
+        let mut x = a::T2<T, D>::zeros(seed.len());
+        x.move_by(&seed);
+        let mut y = a::T2<T, D>::zeros(seed.len());
+        y.move_by(&seed);
+        (x, y)
+    }
+}
+
+#[derivative(of = a::T2::add)]
+pub fn add_derivative<T: Numeric + Add + Copy, const D: int>(x: &a::T2<T, D>, y: &a::T2<T, D>) -> (a::T2<T, D>, AddPullback<T, D>) {
+    (x.add(y), AddPullback {})
+}

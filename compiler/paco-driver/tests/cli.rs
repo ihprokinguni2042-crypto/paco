@@ -10,8 +10,8 @@ fn cli_exposes_core_subcommands() {
     assert_eq!(
         names,
         vec![
-            "new", "build", "check", "run", "test", "fmt", "doc", "clean", "explain", "guide", "shapes", "get", "mod",
-            "fix"
+            "new", "build", "check", "run", "test", "fmt", "clean", "explain", "guide", "lsp", "query", "rename",
+            "shapes", "get", "mod", "fix"
         ]
     );
 }
@@ -143,15 +143,15 @@ fn main() {{
 }
 
 #[test]
-fn explain_prints_the_registry_entry_with_or_without_the_prefix() {
-    for code in ["E0342", "PACO-E0342"] {
+fn explain_accepts_case_insensitive_codes_with_optional_prefix() {
+    for code in ["E0342", "e0342", "PACO-E0342", "paco-e0342"] {
         let output = run(Cli::try_parse_from(["paco", "explain", code]).unwrap()).unwrap();
         assert!(output.stdout.starts_with("PACO-E0342: cannot prove these dimensions are equal"), "{}", output.stdout);
         assert!(output.stdout.contains("polynomial normal forms"), "{}", output.stdout);
         assert!(output.stdout.contains("Fix: "), "{}", output.stdout);
         assert!(output.stdout.contains("0020-shape-generics.md"), "{}", output.stdout);
     }
-    let error = run(Cli::try_parse_from(["paco", "explain", "E9999"]).unwrap()).unwrap_err();
+    let error = run(Cli::try_parse_from(["paco", "explain", "e9999"]).unwrap()).unwrap_err();
     assert!(error.contains("unknown diagnostic code `PACO-E9999`"), "{error}");
 }
 
@@ -367,7 +367,8 @@ fn every_command_but_run_follows_the_json_contract() {
     let bare = root.join("bare");
     std::fs::create_dir(&bare).expect("create a directory");
     assert!(paco_json(&bare, &["mod", "init", "bare"], 0).0.is_empty());
-    assert_eq!(paco_json(dir, &["doc"], 1).0[0]["type"], "error");
+    // A command that doesn't exist, such as the `doc` that was never written.
+    assert_eq!(paco(dir, &["doc"]).0, Some(2));
 }
 
 #[test]
@@ -403,6 +404,32 @@ fn json_reports_failures_of_the_command_itself() {
     let (code, stdout, stderr) = paco(dir.path(), &["check", "--format", "json", "x.paco"]);
     assert_eq!((code, stdout.as_str()), (Some(2), ""));
     assert!(stderr.contains("unexpected argument '--format'"), "{stderr}");
+}
+
+/// The limit is below the stack of a compiler with debug assertions.
+#[cfg(all(target_os = "linux", target_pointer_width = "64", debug_assertions))]
+#[test]
+fn a_limit_on_address_space_is_not_an_internal_error() {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    std::fs::write(dir.path().join("one.paco"), "fn main() { print(1); }").expect("write the program");
+    let limited = |json: &str| {
+        let output = std::process::Command::new("sh")
+            .args(["-c", &format!("ulimit -v 1000000; exec \"$0\" check one.paco {json}")])
+            .arg(env!("CARGO_BIN_EXE_paco-compile"))
+            .current_dir(dir.path())
+            .env("PACO_CACHE", dir.path().join("cache"))
+            .output()
+            .expect("run sh");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        (String::from_utf8(output.stdout).expect("UTF-8"), String::from_utf8(output.stderr).expect("UTF-8"))
+    };
+    let (_, stderr) = limited("");
+    assert!(stderr.starts_with("error: the system did not give the compiler the 1024 MiB"), "{stderr}");
+    assert!(stderr.contains("ulimit -v") && !stderr.contains("internal compiler error"), "{stderr}");
+    let (stdout, _) = limited("--json");
+    let lines = json_lines(&stdout);
+    assert_eq!(lines[1]["type"], "error", "{stdout}");
+    assert!(lines[1]["message"].as_str().is_some_and(|message| message.contains("1024 MiB")), "{stdout}");
 }
 
 #[test]

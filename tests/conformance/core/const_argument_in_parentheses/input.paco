@@ -1,0 +1,16 @@
+module main;
+
+struct Grid<const N: i64> {
+    cells: [i64; N],
+}
+
+fn wide<const N: i64>(x: &Grid<((N) + 1)>) -> i64 {
+    x.cells.len()
+}
+
+fn main() {
+    let g: Grid<((2) + 1)> = Grid { cells: [1, 2, 3] };
+    print(g.cells.len());
+    let one: Grid<((-1) + 2)> = Grid { cells: [4] };
+    print(one.cells[0]);
+}

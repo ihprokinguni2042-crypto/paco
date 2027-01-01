@@ -1,0 +1,54 @@
+module main;
+
+enum Slot {
+    Full(string),
+    Empty,
+}
+
+methods Slot {
+    fn mark(&mut self) {
+        let mut go = || { match self { Slot::Full(text) => { *text = *text + " self"; } Slot::Empty => {} } };
+        go();
+        let mut outer = || {
+            let mut inner = || { match self { Slot::Full(text) => { *text = *text + " nested"; } Slot::Empty => {} } };
+            inner();
+        };
+        outer();
+    }
+}
+
+struct Holder {
+    slot: Slot,
+    slots: Vec<Slot>,
+
+    fn mark(&mut self) {
+        let mut field = || { match self.slot { Slot::Full(text) => { *text = *text + " field"; } Slot::Empty => {} } };
+        field();
+        let mut element = || { match self.slots[0] { Slot::Full(text) => { *text = *text + " element"; } Slot::Empty => {} } };
+        element();
+    }
+}
+
+fn mark(holder: &mut Holder) {
+    let mut go = || { match holder.slot { Slot::Full(text) => { *text = *text + " parameter"; } Slot::Empty => {} } };
+    go();
+}
+
+fn show(slot: &Slot) {
+    match slot {
+        Slot::Full(text) => print(text),
+        Slot::Empty => print("empty"),
+    }
+}
+
+fn main() {
+    let mut slot = Slot::Full("a");
+    slot.mark();
+    show(&slot);
+    let mut holder = Holder { slot: Slot::Full("b"), slots: Vec::new() };
+    holder.slots.push(Slot::Full("c"));
+    holder.mark();
+    mark(&mut holder);
+    show(&holder.slot);
+    show(&holder.slots[0]);
+}

@@ -1,6 +1,7 @@
-error[PACO-E0305] input.paco:21:5: expected 1 arguments, found 0
-error[PACO-E0302] input.paco:22:5: type mismatch: expected i64, found string
-error[PACO-E0302] input.paco:23:5: type mismatch: expected fn(i64) -> i64, found AddN
+error[PACO-E0305] input.paco:21:5: expected 1 argument, found 0
+error[PACO-E0302] input.paco:22:9: type mismatch: expected i64, found string
+error[PACO-E0302] input.paco:23:11: type mismatch: expected fn(i64) -> i64, found AddN
 error[PACO-E0307] input.paco:25:5: mutable method receiver requires a mutable binding
+  fix (review): declare `counter` as `mut`
 error[PACO-E0302] input.paco:27:5: `point` has type Point and cannot be called
 error[PACO-E0302] input.paco:29:5: `n` has type i64 and cannot be called

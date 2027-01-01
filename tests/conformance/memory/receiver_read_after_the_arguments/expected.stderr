@@ -1,0 +1,8 @@
+error[PACO-E0602] input.paco:28:15: borrow of local `text` is stored in `held`, which outlives it; `text` is dropped at the end of this scope
+  note at input.paco:32:5: `text` is dropped here
+error[PACO-E0602] input.paco:38:20: borrow of local `text` is stored in `held`, which outlives it; `text` is dropped at the end of this scope
+  note at input.paco:42:5: `text` is dropped here
+error[PACO-E0606] input.paco:51:14: cannot move `other` while it is borrowed
+  note at input.paco:50:18: first borrow is here
+  note at input.paco:49:5: borrow is still used here
+

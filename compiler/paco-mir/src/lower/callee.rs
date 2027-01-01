@@ -69,9 +69,19 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// The `method` that `symbol` names, when it has no trait and its block
+    /// keys it by its own parameters.
+    pub(super) fn inner_dimension_callee(&self, ty: &Type, method: &str, symbol: &str) -> Option<Callee<'a>> {
+        self.with_impls(|impls, names| impls.inner_dimension(names, strip_borrow(ty), method, symbol))
+    }
+
     pub(super) fn inherent_callee(&self, ty: &Type, type_name: &str, method: &str) -> Callee<'a> {
+        let symbol = self.registry.symbol(&format!("{type_name}::{method}"));
+        if let Some(callee) = self.inner_dimension_callee(ty, method, &symbol) {
+            return callee;
+        }
         Callee {
-            symbol: self.registry.symbol(&format!("{type_name}::{method}")),
+            symbol,
             function: self.registry.find_method_decl(type_name, method).map(|(function, _)| function),
             owner: self.registry.owner_generics(type_name),
             args: nominal_type_args(ty).to_vec(),
@@ -119,20 +129,19 @@ impl<'a> Lowerer<'a> {
         let (target, slots) = self.instance(&callee, &symbolic);
 
         let receiver_ty = self.single_borrow(receiver);
-        let self_param = callee.function.and_then(|function| function.params.first()).map(|param| &param.ty);
         // `other: &Self` of `T: Eq` and `T: Ord`, with `T` a reference.
         if let Some(call) = self.typed.trait_call(call_expr)
             && matches!(call.trait_id.as_str(), "Eq" | "Ord")
         {
             for arg in args {
                 let nested = matches!(self.type_of(arg), Type::Borrow { ty, .. } if matches!(*ty, Type::Borrow { .. }));
-                if nested && has_effects(receiver) && !self.evaluated.contains_key(&std::ptr::from_ref(receiver)) {
+                if nested && has_effects(receiver) && !self.evaluated.contains_key(receiver) {
                     self.evaluate_now(receiver);
                 }
                 self.single_borrow(arg);
             }
         }
-        let lowered = self.lower_receiver_and_arguments(receiver, receiver_ty, self_param, args, borrow_args);
+        let lowered = self.lower_receiver_and_arguments(receiver, receiver_ty, callee.function, args, borrow_args);
         let mut call_args = self.hidden_values(callee.owner, callee.function, &slots, &symbolic, &lowered);
         call_args.extend(lowered.into_iter().map(|(operand, _)| operand));
 
@@ -195,7 +204,7 @@ impl<'a> Lowerer<'a> {
             let operand = self.innermost_borrow(operand, &ty);
             let temp = self.declare_local(None, single.clone(), false);
             self.push(Statement::Assign(Place::Local(temp), Rvalue::Use(operand)));
-            self.evaluated.insert(std::ptr::from_ref(expr), temp);
+            self.evaluated.insert(expr, temp);
         }
         single.clone()
     }

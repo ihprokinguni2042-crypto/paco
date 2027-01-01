@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::join::TaskPanic;
 use crate::scope::Scope;
@@ -19,6 +19,10 @@ pub type Release = unsafe fn(*mut ());
 /// after every call and asks [`unwinding`] only when it isn't zero.
 #[unsafe(no_mangle)]
 pub static paco_rt_unwinding_count: AtomicU32 = AtomicU32::new(0);
+
+/// How many tapes record on any task or thread. [`innermost_recording`] runs on
+/// every free, and most programs never record.
+static RECORDING_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Locals {
     /// The task's stack, null on a thread that runs no task.
@@ -36,6 +40,8 @@ pub(crate) struct Locals {
     pub(crate) scopes: Vec<Arc<Scope>>,
     /// The scope the next task goes into, when it isn't the current one.
     pub(crate) selected: Option<Arc<Scope>>,
+    /// The stack size of the next task, when it isn't the process's.
+    pub(crate) next_stack: Option<usize>,
 }
 
 impl Locals {
@@ -49,6 +55,7 @@ impl Locals {
             is_job: false,
             scopes: Vec::new(),
             selected: None,
+            next_stack: None,
         }
     }
 
@@ -79,6 +86,7 @@ impl Locals {
 impl Drop for Locals {
     /// Only a task or job that unwound out of a gradient still records here.
     fn drop(&mut self) {
+        RECORDING_COUNT.fetch_sub(self.recording.len(), Ordering::Relaxed);
         for (tape, release) in self.recording.drain(..).rev() {
             // SAFETY: `start_recording`'s caller promised that `release(tape)`
             // is sound once for an entry still here when its locals end.
@@ -119,6 +127,7 @@ pub(crate) fn address() -> *const Locals {
 /// when the task's locals end, so whoever frees `tape` or hands it to another
 /// owner must [`stop_recording`] it first, on the same task.
 pub unsafe fn start_recording(tape: *mut (), release: Release) {
+    RECORDING_COUNT.fetch_add(1, Ordering::Relaxed);
     with(|locals| locals.recording.push((tape, release)));
 }
 
@@ -126,11 +135,19 @@ pub fn stop_recording(tape: *mut ()) {
     with(|locals| {
         if let Some(index) = locals.recording.iter().rposition(|&(recording, _)| recording == tape) {
             locals.recording.remove(index);
+            RECORDING_COUNT.fetch_sub(1, Ordering::Relaxed);
         }
     });
 }
 
+/// The running task's innermost recording tape.
+#[inline]
 pub fn innermost_recording() -> Option<*mut ()> {
+    // A task sees its own count wherever it resumes: the scheduler's handoff
+    // orders it.
+    if RECORDING_COUNT.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
     with(|locals| locals.recording.last().map(|&(tape, _)| tape))
 }
 

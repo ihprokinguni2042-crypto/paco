@@ -1,0 +1,24 @@
+module main;
+
+// A type with a const argument follows the rules of any other type.
+
+struct Noisy<const N: i64> { name: string, fn drop(&mut self) {} }
+struct Holder<const N: i64> { r: &string, pub fn keep(&mut self, r: &string) { self.r = r; } }
+struct Reads<const N: i64> { r: &string, fn drop(&mut self) { print(*self.r); } }
+struct Plain<const N: i64> { n: i64 }
+enum Maybe<const N: i64> { Is(&string), Not }
+fn mk() -> string { "a" + "b" }
+fn field_of_dropped() { let r = Noisy<2> { name: mk() }; let s = r.name; print(s); }
+fn stored_by_method() {
+  let z = mk(); let mut h = Holder<2> { r: &z };
+  { let s = mk(); h.keep(&s); }
+  print(*h.r);
+}
+fn used_by_drop() { let s = mk(); let g = Reads<2> { r: &s }; let t = s; print(t); }
+fn used_by_drop_in_tuple() { let s = mk(); let (p, q) = (Reads<2> { r: &s }, 1); let t = s; print(t); }
+fn returned_field() -> &string { let s = mk(); let k = Holder<2> { r: &s }; k.r }
+fn returned_variant() -> Maybe<2> { let s = mk(); Maybe::Is(&s) }
+fn moved_twice() { let w = Plain<2> { n: 1 }; let x = w; print(w.n); }
+fn pushed() { let mut v: Vec<Holder<2>> = Vec::new(); { let s = mk(); v.push(Holder<2> { r: &s }); } print(v.len()); }
+fn behind_borrow(r: &mut Noisy<2>) { let s = r.name; print(s); }
+fn main() {}

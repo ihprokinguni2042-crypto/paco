@@ -224,7 +224,7 @@ fn a_fetched_dependencys_item_is_usable_after_use() {
 }
 
 #[test]
-fn a_paco_lock_that_no_longer_matches_the_cache_is_reported_despite_the_cached_binary() {
+fn a_locked_commit_that_is_not_in_the_cache_is_reported_despite_the_cached_binary() {
     let repo =
         throwaway_dependency_repo("e2e_stale_lock_repo", "v1.0.0", &[("json.paco", "pub fn value() -> i64 { 42 }\n")]);
     let cache_root = scratch::dir("e2e_stale_lock_cache");
@@ -276,7 +276,7 @@ fn a_paco_lock_that_no_longer_matches_the_cache_is_reported_despite_the_cached_b
     let output = run_locked_at(&other);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "ran the cached binary: {}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains(&format!("paco.lock expects `{other}`")), "{stderr}");
+    assert!(stderr.contains("run `paco get` to fetch it"), "{stderr}");
 }
 
 // --- Compiler version range (git-module-fetch 6b.2) ---
@@ -723,7 +723,7 @@ fn an_old_import_names_the_library_it_moved_to() {
         assert!(stderr.contains("PACO-E0901"), "{stderr}");
         assert!(stderr.contains(&format!("use github.com/pacolang/{library};")), "{stderr}");
         assert!(stderr.contains(&format!("`{library}::` qualifier")), "{stderr}");
-        assert!(stderr.contains("run `paco fix` to rewrite it"), "{stderr}");
+        assert!(stderr.contains("run `paco mod migrate` to rewrite it"), "{stderr}");
     }
 }
 
@@ -732,7 +732,7 @@ fn an_old_import_without_the_dependency_names_paco_fix() {
     let stderr = run_old_import("moved_undeclared", "blas", Some("module = \"example.com/myprogram\"\n"));
     assert!(stderr.contains("PACO-E0902"), "{stderr}");
     assert!(stderr.contains("`github.com/pacolang/blas`, which `paco.mod` does not declare"), "{stderr}");
-    assert!(stderr.contains("run `paco fix`"), "{stderr}");
+    assert!(stderr.contains("run `paco mod migrate`"), "{stderr}");
 }
 
 #[test]

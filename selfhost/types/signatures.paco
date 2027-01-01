@@ -1,0 +1,538 @@
+module types;
+
+use pacoc/ast;
+use pacoc/diag;
+use stdlib::string;
+
+#[derive(Copy, Clone)]
+enum Receiver {
+    /// `self`, which the call consumes.
+    Value,
+    Shared,
+    Exclusive,
+
+    fn text(self) -> string {
+        match self {
+            Receiver::Value => "self",
+            Receiver::Shared => "&self",
+            Receiver::Exclusive => "&mut self",
+        }
+    }
+}
+
+/// The types in the declaration of a method, resolved.
+#[derive(Clone)]
+struct FunctionSig {
+    generics: Vec<string>,
+    /// Without the receiver.
+    params: Vec<Type>,
+    return_ty: Type,
+    receiver: Option<Receiver>,
+    requires_unsafe: bool,
+    requires_comptime: bool,
+
+    fn substituted(&self, bound: &Map<string, Type>) -> FunctionSig {
+        FunctionSig {
+            generics: self.generics.clone(),
+            params: substitute_all(&self.params, bound),
+            return_ty: substitute(&self.return_ty, bound),
+            receiver: self.receiver,
+            requires_unsafe: self.requires_unsafe,
+            requires_comptime: self.requires_comptime
+        }
+    }
+
+    /// `fn(&self, i64) -> string`.
+    fn text(&self) -> string {
+        let mut params: Vec<string> = Vec::new();
+        if let Some(receiver) = &self.receiver {
+            params.push(receiver.text());
+        }
+        for ty in &self.params {
+            params.push(ty.name());
+        }
+        let is_unsafe = if self.requires_unsafe { "unsafe " } else { "" };
+        let is_comptime = if self.requires_comptime { "comptime " } else { "" };
+        let text = is_unsafe + is_comptime + "fn(" + params.join(&", ") + ")";
+        match &self.return_ty {
+            Type::Unit => text,
+            ty => text + " -> " + ty.name(),
+        }
+    }
+
+    fn mentions(&self, name: &string) -> bool {
+        any_mentions(&self.params, name) || mentions(&self.return_ty, name)
+    }
+}
+
+/// What a trait asks of a type.
+struct TraitSigs {
+    generics: Vec<string>,
+    assoc: Vec<string>,
+    /// In the order of the declaration.
+    fns: Vec<TraitMethod>,
+}
+
+struct TraitMethod {
+    name: string,
+    /// Whether the trait gives it no body.
+    is_required: bool,
+    signature: FunctionSig,
+}
+
+methods TraitSigs {
+    fn method(&self, name: &string) -> Option<&TraitMethod> {
+        for method in &self.fns {
+            if method.name == *name {
+                return Some(method);
+            }
+        }
+        None
+    }
+
+    /// The one required method that mentions the associated type `name`,
+    /// which a type that does not declare it is given it from.
+    fn infers(&self, name: &string) -> Option<&TraitMethod> {
+        let projection = "Self::" + *name;
+        let mut found: Option<&TraitMethod> = None;
+        for method in &self.fns {
+            if method.is_required && method.signature.mentions(&projection) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(method);
+            }
+        }
+        found
+    }
+
+    /// What the names in the trait's signatures stand for on the type of a
+    /// block, `Self::Name` for the associated types in `assoc`.
+    fn environment(&self, info: &ImplInfo, assoc: Vec<(string, Type)>) -> Map<string, Type> {
+        let mut names: Map<string, Type> = Map::new();
+        for index in 0..self.generics.len() {
+            if let Some(ty) = info.bound.args.get(index) {
+                names.insert(self.generics[index].clone(), ty.clone());
+            }
+        }
+        names.insert("Self", info.target.clone());
+        for (name, ty) in assoc {
+            names.insert("Self::" + name, ty);
+        }
+        names
+    }
+}
+
+pub methods Program {
+    /// Reads the methods of the traits `module_` declares, those that can be
+    /// named. Every trait must be known by now: a signature may have a `dyn`.
+    fn collect_trait_sigs(&mut self, module_: &ast::Module, prefix: string) {
+        for item in &module_.items {
+            if let ast::Item::Trait(decl) = item {
+                let id = prefix + decl.name;
+                // One with the name of a type was refused.
+                let is_known = self.traits.contains_key(&decl.name) && self.trait_heads.contains_key(&id);
+                if is_known && !self.trait_sigs.contains_key(&id) {
+                    self.trait_sigs.insert(id, self.trait_sigs_of(decl));
+                }
+            }
+        }
+    }
+
+    fn trait_sigs_of(&self, decl: &ast::TraitDecl) -> TraitSigs {
+        let mut assoc: Vec<string> = Vec::new();
+        for declared in &decl.assoc_types {
+            assoc.push(declared.name.clone());
+        }
+        let scope = self.trait_scope(decl);
+        let mut fns: Vec<TraitMethod> = Vec::new();
+        for method in &decl.fns {
+            let mut signature = self.signature(&method.params, &method.return_ty, &method.generics, &scope);
+            signature.generics = ast::generic_names(&method.generics);
+            fns.push(TraitMethod { name: method.name.clone(), is_required: method.body.is_none(), signature });
+        }
+        TraitSigs { generics: ast::generic_names(&decl.generics), assoc, fns }
+    }
+
+    /// The types that `params` and `return_ty` write, with those of `generics`
+    /// that `outer` doesn't have. What is wrong with them is reported where
+    /// the declaration is checked.
+    fn signature(
+        &self,
+        params: &Vec<ast::Param>,
+        return_ty: &Option<ast::Ty>,
+        generics: &Vec<ast::GenericParam>,
+        outer: &Scope,
+    ) -> FunctionSig {
+        let mut quiet = diag::Reporter::new();
+        let mut scope = outer.clone();
+        scope.declare(generics);
+        let mut own: Vec<&ast::GenericParam> = Vec::new();
+        for param in generics {
+            own.push(param);
+        }
+        self.bind_projections(&own, &mut scope);
+        let receiver = receiver_of(params);
+        let mut types: Vec<Type> = Vec::new();
+        for index in (if receiver.is_some() { 1 } else { 0 })..params.len() {
+            types.push(self.ty_from_ast(&params[index].ty, &scope, &mut quiet));
+        }
+        let result = match return_ty {
+            Some(ty) => self.ty_from_ast(ty, &scope, &mut quiet),
+            None => Type::Unit,
+        };
+        FunctionSig {
+            generics: ast::generic_names(generics),
+            params: types,
+            return_ty: result,
+            receiver,
+            requires_unsafe: false,
+            requires_comptime: false
+        }
+    }
+
+    /// Records the signature of each method of `block`, whose header is `info`.
+    fn collect_impl_methods(&mut self, block: &ast::MethodsBlock, info: &ImplInfo) {
+        let mut scope = self.params_scope(&block.generics);
+        self.bind_self(&block.generics, info.target.clone(), &block.assoc_types, &mut scope);
+        for (name, ty) in &info.bound.assoc {
+            scope.bind("Self::" + *name, ty.clone());
+        }
+        scope.declare_dims(&block.generics);
+        for method in &block.fns {
+            let key = method_key(&info.target, &method.name);
+            if !self.impl_sigs.contains_key(&key) {
+                let mut own = scope.clone();
+                own.declare_dims(&method.generics);
+                let mut signature = self.signature(&method.params, &method.return_ty, &method.generics, &own);
+                signature.requires_unsafe = method.is_unsafe;
+                signature.requires_comptime = method.is_comptime;
+                if method.is_iter {
+                    let mut args: Vec<Type> = Vec::new();
+                    args.push(signature.return_ty.clone());
+                    signature.return_ty = Type::Struct("Generator", args);
+                }
+                self.impl_sigs.insert(key, signature);
+            }
+        }
+    }
+
+    /// Reports what the methods and associated types of `block` lack, or have
+    /// that the trait doesn't, or declare in another way.
+    fn check_impl_members(&self, block: &ast::MethodsBlock, info: &ImplInfo, reporter: &mut diag::Reporter) {
+        let declared = match self.trait_sigs.get(&info.bound.id) {
+            Some(declared) => declared,
+            None => return,
+        };
+        let name = trait_name(&info.bound.id);
+        let header = "`" + info.text() + "`";
+        let mut fail = |span, message: string| reporter.push(diag::Diagnostic::error("PACO-E0340", span, message));
+        for assoc in &block.assoc_types {
+            if !declared.assoc.contains(&assoc.name) {
+                fail(assoc.span, header + ": `" + name + "` has no associated type `" + assoc.name + "`");
+            }
+        }
+        let mut defined: Vec<string> = Vec::new();
+        for method in &block.fns {
+            let method_name = ast::base_method_name(&method.name);
+            if declared.method(&method_name).is_none() {
+                fail(method.span, header + ": `" + name + "` has no method `" + method_name + "`");
+            }
+            defined.push(method_name);
+        }
+        let mut missing: Vec<string> = Vec::new();
+        for method in &declared.fns {
+            if method.is_required && !defined.contains(&method.name) {
+                missing.push("`fn " + method.name + "`");
+            }
+        }
+        if !missing.is_empty() {
+            fail(block.span, header + " does not define " + missing.join(&", "));
+            return;
+        }
+        for assoc in &declared.assoc {
+            if self.impl_assoc(block, info, declared, assoc).is_none() {
+                missing.push(assoc.clone());
+            }
+        }
+        missing.sort();
+        if let Some(assoc) = missing.get(0) {
+            fail(block.span, header + " does not define `type " + *assoc + "`");
+            return;
+        }
+        for method in &block.fns {
+            let method_name = ast::base_method_name(&method.name);
+            let own = self.impl_sigs.get(&method_key(&info.target, &method.name));
+            match (own, self.wanted(block, info, &method_name)) {
+                (Some(own), Some(wanted)) if !self.signatures_agree(own, &wanted) => {
+                    fail(
+                        method.span,
+                        header + ": `" + method_name + "` is `" + own.text() + "`, but `" + name + "` declares `"
+                            + wanted.text()
+                            + "`",
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The signature the trait of `info` declares for `method`, as the type of
+    /// the block must have it.
+    fn wanted(&self, block: &ast::MethodsBlock, info: &ImplInfo, method: &string) -> Option<FunctionSig> {
+        let declared = self.trait_sigs.get(&info.bound.id)?;
+        let signature = &declared.method(method)?.signature;
+        let mut assoc: Vec<(string, Type)> = Vec::new();
+        for name in &declared.assoc {
+            if let Some(ty) = self.impl_assoc(block, info, declared, name) {
+                assoc.push((name.clone(), ty));
+            }
+        }
+        Some(signature.substituted(&declared.environment(info, assoc)))
+    }
+
+    /// The associated type `name` of a block: what it declares, or what makes
+    /// the trait's signature of a method the one the block has.
+    fn impl_assoc(
+        &self,
+        block: &ast::MethodsBlock,
+        info: &ImplInfo,
+        declared: &TraitSigs,
+        name: &string,
+    ) -> Option<Type> {
+        if let Some(ty) = info.bound.fixed(name) {
+            return Some(ty);
+        }
+        let method = declared.infers(name)?;
+        let own = self.block_method(block, info, &method.name)?;
+        let template = method.signature.substituted(&declared.environment(info, Vec::new()));
+        let key = "Self::" + *name;
+        match first_binding(&template.params, &own.params, &key) {
+            Some(ty) => Some(ty),
+            None => binding_of(&template.return_ty, &own.return_ty, &key),
+        }
+    }
+
+    fn block_method(&self, block: &ast::MethodsBlock, info: &ImplInfo, name: &string) -> Option<&FunctionSig> {
+        for method in &block.fns {
+            if ast::base_method_name(&method.name) == *name {
+                return self.impl_sigs.get(&method_key(&info.target, &method.name));
+            }
+        }
+        None
+    }
+
+    /// Whether `own` is `wanted`, by whatever names each calls its parameters.
+    fn signatures_agree(&self, own: &FunctionSig, wanted: &FunctionSig) -> bool {
+        let same_receiver = match (&own.receiver, &wanted.receiver) {
+            (Some(own), Some(wanted)) => own.text() == wanted.text(),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_receiver || own.generics.len() != wanted.generics.len() {
+            return false;
+        }
+        if own.requires_unsafe != wanted.requires_unsafe || own.requires_comptime {
+            return false;
+        }
+        let mut names: Map<string, Type> = Map::new();
+        for index in 0..own.generics.len() {
+            names.insert(own.generics[index].clone(), Type::Generic(wanted.generics[index].clone()));
+        }
+        let own = own.substituted(&names);
+        self.same_types(&own.params, &wanted.params) && self.same_type(&own.return_ty, &wanted.return_ty)
+    }
+
+    /// Type equality, where an unknown type equals every other.
+    fn same_type(&self, a: &Type, b: &Type) -> bool {
+        match (a, b) {
+            (Type::Unknown | Type::Error, _) | (_, Type::Unknown | Type::Error) => true,
+            (Type::Struct(a, a_args), Type::Struct(b, b_args)) => *a == *b && self.same_types(a_args, b_args),
+            (Type::Enum(a, a_args), Type::Enum(b, b_args)) => *a == *b && self.same_types(a_args, b_args),
+            (Type::Tuple(a), Type::Tuple(b)) => self.same_types(a, b),
+            (Type::Array(a), Type::Array(b)) => self.same_types(a, b),
+            (Type::Pack(a), Type::Pack(b)) => self.same_types(a, b),
+            (Type::Slice(a), Type::Slice(b)) => self.same_type(a, b),
+            (Type::Borrow { mutable: a, ty: a_ty }, Type::Borrow { mutable: b, ty: b_ty }) => {
+                *a == *b && self.same_type(a_ty, b_ty)
+            }
+            (Type::RawPointer { mutable: a, ty: a_ty }, Type::RawPointer { mutable: b, ty: b_ty }) => {
+                *a == *b && self.same_type(a_ty, b_ty)
+            }
+            (
+                Type::Fn { params: a, return_ty: a_ty, abi: a_abi, is_unsafe: a_unsafe, is_move: a_move },
+                Type::Fn { params: b, return_ty: b_ty, abi: b_abi, is_unsafe: b_unsafe, is_move: b_move },
+            ) => {
+                *a_abi == *b_abi && *a_unsafe == *b_unsafe && *a_move == *b_move && self.same_types(a, b)
+                    && self.same_type(a_ty, b_ty)
+            }
+            (Type::Generic(a), Type::Generic(b)) => *a == *b,
+            (Type::Dim(Dim::Const(a)), Type::Dim(Dim::Const(b))) => a.is_same(b),
+            _ => is_same_leaf(a, b),
+        }
+    }
+
+    fn same_types(&self, a: &Vec<Type>, b: &Vec<Type>) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        for index in 0..a.len() {
+            if !self.same_type(&a[index], &b[index]) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn receiver_of(params: &Vec<ast::Param>) -> Option<Receiver> {
+    let first = params.get(0)?;
+    if !is_self(&first.pattern) {
+        return None;
+    }
+    match &first.ty {
+        ast::Ty::Borrow { mutable, .. } => Some(if *mutable { Receiver::Exclusive } else { Receiver::Shared }),
+        ast::Ty::Path(_, _) => Some(Receiver::Value),
+        _ => None,
+    }
+}
+
+/// The key in `impl_sigs` of a method: the name of the type, whatever its
+/// arguments, and the method's, which has the trait of its block.
+fn method_key(ty: &Type, method: &string) -> string {
+    let owner = match ty {
+        Type::Struct(name, _) | Type::Enum(name, _) => name.clone(),
+        Type::Slice(_) => "[]",
+        Type::Array(_) => "[T; N]",
+        ty => ty.name(),
+    };
+    owner + "::" + *method
+}
+
+/// `ty` with what `bound` has in place of each parameter.
+fn substitute(ty: &Type, bound: &Map<string, Type>) -> Type {
+    match ty {
+        Type::Generic(name) => match bound.get(name) {
+            Some(ty) => ty.clone(),
+            None => ty.clone(),
+        }
+        Type::Struct(name, args) => Type::Struct(name.clone(), substitute_all(args, bound)),
+        Type::Enum(name, args) => Type::Enum(name.clone(), substitute_all(args, bound)),
+        Type::Tuple(items) => Type::Tuple(substitute_all(items, bound)),
+        Type::Array(args) => Type::Array(substitute_all(args, bound)),
+        Type::Pack(items) => pack_type(substitute_pack(items, bound)),
+        Type::Slice(ty) => Type::Slice(Box::new(substitute(ty, bound))),
+        Type::Borrow { mutable, ty } => Type::Borrow { mutable: *mutable, ty: Box::new(substitute(ty, bound)) },
+        Type::RawPointer { mutable, ty } => Type::RawPointer { mutable: *mutable, ty: Box::new(substitute(ty, bound)) },
+        Type::Fn { params, return_ty, abi, is_unsafe, is_move } => {
+            Type::Fn {
+                params: substitute_all(params, bound),
+                return_ty: Box::new(substitute(return_ty, bound)),
+                abi: abi.clone(),
+                is_unsafe: *is_unsafe,
+                is_move: *is_move
+            }
+        }
+        Type::Dim(Dim::Const(expr)) => match expr.substitute(bound) {
+            Some(expr) => dim_type(Dim::Const(expr)),
+            None => Type::Dim(Dim::Dyn),
+        }
+        _ => ty.clone(),
+    }
+}
+
+fn substitute_all(types: &Vec<Type>, bound: &Map<string, Type>) -> Vec<Type> {
+    let mut out: Vec<Type> = Vec::new();
+    for ty in types {
+        out.push(substitute(ty, bound));
+    }
+    out
+}
+
+/// The items of a pack, with those of the pack `R` in place of `R...`.
+fn substitute_pack(items: &Vec<Type>, bound: &Map<string, Type>) -> Vec<Type> {
+    let mut out: Vec<Type> = Vec::new();
+    for item in items {
+        match item {
+            Type::Spread(name) => match bound.get(name) {
+                Some(Type::Pack(rest)) => {
+                    for item in rest {
+                        out.push(item.clone());
+                    }
+                }
+                Some(Type::Generic(other)) => out.push(Type::Spread(other.clone())),
+                _ => out.push(item.clone()),
+            }
+            item => out.push(substitute(item, bound)),
+        }
+    }
+    out
+}
+
+/// Whether `ty` has the parameter or the associated type `name`.
+/// How many types `ty` is made of.
+fn size_of_type(ty: &Type) -> i64 {
+    match ty {
+        Type::Struct(_, args) | Type::Enum(_, args) => sizes(args) + 1,
+        Type::Pack(args) | Type::Tuple(args) | Type::Array(args) => sizes(args) + 1,
+        Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => size_of_type(ty) + 1,
+        Type::Slice(ty) => size_of_type(ty) + 1,
+        Type::Fn { params, return_ty, .. } => sizes(params) + size_of_type(return_ty) + 1,
+        _ => 1,
+    }
+}
+
+fn sizes(types: &Vec<Type>) -> i64 {
+    let mut total = 0;
+    for ty in types {
+        total = total + size_of_type(ty);
+    }
+    total
+}
+
+fn mentions(ty: &Type, name: &string) -> bool {
+    match ty {
+        Type::Generic(other) | Type::Spread(other) => *other == *name,
+        Type::Dim(Dim::Const(expr)) => expr.any_name(|found| *found == *name),
+        Type::Struct(_, args) | Type::Enum(_, args) => any_mentions(args, name),
+        Type::Pack(args) | Type::Tuple(args) | Type::Array(args) => any_mentions(args, name),
+        Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => mentions(ty, name),
+        Type::Slice(ty) | Type::TypeValue(ty) => mentions(ty, name),
+        Type::Fn { params, return_ty, .. } => any_mentions(params, name) || mentions(return_ty, name),
+        _ => false,
+    }
+}
+
+fn any_mentions(types: &Vec<Type>, name: &string) -> bool {
+    for ty in types {
+        if mentions(ty, name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// What `ty` has where `template` has the parameter `key`.
+fn binding_of(template: &Type, ty: &Type, key: &string) -> Option<Type> {
+    match (template, ty) {
+        (Type::Generic(name), ty) if *name == *key => Some(ty.clone()),
+        (Type::Struct(_, a), Type::Struct(_, b)) | (Type::Enum(_, a), Type::Enum(_, b)) => first_binding(a, b, key),
+        (Type::Tuple(a), Type::Tuple(b)) | (Type::Array(a), Type::Array(b)) => first_binding(a, b, key),
+        (Type::Slice(a), Type::Slice(b)) => binding_of(a, b, key),
+        (Type::Borrow { ty: a, .. }, Type::Borrow { ty: b, .. }) => binding_of(a, b, key),
+        (Type::RawPointer { ty: a, .. }, Type::RawPointer { ty: b, .. }) => binding_of(a, b, key),
+        _ => None,
+    }
+}
+
+fn first_binding(templates: &Vec<Type>, types: &Vec<Type>, key: &string) -> Option<Type> {
+    for index in 0..templates.len() {
+        if let Some(ty) = types.get(index) {
+            let found = binding_of(&templates[index], ty, key);
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}

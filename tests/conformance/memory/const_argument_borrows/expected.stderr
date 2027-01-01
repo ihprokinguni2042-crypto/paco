@@ -1,0 +1,21 @@
+error[PACO-E0503] input.paco:11:66: cannot move a field out of `r`: its type has a `drop` method (moving out of a borrow, an index or a capture is `PACO-E0504`)
+error[PACO-E0602] input.paco:14:3: borrow of local `s` is stored in `h`, which outlives it; `s` is dropped at the end of this scope
+  note at input.paco:14:31: `s` is dropped here
+error[PACO-E0606] input.paco:17:71: cannot move `s` while it is borrowed
+  note at input.paco:17:57: first borrow is here
+  note at input.paco:17:84: the `drop` of `g` runs here and may use the borrow
+error[PACO-E0606] input.paco:18:90: cannot move `s` while it is borrowed
+  note at input.paco:18:72: first borrow is here
+  note at input.paco:18:103: the `drop` of `p` runs here and may use the borrow
+error[PACO-E0601] input.paco:19:77: borrow of local `s` cannot outlive its owner
+  note at input.paco:19:81: `s` is dropped here
+error[PACO-E0601] input.paco:20:51: borrow of local `s` cannot outlive its owner
+  note at input.paco:20:65: `s` is dropped here
+error[PACO-E0501] input.paco:21:64: use of moved value `w`
+  note at input.paco:21:55: value moved here
+error[PACO-E0602] input.paco:22:55: borrow of local `s` is stored in `v`, which outlives it; `s` is dropped at the end of this scope
+  note at input.paco:22:100: `s` is dropped here
+error[PACO-E0504] input.paco:23:46: cannot move out of `r.name`: it is behind a borrow; borrow it or `clone()` it
+  note: `&r.name` borrows it and `r.name.clone()` copies it
+  fix (review): use `r.name.clone()`
+

@@ -1,7 +1,7 @@
 error[PACO-E0330] input.paco:5:11: cannot cast i64 to char: only a `u8` converts to `char`
-  note: convert to `u8` first if the value fits: `x as u8 as char`
+  note: `char::from_u32(x as u32)` gives an `Option<char>`; what fits in a `u8` is `x as u8 as char`
 error[PACO-E0330] input.paco:6:11: cannot cast u32 to char: only a `u8` converts to `char`
-  note: convert to `u8` first if the value fits: `x as u8 as char`
+  note: `char::from_u32(x as u32)` gives an `Option<char>`; what fits in a `u8` is `x as u8 as char`
 error[PACO-E0330] input.paco:7:11: cannot cast float to char: only a `u8` converts to `char`
-  note: convert to `u8` first if the value fits: `x as u8 as char`
+  note: `char::from_u32(x as u32)` gives an `Option<char>`; what fits in a `u8` is `x as u8 as char`
 

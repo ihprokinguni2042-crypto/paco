@@ -9,9 +9,10 @@
 //! of the value behind each borrowed parameter.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use paco_span::Span;
-use paco_types::{FloatWidth, IntWidth, Type};
+use paco_types::{Dim, FloatWidth, IntWidth, Type};
 
 use super::activity::{
     self, Activity, Callees, Summary, TAPE_LOCAL, base_local, call_arg_roots, is_tape_call, operand_place, ref_targets,
@@ -19,11 +20,13 @@ use super::activity::{
 };
 use super::builder::{Builder, copy, float, int};
 use super::types::{Leaf, LeafKind, Path, Proj, Types, project, strip_borrow};
-use super::{AdError, Externs, Host, display_function, map_operand, map_place, param_types};
+use super::{AdError, Externs, Host, Method, display_function, map_operand, map_place, param_types};
 use crate::TypeLayouts;
 use crate::body::{
-    BasicBlockId, BinOp, Body, Constant, Local, LocalDecl, MathOp, Operand, Place, Rvalue, Statement, Terminator, UnOp,
+    BasicBlockId, BinOp, Body, Constant, Local, LocalDecl, MathOp, Operand, Place, Rvalue, Signature, Statement,
+    Terminator, UnOp,
 };
+use crate::dims;
 use crate::lower::PANIC_SYMBOL;
 
 fn mask_suffix(mask: &[bool]) -> String {
@@ -268,11 +271,12 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
             let output = job.generate();
             self.errors.extend(output.errors);
             pending.extend(output.requests);
-            if let Some((primal, pullback)) = output.bodies {
-                self.add_body(primal_name(&name, &mask), primal);
-                self.add_body(pullback_name(&name, &mask), pullback);
-            }
             self.absorb_host_bodies();
+            if let Some((primal, pullback)) = output.bodies {
+                for (name, body) in [(primal_name(&name, &mask), primal), (pullback_name(&name, &mask), pullback)] {
+                    self.add_body(name, body);
+                }
+            }
         }
         self.errors.len() == before
     }
@@ -307,36 +311,20 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
             builder.call(&primal_name(target, mask), primal_args, Some(Place::Local(output)));
         }
         let param_tys = param_types(&callee);
-        let mut adjoints: Vec<Vec<(Leaf, Local, Option<Local>)>> = Vec::new();
+        let mut adjoints: Vec<Vec<(Leaf, Slot)>> = Vec::new();
         let mut pointers = Vec::new();
         let mut saved_heap = Vec::new();
         for (index, (arg, param_ty)) in args.iter().zip(&param_tys).enumerate() {
-            let mut slots = Vec::new();
             if !mask.get(index).copied().unwrap_or(false) {
-                adjoints.push(slots);
+                adjoints.push(Vec::new());
                 continue;
             }
             let pointee = strip_borrow(param_ty).clone();
-            for leaf in self.types.leaves(&pointee) {
-                match &leaf.kind {
-                    LeafKind::Float(width) => {
-                        let slot = builder.temp(Type::Float(*width), Rvalue::Use(float(0.0, *width)));
-                        pointers.push(reference(&mut builder, Place::Local(slot), Type::Float(*width)));
-                        slots.push((leaf.clone(), slot, None));
-                    }
-                    LeafKind::Opaque { tangent, .. } => {
-                        let value = builder.local(tangent.clone());
-                        let set = builder.temp(Type::Bool, Rvalue::Use(Operand::Constant(Constant::Bool(false))));
-                        pointers.push(reference(&mut builder, Place::Local(value), tangent.clone()));
-                        pointers.push(reference(&mut builder, Place::Local(set), Type::Bool));
-                        slots.push((leaf.clone(), value, Some(set)));
-                    }
-                }
-            }
+            let slots = zero_slots(&mut builder, self.types.leaves(&pointee), &mut pointers);
             if unit && matches!(param_ty, Type::Borrow { mutable: true, .. }) {
-                for (leaf, slot, _) in &slots {
-                    if let LeafKind::Float(width) = leaf.kind {
-                        builder.assign(Place::Local(*slot), Rvalue::Use(float(1.0, width)));
+                for (_, slot) in &slots {
+                    if let Slot::Float(slot, width) = *slot {
+                        builder.assign(Place::Local(slot), Rvalue::Use(float(1.0, width)));
                     }
                 }
                 let value = pointee_operand(arg, &builder.body);
@@ -361,6 +349,8 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
         }
         pullback_args.extend(pointers);
         builder.call(&pullback_name(target, mask), pullback_args, None);
+        let signature = signature(&callee);
+        let names = Names::of_call(&signature, &args);
         let mut gradients = Vec::new();
         for (index, (arg, param_ty)) in args.iter().zip(&param_tys).enumerate() {
             if !mask.get(index).copied().unwrap_or(false) {
@@ -368,7 +358,13 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
             }
             let pointee = strip_borrow(param_ty).clone();
             let primal = pointee_operand(arg, &builder.body);
-            gradients.push(self.gradient(&mut builder, tape, primal, &pointee, &adjoints[index]));
+            gradients.push(match adjoints[index].as_slice() {
+                [(Leaf { path, .. }, Slot::Opaque(adjoint))] if path.is_empty() => {
+                    let named = strip_borrow(&signature.params[index]);
+                    self.opaque_gradient(&mut builder, primal, &pointee, *adjoint, (&names, named))
+                }
+                slots => self.gradient(&mut builder, tape, primal, &pointee, slots),
+            });
         }
         for (place, saved) in saved_heap {
             builder.assign(place, Rvalue::Use(Operand::Move(Place::Local(saved))));
@@ -414,45 +410,53 @@ impl<'l, 'a, 'h> Program<'l, 'a, 'h> {
         }
     }
 
+    /// The gradient of the input whose value is `primal` and whose `Tangent`
+    /// is another type: its adjoint, or `zero_tangent` when none reached it.
+    /// `named` is its type with names for its dimensions, and their values.
+    fn opaque_gradient(
+        &mut self,
+        builder: &mut Builder,
+        primal: Operand,
+        ty: &Type,
+        adjoint: Opaque,
+        (names, named): (&Names, &Type),
+    ) -> Local {
+        let result = builder.local(builder.ty(adjoint.value).clone());
+        let zero = self.host.method(named, "zero_tangent");
+        builder.if_else(
+            copy(adjoint.set),
+            |builder| builder.assign(Place::Local(result), Rvalue::Use(Operand::Move(Place::Local(adjoint.value)))),
+            |builder| {
+                let value = builder.temp(ty.clone(), deep_copy(primal));
+                let pointer = reference(builder, Place::Local(value), ty.clone());
+                match zero {
+                    Some(zero) => call_method(builder, &zero, names, vec![pointer], result),
+                    None => builder.finish(Terminator::Unreachable),
+                }
+            },
+        );
+        result
+    }
+
     /// The gradient of the input whose value is `primal`: its leaves'
     /// adjoints written into a copy of it, heap elements copied from their
-    /// shadows, or its opaque adjoint.
+    /// shadows.
     fn gradient(
         &mut self,
         builder: &mut Builder,
         tape: Local,
         primal: Operand,
         ty: &Type,
-        slots: &[(Leaf, Local, Option<Local>)],
+        slots: &[(Leaf, Slot)],
     ) -> Local {
-        if let [(Leaf { path, kind: LeafKind::Float(_) }, slot, _)] = slots
+        if let [(Leaf { path, .. }, Slot::Float(slot, _))] = slots
             && path.is_empty()
         {
             return *slot;
         }
-        if let [(Leaf { path, kind: LeafKind::Opaque { primal: primal_ty, tangent } }, value, Some(set))] = slots
-            && path.is_empty()
-        {
-            let result = builder.local(tangent.clone());
-            let zero = self.host.method(primal_ty, "zero_tangent");
-            let (value, set) = (*value, *set);
-            builder.if_else(
-                copy(set),
-                |builder| builder.assign(Place::Local(result), Rvalue::Use(Operand::Move(Place::Local(value)))),
-                |builder| {
-                    let value = builder.temp(primal_ty.clone(), deep_copy(primal.clone()));
-                    let pointer = reference(builder, Place::Local(value), primal_ty.clone());
-                    match zero {
-                        Some(zero) => builder.call(&zero, vec![pointer], Some(Place::Local(result))),
-                        None => builder.finish(Terminator::Unreachable),
-                    }
-                },
-            );
-            return result;
-        }
         let result = builder.temp(ty.clone(), deep_copy(primal.clone()));
-        for (leaf, slot, _) in slots {
-            if let LeafKind::Float(_) = leaf.kind {
+        for (leaf, slot) in slots {
+            if let Slot::Float(slot, _) = slot {
                 builder.assign(project(Place::Local(result), &leaf.path), Rvalue::Use(copy(*slot)));
             }
         }
@@ -515,11 +519,16 @@ fn reference(builder: &mut Builder, place: Place, ty: Type) -> Operand {
 fn shadow_of(builder: &mut Builder, tape: Local, place: Place, elem: &Type, types: &Types<'_, '_>) -> Local {
     let slice_ty = Type::Slice(Box::new(elem.clone()));
     let shadow = builder.local(slice_ty.clone());
-    let primal = reference(builder, place, slice_ty.clone());
-    let out = reference(builder, Place::Local(shadow), slice_ty);
+    let primal = reference(builder, place, slice_ty);
+    find_shadow(builder, tape, primal, shadow, elem, types);
+    shadow
+}
+
+/// Puts in `shadow` the adjoint slice of the slice that `primal` points to.
+fn find_shadow(builder: &mut Builder, tape: Local, primal: Operand, shadow: Local, elem: &Type, types: &Types<'_, '_>) {
+    let out = reference(builder, Place::Local(shadow), Type::Slice(Box::new(elem.clone())));
     let size = types.layouts.size_of(elem) as i64;
     builder.call("paco_ad_shadow", vec![copy(tape), primal, int(size), out], None);
-    shadow
 }
 
 pub(super) fn place_type(body: &Body, place: &Place, types: &Types<'_, '_>) -> Type {
@@ -561,21 +570,24 @@ const START: i128 = -1;
 #[derive(Clone, Debug)]
 enum CallKind {
     Plain,
-    Nested {
-        target: String,
-        mask: Vec<bool>,
-    },
-    Custom {
-        derivative: String,
-        pullback: String,
-        result: Type,
-        residual: Type,
-        gradients: Box<Type>,
-        params: Vec<Type>,
-    },
+    Nested { target: String, mask: Vec<bool> },
+    Custom(Rc<Custom>),
     PushFloat(FloatWidth),
     PopFloat(FloatWidth),
     TapeFree,
+}
+
+/// A call of a function with a `#[derivative]`.
+#[derive(Debug)]
+struct Custom {
+    derivative: String,
+    pullback: Method,
+    result: Type,
+    residual: Type,
+    gradients: Type,
+    params: Vec<Type>,
+    /// The derivative's, whose hidden arguments are the call's.
+    signature: Signature,
 }
 
 struct Output {
@@ -584,11 +596,193 @@ struct Output {
     requests: Vec<(String, Vec<bool>, Chain)>,
 }
 
-/// An adjoint slot: a float, or an opaque tangent and whether it is set.
+/// An adjoint slot: a float, or an opaque tangent.
 #[derive(Clone, Copy, Debug)]
 enum Slot {
     Float(Local, FloatWidth),
-    Opaque(Local, Local),
+    Opaque(Opaque),
+}
+
+/// An opaque tangent, whether it is set, and a tuple with the value of each
+/// dimension of its type, if it has any: its `add` may take them. The tuple has
+/// the fixed ones too, so that a caller with `Slope<3>` and a callee with
+/// `Slope<Dyn>` agree on it.
+#[derive(Clone, Copy, Debug)]
+struct Opaque {
+    value: Local,
+    set: Local,
+    extents: Option<Local>,
+}
+
+impl Opaque {
+    fn new(builder: &mut Builder, tangent: &Type) -> Self {
+        Opaque {
+            value: builder.local(tangent.clone()),
+            set: builder.local(Type::Bool),
+            extents: extents_ty(tangent).map(|ty| builder.local(ty)),
+        }
+    }
+
+    fn unset(builder: &mut Builder, tangent: &Type) -> Self {
+        let slot = Self::new(builder, tangent);
+        builder.assign(Place::Local(slot.set), Rvalue::Use(Operand::Constant(Constant::Bool(false))));
+        slot
+    }
+
+    /// A pointer to each part, as a pullback takes them.
+    fn pointers(self, builder: &mut Builder) -> Vec<Operand> {
+        let parts = [Some(self.value), Some(self.set), self.extents].into_iter().flatten();
+        parts
+            .map(|part| {
+                let ty = builder.ty(part).clone();
+                reference(builder, Place::Local(part), ty)
+            })
+            .collect()
+    }
+}
+
+/// A slot for each of `leaves` with nothing added to it yet. Adds to
+/// `pointers` what a pullback takes for them.
+fn zero_slots(builder: &mut Builder, leaves: Vec<Leaf>, pointers: &mut Vec<Operand>) -> Vec<(Leaf, Slot)> {
+    let mut slots = Vec::new();
+    for leaf in leaves {
+        let slot = match &leaf.kind {
+            LeafKind::Float(width) => {
+                let slot = builder.temp(Type::Float(*width), Rvalue::Use(float(0.0, *width)));
+                pointers.push(reference(builder, Place::Local(slot), Type::Float(*width)));
+                Slot::Float(slot, *width)
+            }
+            LeafKind::Opaque { tangent, .. } => {
+                let slot = Opaque::unset(builder, tangent);
+                pointers.extend(slot.pointers(builder));
+                Slot::Opaque(slot)
+            }
+        };
+        slots.push((leaf, slot));
+    }
+    slots
+}
+
+/// The type of [`Opaque::extents`].
+fn extents_ty(tangent: &Type) -> Option<Type> {
+    let (_, dims) = dims::open(tangent);
+    (!dims.is_empty()).then(|| Type::Tuple(vec![Type::Int(IntWidth::I64); dims.len()]))
+}
+
+/// The field of `extents` with the value of the dimension at `index`.
+fn extent(extents: &Place, index: usize) -> Place {
+    Place::Field { base: Box::new(extents.clone()), field: index.to_string() }
+}
+
+/// The names of some dimensions, with their values.
+struct Names(HashMap<String, Operand>);
+
+impl Names {
+    /// Those that a function with `signature` has in a call with `args`.
+    fn of_call(signature: &Signature, args: &[Operand]) -> Self {
+        Names(signature.hidden.iter().cloned().zip(args.iter().cloned()).collect())
+    }
+
+    /// Those that `dims::open` gives a type, for the value with `extents`.
+    fn of_extents(count: usize, extents: &Place) -> Self {
+        Names((0..count).map(|index| (dims::opened_name(index), Operand::Copy(extent(extents, index)))).collect())
+    }
+
+    /// The value of the dimension `ty`: `-1` when it is a `Dyn` that nothing
+    /// names, or depends on one.
+    fn dimension(&self, builder: &mut Builder, ty: &Type) -> Operand {
+        let expr = match ty {
+            Type::Generic(name) => return self.0.get(name).cloned().unwrap_or(int(-1)),
+            Type::Dim(Dim::Const(expr)) => expr,
+            _ => return int(-1),
+        };
+        if let Some(value) = expr.as_lit() {
+            return int(value);
+        }
+        let Some(values) = expr.names().into_iter().map(|name| self.0.get(name)).collect::<Option<Vec<_>>>() else {
+            return int(-1);
+        };
+        let total = builder.temp(Type::Int(IntWidth::I64), Rvalue::Use(int(-1)));
+        let known = builder.temp(Type::Bool, Rvalue::Use(Operand::Constant(Constant::Bool(true))));
+        for value in values {
+            let is_known = builder.binary(BinOp::Ge, value.clone(), int(0), Type::Bool);
+            builder.assign(Place::Local(known), Rvalue::BinaryOp(BinOp::And, copy(known), copy(is_known)));
+        }
+        builder.when(copy(known), |builder| {
+            let what = expr.to_string();
+            let value = dims::eval_dim(builder, expr, &what, &mut |_, name| self.0[name].clone());
+            builder.assign(Place::Local(total), Rvalue::Use(value));
+        });
+        copy(total)
+    }
+
+    /// The [`Opaque::extents`] of a `tangent`, which is `named` with names.
+    fn extents(&self, builder: &mut Builder, tangent: &Type, named: &Type) -> Option<Local> {
+        let ty = extents_ty(tangent)?;
+        let (open, dims) = dims::open(tangent);
+        let found = dims::bind(&open, named);
+        let fields = dims
+            .iter()
+            .map(|ty| match ty {
+                Type::Generic(name) => found.get(name).map_or(int(-1), |ty| self.dimension(builder, ty)),
+                fixed => self.dimension(builder, fixed),
+            })
+            .collect();
+        Some(builder.temp(ty.clone(), Rvalue::Aggregate { ty, variant: None, fields }))
+    }
+}
+
+/// Calls a method that the gradient needs, with the dimensions that it takes
+/// hidden before `args`.
+fn call_method(builder: &mut Builder, method: &Method, names: &Names, args: Vec<Operand>, into: Local) {
+    let mut all: Vec<Operand> = method.dims.iter().map(|ty| names.dimension(builder, ty)).collect();
+    all.extend(args);
+    builder.call(&method.symbol, all, Some(Place::Local(into)));
+}
+
+/// The `add` of an opaque tangent.
+fn add_method(host: &mut dyn Host, tangent: &Type) -> Option<Method> {
+    host.method(&dims::open(tangent).0, "add")
+}
+
+/// `into.add(from)`, where `pointer` and `extents` are those of `into`. An
+/// extent that only `from` knows becomes one that `into` knows.
+fn sum_opaque(
+    builder: &mut Builder,
+    add: Option<&Method>,
+    (pointer, extents): (Operand, Option<Place>),
+    from: Opaque,
+) -> Local {
+    let tangent = builder.ty(from.value).clone();
+    let sum = builder.local(tangent.clone());
+    let Some(add) = add else {
+        builder.finish(Terminator::Unreachable);
+        let resume = builder.block();
+        builder.switch_to(resume);
+        return sum;
+    };
+    let mut names = Names(HashMap::new());
+    if let (Some(extents), Some(other)) = (extents, from.extents) {
+        let count = dims::open(&tangent).1.len();
+        for index in 0..count {
+            let known = extent(&extents, index);
+            let is_unknown = builder.binary(BinOp::Lt, Operand::Copy(known.clone()), int(0), Type::Bool);
+            builder.when(copy(is_unknown), |builder| {
+                builder.assign(known, Rvalue::Use(Operand::Copy(extent(&Place::Local(other), index))));
+            });
+        }
+        names = Names::of_extents(count, &extents);
+    }
+    call_method(builder, add, &names, vec![pointer, Operand::Move(Place::Local(from.value))], sum);
+    sum
+}
+
+/// `body`'s signature, with names for the dimensions that it takes hidden.
+fn signature(body: &Body) -> Signature {
+    match &body.signature {
+        Some(signature) => signature.as_ref().clone(),
+        None => Signature { hidden: Vec::new(), params: param_types(body), result: body.return_ty.clone() },
+    }
 }
 
 struct Job<'j, 'l, 'a> {
@@ -999,25 +1193,24 @@ impl<'j, 'l, 'a> Job<'j, 'l, 'a> {
         };
         let Type::Tuple(items) = &body.return_ty else { return CallKind::Plain };
         let (result, residual) = (items[0].clone(), items[1].clone());
-        let Some(pullback) = self.host.method(&residual, "pullback") else {
+        let signature = signature(body);
+        let named = match &signature.result {
+            Type::Tuple(items) => items[1].clone(),
+            _ => residual.clone(),
+        };
+        let params = param_types(body);
+        let Some(pullback) = self.host.method(&named, "pullback") else {
             self.error("PACO-E0814", span, format!("`{}` has no `pullback` method", residual.name()));
             return CallKind::Plain;
         };
-        let gradients = match self.callees.index.get(&pullback).map(|&index| &self.callees.bodies[index].1) {
+        let gradients = match self.callees.index.get(&pullback.symbol).map(|&index| &self.callees.bodies[index].1) {
             Some(body) => body.return_ty.clone(),
             None => {
                 self.error("PACO-E0814", span, format!("`{}::pullback` has no body", residual.name()));
                 return CallKind::Plain;
             }
         };
-        CallKind::Custom {
-            derivative,
-            pullback,
-            result,
-            residual,
-            gradients: Box::new(gradients),
-            params: param_types(body),
-        }
+        CallKind::Custom(Rc::new(Custom { derivative, pullback, result, residual, gradients, params, signature }))
     }
 
     /// Locals the pullback reads, which the primal therefore saves.
@@ -1073,10 +1266,12 @@ impl<'j, 'l, 'a> Job<'j, 'l, 'a> {
                 needed.insert(self.root(tape));
             }
             if let Terminator::Call { destination, args, .. } = &block.terminator
-                && let Some(CallKind::Custom { result, .. }) = self.calls.get(&block_index)
+                && let Some(CallKind::Custom(custom)) = self.calls.get(&block_index)
             {
+                let hidden = args.iter().take(custom.signature.hidden.len());
+                needed.extend(hidden.filter_map(operand_place).map(|place| self.root(place)));
                 if let Some(place) = destination
-                    && !matches!(result, Type::Float(_))
+                    && !matches!(custom.result, Type::Float(_))
                 {
                     needed.insert(self.root(place));
                 }
@@ -1253,6 +1448,7 @@ impl<'j, 'l, 'a> Job<'j, 'l, 'a> {
             param_count: param_count + 1,
             extern_c: false,
             generator_params: None,
+            signature: None,
             return_ty: body.return_ty.clone(),
             span: body.span,
             spans: Vec::new(),
@@ -1417,7 +1613,8 @@ impl<'j, 'l, 'a> Job<'j, 'l, 'a> {
                 args.push(copy(tape));
                 finish_call(builder, &primal_name(&callee, &mask), args, destination, next);
             }
-            CallKind::Custom { derivative, result, residual, .. } => {
+            CallKind::Custom(custom) => {
+                let Custom { derivative, result, residual, .. } = custom.as_ref();
                 let pair_ty = Type::Tuple(vec![result.clone(), residual.clone()]);
                 let held = builder.call_value(
                     "paco_ad_hold",
@@ -1425,14 +1622,14 @@ impl<'j, 'l, 'a> Job<'j, 'l, 'a> {
                     ptr_ty(),
                 );
                 let pair = Place::Deref { address: Box::new(copy(held)), ty: pair_ty };
-                builder.call(&derivative, args, Some(pair.clone()));
-                let first = take_field(builder, pair.clone(), "0", &result, self.types.layouts.size_of(&result));
+                builder.call(derivative, args, Some(pair.clone()));
+                let first = take_field(builder, pair.clone(), "0", result, self.types.layouts.size_of(result));
                 if let Some(place) = destination {
                     builder.assign(place, Rvalue::Use(Operand::Move(Place::Local(first))));
                 }
                 let second = Place::Field { base: Box::new(pair), field: "1".to_string() };
-                let size = self.types.layouts.size_of(&residual) as i64;
-                let pointer = reference(builder, second, residual);
+                let size = self.types.layouts.size_of(residual) as i64;
+                let pointer = reference(builder, second, residual.clone());
                 builder.call("paco_ad_push_bytes", vec![copy(tape), pointer, int(size)], None);
                 builder.call("paco_ad_unhold", vec![copy(held)], None);
                 builder.goto(next);
@@ -1564,9 +1761,9 @@ fn ptr_ty() -> Type {
     Type::Borrow { mutable: true, ty: Box::new(Type::Int(IntWidth::I64)) }
 }
 
-/// A leaf of a differentiated parameter and the pointers to the caller's
-/// adjoint of it (a second one, to the "is set" flag, for an opaque leaf).
-type OutputSlot = (Leaf, Local, Option<Local>);
+/// A leaf of a differentiated parameter and the caller's adjoint of it, each
+/// part of which is a pointer.
+type OutputSlot = (Leaf, Slot);
 
 /// The pullback under construction: `Job`'s body replayed backwards.
 struct Pullback {
@@ -1579,6 +1776,9 @@ struct Pullback {
     /// caller's adjoints of them.
     outputs: Vec<(usize, Vec<OutputSlot>)>,
     adjoints: HashMap<(Local, Path), Slot>,
+    /// Per slice whose elements it reaches: the address of the slice that was
+    /// last there, and that slice's shadow.
+    shadows: Vec<(Place, Local, Local)>,
     reversed: Vec<BasicBlockId>,
     exit: BasicBlockId,
 }
@@ -1613,21 +1813,20 @@ impl Pullback {
                             ty: Type::Borrow { mutable: true, ty: Box::new(Type::Float(*width)) },
                             mutable: false,
                         });
-                        slots.push((leaf.clone(), Local(params.len() as u32 - 1), None));
+                        slots.push((leaf.clone(), Slot::Float(Local(params.len() as u32 - 1), *width)));
                     }
                     LeafKind::Opaque { tangent, .. } => {
-                        params.push(LocalDecl {
-                            name: None,
-                            ty: Type::Borrow { mutable: true, ty: Box::new(tangent.clone()) },
-                            mutable: false,
-                        });
-                        let value = Local(params.len() as u32 - 1);
-                        params.push(LocalDecl {
-                            name: None,
-                            ty: Type::Borrow { mutable: true, ty: Box::new(Type::Bool) },
-                            mutable: false,
-                        });
-                        slots.push((leaf.clone(), value, Some(Local(params.len() as u32 - 1))));
+                        let mut pointer = |ty: Type| {
+                            let ty = Type::Borrow { mutable: true, ty: Box::new(ty) };
+                            params.push(LocalDecl { name: None, ty, mutable: false });
+                            Local(params.len() as u32 - 1)
+                        };
+                        let slot = Opaque {
+                            value: pointer(tangent.clone()),
+                            set: pointer(Type::Bool),
+                            extents: extents_ty(tangent).map(pointer),
+                        };
+                        slots.push((leaf.clone(), Slot::Opaque(slot)));
                     }
                 }
             }
@@ -1653,6 +1852,7 @@ impl Pullback {
             param_count,
             extern_c: false,
             generator_params: None,
+            signature: None,
             return_ty: Type::Unit,
             span: body.span,
             spans: Vec::new(),
@@ -1661,7 +1861,17 @@ impl Pullback {
         let reversed = (0..body.blocks.len()).map(|_| builder.block()).collect();
         let exit = builder.block();
         let _ = entry;
-        Pullback { builder, tape: Local(0), offset, seeds, outputs, adjoints: HashMap::new(), reversed, exit }
+        Pullback {
+            builder,
+            tape: Local(0),
+            offset,
+            seeds,
+            outputs,
+            adjoints: HashMap::new(),
+            shadows: Vec::new(),
+            reversed,
+            exit,
+        }
     }
 
     fn local(&self, local: Local) -> Local {
@@ -1725,9 +1935,7 @@ impl Pullback {
         }
         let slot = match kind {
             LeafKind::Float(width) => Slot::Float(self.builder.local(Type::Float(*width)), *width),
-            LeafKind::Opaque { tangent, .. } => {
-                Slot::Opaque(self.builder.local(tangent.clone()), self.builder.local(Type::Bool))
-            }
+            LeafKind::Opaque { tangent, .. } => Slot::Opaque(Opaque::new(&mut self.builder, tangent)),
         };
         self.adjoints.insert((root, path.clone()), slot);
         slot
@@ -1756,6 +1964,29 @@ impl Pullback {
             out.push((leaf.path.clone(), leaf.kind.clone(), adj));
         }
         out
+    }
+
+    /// `shadow_of`, for one element: it asks the runtime only when the slice at
+    /// `place` isn't the one the last element came from, since a loop comes here
+    /// at each turn. A shadow stays where it is until the tape ends.
+    fn element_shadow(&mut self, place: Place, elem: &Type, types: &Types<'_, '_>) -> Local {
+        let slice_ty = Type::Slice(Box::new(elem.clone()));
+        let address = Type::Int(IntWidth::I64);
+        let known = self.shadows.iter().find(|(known, ..)| *known == place).map(|(_, last, shadow)| (*last, *shadow));
+        let (last, shadow) = known.unwrap_or_else(|| {
+            let (last, shadow) = (self.builder.local(address.clone()), self.builder.local(slice_ty.clone()));
+            self.shadows.push((place.clone(), last, shadow));
+            (last, shadow)
+        });
+        let primal = reference(&mut self.builder, place, slice_ty);
+        let data = self.builder.call_value("slice_as_ptr", vec![primal.clone()], address);
+        let moved = self.builder.binary(BinOp::Ne, copy(data), copy(last), Type::Bool);
+        let tape = self.tape;
+        self.builder.when(copy(moved), |builder| {
+            find_shadow(builder, tape, primal, shadow, elem, types);
+            builder.assign(Place::Local(last), Rvalue::Use(copy(data)));
+        });
+        shadow
     }
 
     fn pullback_type(&self, job: &Job<'_, '_, '_>, place: &Place) -> Type {
@@ -1788,7 +2019,7 @@ impl Pullback {
                         Type::Slice(elem) => (**elem).clone(),
                         _ => Type::Unknown,
                     };
-                    let shadow = shadow_of(&mut self.builder, self.tape, *base, &elem, job.types);
+                    let shadow = self.element_shadow(*base, &elem, job.types);
                     return (HeapBase::Element(Place::Index { base: Box::new(Place::Local(shadow)), index }), path);
                 }
                 Place::Deref { .. } => {
@@ -1824,14 +2055,12 @@ impl Pullback {
                     self.builder.assign(place, Rvalue::Use(float(0.0, width)));
                     out.push((path, Taken::Float(value, width)));
                 }
-                (LeafKind::Opaque { tangent, .. }, AdjPlace::Slot(Slot::Opaque(value, set))) => {
-                    let taken = self.builder.local(tangent.clone());
-                    let flag = self.builder.temp(Type::Bool, Rvalue::Use(copy(set)));
-                    self.builder.when(copy(set), |builder| {
-                        builder.assign(Place::Local(taken), Rvalue::Use(Operand::Move(Place::Local(value))));
-                    });
-                    self.builder.assign(Place::Local(set), Rvalue::Use(Operand::Constant(Constant::Bool(false))));
-                    out.push((path, Taken::Opaque(taken, flag, tangent)));
+                (LeafKind::Opaque { tangent, .. }, AdjPlace::Slot(Slot::Opaque(slot))) => {
+                    let taken = Opaque::new(&mut self.builder, &tangent);
+                    self.builder.assign(Place::Local(taken.set), Rvalue::Use(copy(slot.set)));
+                    self.builder.when(copy(slot.set), |builder| move_opaque(builder, slot, taken));
+                    self.builder.assign(Place::Local(slot.set), Rvalue::Use(Operand::Constant(Constant::Bool(false))));
+                    out.push((path, Taken::Opaque(taken)));
                 }
                 _ => {}
             }
@@ -1840,34 +2069,21 @@ impl Pullback {
     }
 
     /// Adds a taken opaque adjoint into `target`'s opaque slot.
-    fn add_opaque(&mut self, job: &mut Job<'_, '_, '_>, target: Slot, value: Local, flag: Local, tangent: &Type) {
-        let Slot::Opaque(slot, set) = target else { return };
-        let add = job.host.method(tangent, "add");
-        let tangent = tangent.clone();
-        self.builder.when(copy(flag), |builder| {
+    fn add_opaque(&mut self, job: &mut Job<'_, '_, '_>, target: Slot, taken: Opaque) {
+        let Slot::Opaque(slot) = target else { return };
+        let tangent = self.builder.ty(slot.value).clone();
+        let add = add_method(job.host, &tangent);
+        self.builder.when(copy(taken.set), |builder| {
             builder.if_else(
-                copy(set),
+                copy(slot.set),
                 |builder| {
-                    let pointer = reference(builder, Place::Local(slot), tangent.clone());
-                    let sum = builder.local(tangent.clone());
-                    match &add {
-                        Some(add) => builder.call(
-                            add,
-                            vec![pointer, Operand::Move(Place::Local(value))],
-                            Some(Place::Local(sum)),
-                        ),
-                        None => builder.finish(Terminator::Unreachable),
-                    }
-                    if builder.is_open() {
-                        builder.assign(Place::Local(slot), Rvalue::Use(Operand::Move(Place::Local(sum))));
-                    } else {
-                        let resume = builder.block();
-                        builder.switch_to(resume);
-                    }
+                    let pointer = reference(builder, Place::Local(slot.value), tangent);
+                    let sum = sum_opaque(builder, add.as_ref(), (pointer, slot.extents.map(Place::Local)), taken);
+                    builder.assign(Place::Local(slot.value), Rvalue::Use(Operand::Move(Place::Local(sum))));
                 },
                 |builder| {
-                    builder.assign(Place::Local(slot), Rvalue::Use(Operand::Move(Place::Local(value))));
-                    builder.assign(Place::Local(set), Rvalue::Use(Operand::Constant(Constant::Bool(true))));
+                    move_opaque(builder, taken, slot);
+                    builder.assign(Place::Local(slot.set), Rvalue::Use(Operand::Constant(Constant::Bool(true))));
                 },
             );
         });
@@ -1880,9 +2096,9 @@ impl Pullback {
             let Some((_, _, target)) = targets.iter().find(|(target_path, ..)| target_path == path) else { continue };
             match value {
                 Taken::Float(local, width) => self.add(target, *width, copy(*local)),
-                Taken::Opaque(local, flag, tangent) => {
+                Taken::Opaque(taken) => {
                     if let AdjPlace::Slot(slot) = target {
-                        self.add_opaque(job, *slot, *local, *flag, tangent);
+                        self.add_opaque(job, *slot, *taken);
                     }
                 }
             }
@@ -2293,17 +2509,7 @@ impl Pullback {
                 );
             }
             CallKind::Nested { target: callee, mask } => self.reverse_nested(job, &callee, &mask, args, &taken),
-            CallKind::Custom { pullback, residual, gradients, params, result, .. } => self.reverse_custom(
-                job,
-                &pullback,
-                &residual,
-                &gradients,
-                &params,
-                &result,
-                args,
-                dest_target.as_ref(),
-                &taken,
-            ),
+            CallKind::Custom(custom) => self.reverse_custom(job, &custom, args, dest_target.as_ref(), &taken),
         }
         self.restore(job, &saves);
     }
@@ -2361,15 +2567,12 @@ impl Pullback {
                         let scratch = self.builder.temp(Type::Float(*width), Rvalue::Use(float(0.0, *width)));
                         call_args.push(reference(&mut self.builder, Place::Local(scratch), Type::Float(*width)));
                     }
-                    (LeafKind::Opaque { tangent, .. }, Some(AdjPlace::Slot(Slot::Opaque(value, set)))) => {
-                        call_args.push(reference(&mut self.builder, Place::Local(value), tangent.clone()));
-                        call_args.push(reference(&mut self.builder, Place::Local(set), Type::Bool));
+                    (LeafKind::Opaque { .. }, Some(AdjPlace::Slot(Slot::Opaque(slot)))) => {
+                        call_args.extend(slot.pointers(&mut self.builder));
                     }
                     (LeafKind::Opaque { tangent, .. }, _) => {
-                        let value = self.builder.local(tangent.clone());
-                        let set = self.builder.temp(Type::Bool, Rvalue::Use(Operand::Constant(Constant::Bool(false))));
-                        call_args.push(reference(&mut self.builder, Place::Local(value), tangent.clone()));
-                        call_args.push(reference(&mut self.builder, Place::Local(set), Type::Bool));
+                        let scratch = Opaque::unset(&mut self.builder, tangent);
+                        call_args.extend(scratch.pointers(&mut self.builder));
                     }
                 }
             }
@@ -2377,19 +2580,18 @@ impl Pullback {
         self.builder.call(&pullback_name(callee, mask), call_args, None);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reverse_custom(
         &mut self,
         job: &mut Job<'_, '_, '_>,
-        pullback: &str,
-        residual: &Type,
-        gradients: &Type,
-        params: &[Type],
-        result: &Type,
+        custom: &Custom,
         args: &[Operand],
         dest: Option<&Place>,
         taken: &[(Path, Taken)],
     ) {
+        let Custom { pullback, result, residual, gradients, params, signature, .. } = custom;
+        let hidden: Vec<Operand> =
+            args.iter().take(signature.hidden.len()).map(|operand| self.operand(job, operand)).collect();
+        let names = Names::of_call(signature, &hidden);
         let saved = self.builder.local(residual.clone());
         let size = job.types.layouts.size_of(residual) as i64;
         let pointer = reference(&mut self.builder, Place::Local(saved), residual.clone());
@@ -2399,14 +2601,20 @@ impl Pullback {
                 [(_, Taken::Float(value, _))] => copy(*value),
                 _ => float(0.0, *width),
             },
-            (other, Some(dest)) => Operand::Move(Place::Local(self.tangent_of(job, dest, other, taken))),
+            (other, Some(dest)) => {
+                let named = match &signature.result {
+                    Type::Tuple(items) => &items[0],
+                    _ => other,
+                };
+                Operand::Move(Place::Local(self.tangent_of(job, dest, other, (&names, named), taken)))
+            }
             (other, None) => {
                 let seed = self.builder.temp(other.clone(), Rvalue::Use(Operand::Constant(Constant::Unit)));
                 copy(seed)
             }
         };
-        let grads =
-            self.builder.call_value(pullback, vec![Operand::Move(Place::Local(saved)), seed], gradients.clone());
+        let grads = self.builder.local(gradients.clone());
+        call_method(&mut self.builder, pullback, &names, vec![Operand::Move(Place::Local(saved)), seed], grads);
         let differentiable: Vec<usize> =
             params.iter().enumerate().filter(|(_, ty)| job.types.can_be_active(ty)).map(|(index, _)| index).collect();
         for (position, &index) in differentiable.iter().enumerate() {
@@ -2424,7 +2632,7 @@ impl Pullback {
             };
             let target = self.place(job, &pointee);
             let param_ty = strip_borrow(&params[index]).clone();
-            self.scatter(job, &target, gradient, &param_ty);
+            self.scatter(job, &target, gradient, &param_ty, (&names, strip_borrow(&signature.params[index])));
         }
         self.builder.push(Statement::Drop(Place::Local(grads)));
     }
@@ -2432,28 +2640,34 @@ impl Pullback {
     /// The adjoint of the value at the pullback place `place` (of type `ty`)
     /// as a `ty::Tangent` value: the taken leaves written into a copy of the
     /// value, with its slices' shadows moved in; or the opaque adjoint, or
-    /// `zero_tangent` when there is none.
-    fn tangent_of(&mut self, job: &mut Job<'_, '_, '_>, place: &Place, ty: &Type, taken: &[(Path, Taken)]) -> Local {
+    /// `zero_tangent` when there is none. `named` is `ty` with names for its
+    /// dimensions, and their values.
+    fn tangent_of(
+        &mut self,
+        job: &mut Job<'_, '_, '_>,
+        place: &Place,
+        ty: &Type,
+        (names, named): (&Names, &Type),
+        taken: &[(Path, Taken)],
+    ) -> Local {
         if let Some(tangent) = job.types.opaque_tangent(ty) {
             let result = self.builder.local(tangent.clone());
-            let zero = job.host.method(ty, "zero_tangent");
-            let (value, flag) = match taken {
-                [(_, Taken::Opaque(value, flag, _))] => (Some(*value), Some(*flag)),
-                _ => (None, None),
-            };
+            let zero = job.host.method(named, "zero_tangent");
             let pointer = reference(&mut self.builder, place.clone(), ty.clone());
             let make_zero = |builder: &mut Builder| match &zero {
-                Some(zero) => builder.call(zero, vec![pointer.clone()], Some(Place::Local(result))),
+                Some(zero) => call_method(builder, zero, names, vec![pointer.clone()], result),
                 None => {
                     builder.finish(Terminator::Unreachable);
                     let resume = builder.block();
                     builder.switch_to(resume);
                 }
             };
-            match (value, flag) {
-                (Some(value), Some(flag)) => self.builder.if_else(
-                    copy(flag),
-                    |builder| builder.assign(Place::Local(result), Rvalue::Use(Operand::Move(Place::Local(value)))),
+            match taken {
+                [(_, Taken::Opaque(taken))] => self.builder.if_else(
+                    copy(taken.set),
+                    |builder| {
+                        builder.assign(Place::Local(result), Rvalue::Use(Operand::Move(Place::Local(taken.value))))
+                    },
                     make_zero,
                 ),
                 _ => make_zero(&mut self.builder),
@@ -2494,17 +2708,27 @@ impl Pullback {
     }
 
     /// Adds the gradient value at `gradient` (of `ty`'s tangent) into the
-    /// adjoints of the pullback place `target`.
-    fn scatter(&mut self, job: &mut Job<'_, '_, '_>, target: &Place, gradient: Place, ty: &Type) {
+    /// adjoints of the pullback place `target`. `named` is `ty` with names for
+    /// its dimensions, and their values.
+    fn scatter(
+        &mut self,
+        job: &mut Job<'_, '_, '_>,
+        target: &Place,
+        gradient: Place,
+        ty: &Type,
+        (names, named): (&Names, &Type),
+    ) {
         let targets = self.adjoint_places(job, target);
         for (path, kind, adj) in targets {
             match kind {
                 LeafKind::Float(width) => self.add(&adj, width, Operand::Copy(project(gradient.clone(), &path))),
                 LeafKind::Opaque { tangent, .. } => {
+                    let named = job.types.opaque_tangent(&job.types.path_type(named, &path));
                     let value = self.builder.temp(tangent.clone(), Rvalue::Clone(project(gradient.clone(), &path)));
-                    let flag = self.builder.temp(Type::Bool, Rvalue::Use(Operand::Constant(Constant::Bool(true))));
+                    let set = self.builder.temp(Type::Bool, Rvalue::Use(Operand::Constant(Constant::Bool(true))));
+                    let extents = names.extents(&mut self.builder, &tangent, named.as_ref().unwrap_or(&tangent));
                     if let AdjPlace::Slot(slot) = adj {
-                        self.add_opaque(job, slot, value, flag, &tangent);
+                        self.add_opaque(job, slot, Opaque { value, set, extents });
                     }
                 }
             }
@@ -2559,13 +2783,13 @@ impl Pullback {
             }
             let place = Place::Local(self.local(Local(index as u32)));
             let targets = self.adjoint_places(job, &place);
-            for (leaf, pointer, _) in &slots {
-                if let LeafKind::Float(width) = leaf.kind
+            for (leaf, slot) in &slots {
+                if let Slot::Float(pointer, width) = slot
                     && let Some((_, _, adj)) = targets.iter().find(|(path, ..)| *path == leaf.path)
                 {
-                    let incoming = Place::Deref { address: Box::new(copy(*pointer)), ty: Type::Float(width) };
-                    self.add(adj, width, Operand::Copy(incoming.clone()));
-                    self.builder.assign(incoming, Rvalue::Use(float(0.0, width)));
+                    let incoming = Place::Deref { address: Box::new(copy(*pointer)), ty: Type::Float(*width) };
+                    self.add(adj, *width, Operand::Copy(incoming.clone()));
+                    self.builder.assign(incoming, Rvalue::Use(float(0.0, *width)));
                 }
             }
         }
@@ -2615,15 +2839,18 @@ impl Pullback {
         self.builder.switch_to(BasicBlockId(0));
         let mut slots: Vec<Slot> = self.adjoints.values().copied().collect();
         slots.sort_by_key(|slot| match slot {
-            Slot::Float(local, _) | Slot::Opaque(local, _) => local.0,
+            Slot::Float(local, _) | Slot::Opaque(Opaque { value: local, .. }) => local.0,
         });
         for slot in slots {
             match slot {
                 Slot::Float(local, width) => self.builder.assign(Place::Local(local), Rvalue::Use(float(0.0, width))),
-                Slot::Opaque(_, set) => {
+                Slot::Opaque(Opaque { set, .. }) => {
                     self.builder.assign(Place::Local(set), Rvalue::Use(Operand::Constant(Constant::Bool(false))))
                 }
             }
+        }
+        for (_, last, _) in &self.shadows {
+            self.builder.assign(Place::Local(*last), Rvalue::Use(int(0)));
         }
         self.builder.goto(start);
     }
@@ -2634,10 +2861,10 @@ impl Pullback {
         for (index, slots) in self.outputs.clone() {
             let place = Place::Local(self.local(Local(index as u32)));
             let targets = self.adjoint_places(job, &place);
-            for (leaf, pointer, set_pointer) in &slots {
+            for (leaf, caller) in &slots {
                 let Some((_, _, adj)) = targets.iter().find(|(path, ..)| *path == leaf.path).cloned() else { continue };
-                match (&leaf.kind, adj, set_pointer) {
-                    (LeafKind::Float(width), AdjPlace::Slot(Slot::Float(local, _)), _) => {
+                match (caller, adj) {
+                    (Slot::Float(pointer, width), AdjPlace::Slot(Slot::Float(local, _))) => {
                         let outgoing = Place::Deref { address: Box::new(copy(*pointer)), ty: Type::Float(*width) };
                         let sum = self.builder.binary(
                             BinOp::Add,
@@ -2647,17 +2874,18 @@ impl Pullback {
                         );
                         self.builder.assign(outgoing, Rvalue::Use(copy(sum)));
                     }
-                    (LeafKind::Opaque { tangent, .. }, AdjPlace::Slot(Slot::Opaque(value, set)), Some(set_pointer)) => {
-                        let add = job.host.method(tangent, "add");
+                    (Slot::Opaque(caller), AdjPlace::Slot(Slot::Opaque(slot))) => {
+                        let tangent = self.builder.ty(slot.value);
+                        let add = add_method(job.host, tangent);
                         let size = job.types.layouts.size_of(tangent);
-                        give_opaque(&mut self.builder, (*pointer, *set_pointer), (value, set), tangent, add, size);
+                        give_opaque(&mut self.builder, *caller, slot, add.as_ref(), size);
                     }
                     _ => {}
                 }
             }
         }
         for slot in self.adjoints.values().copied().collect::<Vec<_>>() {
-            if let Slot::Opaque(value, set) = slot {
+            if let Slot::Opaque(Opaque { value, set, .. }) = slot {
                 let ty = self.builder.ty(value).clone();
                 self.builder.when(copy(set), |builder| {
                     let owned = builder.temp(ty, Rvalue::Use(Operand::Move(Place::Local(value))));
@@ -2669,44 +2897,39 @@ impl Pullback {
     }
 }
 
-/// Adds the opaque adjoint `(value, set)` into the caller's slot behind
-/// `(pointer, set_pointer)`, handing over ownership of `value`.
-/// `caller` and `slot` are `(value, is set)` pairs: pointers into the
-/// caller for the first, locals for the second.
-fn give_opaque(
-    builder: &mut Builder,
-    caller: (Local, Local),
-    slot: (Local, Local),
-    tangent: &Type,
-    add: Option<String>,
-    size: u64,
-) {
-    let (pointer, set_pointer) = caller;
-    let (value, set) = slot;
-    let caller_value = Place::Deref { address: Box::new(copy(pointer)), ty: tangent.clone() };
-    let caller_set = Place::Deref { address: Box::new(copy(set_pointer)), ty: Type::Bool };
-    let tangent = tangent.clone();
-    builder.when(copy(set), |builder| {
+/// Moves a tangent that is set from `from` to `to`, with its extents.
+fn move_opaque(builder: &mut Builder, from: Opaque, to: Opaque) {
+    builder.assign(Place::Local(to.value), Rvalue::Use(Operand::Move(Place::Local(from.value))));
+    if let (Some(from), Some(to)) = (from.extents, to.extents) {
+        builder.assign(Place::Local(to), Rvalue::Use(copy(from)));
+    }
+}
+
+/// Adds the opaque adjoint `slot` into the caller's, whose parts `caller` has
+/// pointers to, handing over ownership of the tangent.
+fn give_opaque(builder: &mut Builder, caller: Opaque, slot: Opaque, add: Option<&Method>, size: u64) {
+    let tangent = builder.ty(slot.value).clone();
+    let behind = |pointer: Local, ty: Type| Place::Deref { address: Box::new(copy(pointer)), ty };
+    let caller_value = behind(caller.value, tangent.clone());
+    let caller_set = behind(caller.set, Type::Bool);
+    let caller_extents = caller.extents.zip(extents_ty(&tangent)).map(|(pointer, ty)| behind(pointer, ty));
+    builder.when(copy(slot.set), |builder| {
         builder.if_else(
             Operand::Copy(caller_set.clone()),
             |builder| {
-                let Some(add) = &add else {
-                    builder.finish(Terminator::Unreachable);
-                    let resume = builder.block();
-                    builder.switch_to(resume);
-                    return;
-                };
-                let sum = builder.local(tangent.clone());
-                builder.call(add, vec![copy(pointer), Operand::Move(Place::Local(value))], Some(Place::Local(sum)));
+                let sum = sum_opaque(builder, add, (copy(caller.value), caller_extents.clone()), slot);
                 builder.assign(caller_value.clone(), Rvalue::Use(Operand::Move(Place::Local(sum))));
             },
             |builder| {
-                raw_copy(builder, caller_value.clone(), Place::Local(value), size);
+                raw_copy(builder, caller_value.clone(), Place::Local(slot.value), size);
+                if let (Some(theirs), Some(ours)) = (caller_extents.clone(), slot.extents) {
+                    builder.assign(theirs, Rvalue::Use(copy(ours)));
+                }
                 builder.assign(caller_set.clone(), Rvalue::Use(Operand::Constant(Constant::Bool(true))));
-                forget(builder, value, &tangent, size);
+                forget(builder, slot.value, &tangent, size);
             },
         );
-        builder.assign(Place::Local(set), Rvalue::Use(Operand::Constant(Constant::Bool(false))));
+        builder.assign(Place::Local(slot.set), Rvalue::Use(Operand::Constant(Constant::Bool(false))));
     });
 }
 
@@ -2724,5 +2947,5 @@ enum HeapBase {
 #[derive(Clone, Debug)]
 enum Taken {
     Float(Local, FloatWidth),
-    Opaque(Local, Local, Type),
+    Opaque(Opaque),
 }

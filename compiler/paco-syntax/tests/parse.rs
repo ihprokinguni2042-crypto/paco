@@ -1,9 +1,9 @@
-use paco_diag::Reporter;
+use paco_diag::{Applicability, Reporter};
 use paco_span::SourceMap;
 use paco_syntax::{
     ast::{BinaryOp, Expr, Item, Literal, Pat, Stmt, Ty, UsePathKind, VariantFields},
     lex::lex,
-    parse::parse_module,
+    parse::parse_unplaced,
 };
 
 #[test]
@@ -13,7 +13,7 @@ fn parser_preserves_multiplication_precedence_over_addition() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
 
     let Item::Fn(function) = &module.items[0] else {
         panic!("expected function item");
@@ -60,7 +60,7 @@ fn parser_rejects_const_without_a_type_annotation() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let result = parse_module(&tokens, &mut reporter);
+    let result = parse_unplaced(&tokens, &mut reporter);
 
     assert!(result.is_err());
     assert!(reporter.has_errors());
@@ -74,7 +74,7 @@ fn parser_parses_a_c_function_pointer_parameter_type() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
 
     let Item::Extern(block) = &module.items[0] else { panic!("expected an extern block") };
     let cmp = &block.functions[0].params.last().unwrap().ty;
@@ -92,7 +92,7 @@ fn parser_rejects_unsafe_without_extern_in_a_function_type() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let result = parse_module(&tokens, &mut reporter);
+    let result = parse_unplaced(&tokens, &mut reporter);
 
     assert!(result.is_err());
     assert!(reporter.has_errors());
@@ -182,7 +182,7 @@ fn parser_rejects_a_module_declaration_after_an_item() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    parse_module(&tokens, &mut reporter).ok();
+    parse_unplaced(&tokens, &mut reporter).ok();
 
     assert!(reporter.has_errors());
 }
@@ -218,7 +218,7 @@ fn parser_rejects_pub_directly_before_an_enum_variant() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    parse_module(&tokens, &mut reporter).ok();
+    parse_unplaced(&tokens, &mut reporter).ok();
 
     assert!(reporter.has_errors());
 }
@@ -254,7 +254,7 @@ fn parser_rejects_malformed_domain_paths() {
         let mut reporter = Reporter::new();
         let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-        let result = parse_module(&tokens, &mut reporter);
+        let result = parse_unplaced(&tokens, &mut reporter);
 
         assert!(result.is_err() || reporter.has_errors(), "{source} should fail to parse");
     }
@@ -265,6 +265,20 @@ fn parser_parses_an_aliased_use_import() {
     let module = parse_source("use example.com/team/json as parser;");
     let Item::Use(decl) = &module.items[0] else { panic!("expected use") };
     assert_eq!(decl.alias.as_deref(), Some("parser"));
+}
+
+#[test]
+fn only_a_trait_bounds_its_associated_types() {
+    let module = parse_source("trait Graph { type Node: Eq + Into<i64>; type Edge; }");
+    let Item::Trait(decl) = &module.items[0] else { panic!("expected a trait") };
+    assert_eq!(decl.assoc_types.iter().map(|assoc| assoc.bounds.len()).collect::<Vec<_>>(), [2, 0]);
+
+    let mut sources = SourceMap::new();
+    let file = sources.add_file("main.paco", "methods Roads: Graph { type Node: Eq = i64; }");
+    let mut reporter = Reporter::new();
+    let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
+    let _ = parse_unplaced(&tokens, &mut reporter);
+    assert!(reporter.has_errors());
 }
 
 #[test]
@@ -423,7 +437,7 @@ fn parser_parses_slice_borrow_and_mut_borrow_types() {
     );
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
     assert!(!reporter.has_errors());
 
     let Item::Struct(weights) = &module.items[0] else {
@@ -466,7 +480,7 @@ fn parser_parses_single_and_multi_dimensional_indexing() {
     );
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
     assert!(!reporter.has_errors());
 
     let Item::Fn(main) = &module.items[0] else {
@@ -501,7 +515,7 @@ fn parser_parses_a_qualified_struct_literal_from_a_used_module() {
     let file = sources.add_file("main.paco", "fn main() { a::Point { x: 1, y: 2 } }");
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
     assert!(!reporter.has_errors());
 
     let Item::Fn(main) = &module.items[0] else {
@@ -523,7 +537,7 @@ fn parser_still_parses_an_unqualified_associated_call_and_unit_variant() {
     let file = sources.add_file("main.paco", "fn main() { let p = Point::new(1, 2); let o = Option::None; }");
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
     assert!(!reporter.has_errors());
 
     let Item::Fn(main) = &module.items[0] else {
@@ -850,7 +864,7 @@ fn parser_rejects_a_chained_range() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let result = parse_module(&tokens, &mut reporter);
+    let result = parse_unplaced(&tokens, &mut reporter);
 
     assert!(result.is_err() || reporter.has_errors());
 }
@@ -890,7 +904,7 @@ fn parser_rejects_a_body_on_an_extern_function() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let result = parse_module(&tokens, &mut reporter);
+    let result = parse_unplaced(&tokens, &mut reporter);
 
     assert!(result.is_err());
     assert!(reporter.has_errors());
@@ -933,7 +947,7 @@ fn parser_rejects_a_raw_pointer_without_const_or_mut() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    let result = parse_module(&tokens, &mut reporter);
+    let result = parse_unplaced(&tokens, &mut reporter);
 
     assert!(result.is_err());
     assert!(reporter.has_errors());
@@ -1059,7 +1073,7 @@ fn parse_source(source: &str) -> paco_syntax::ast::Module {
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).expect("source should parse");
+    let module = parse_unplaced(&tokens, &mut reporter).expect("source should parse");
     assert!(!reporter.has_errors(), "{}", reporter.emit_to_string(&sources));
     module
 }
@@ -1206,7 +1220,7 @@ fn parser_rejects_comptime_and_iter_combined() {
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
 
-    parse_module(&tokens, &mut reporter).ok();
+    parse_unplaced(&tokens, &mut reporter).ok();
 
     assert!(reporter.has_errors());
 }
@@ -1333,7 +1347,7 @@ fn parse_with_reporter(source: &str) -> (Option<paco_syntax::ast::Module>, Repor
     let file = sources.add_file("main.paco", source);
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).expect("source map should hold the file just added"), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).ok();
+    let module = parse_unplaced(&tokens, &mut reporter).ok();
     (module, reporter)
 }
 
@@ -1345,9 +1359,9 @@ fn a_missing_semicolon_is_reported_at_the_end_of_the_previous_statement() {
     assert_eq!(diagnostic.code(), "PACO-E0115");
     let end = source.find("&mut y").unwrap() + "&mut y".len();
     assert_eq!((diagnostic.primary().span.start(), diagnostic.primary().span.end()), (end, end));
-    let suggestion = diagnostic.suggestion().expect("a `;` suggestion");
-    assert_eq!(suggestion.replacement, ";");
-    assert_eq!(suggestion.span.start(), end);
+    let [fix] = diagnostic.fixes() else { panic!("one fix: {diagnostic:?}") };
+    assert_eq!(fix.applicability, Applicability::Mechanical);
+    assert_eq!((fix.edits[0].replacement.as_str(), fix.edits[0].span.start()), (";", end));
 }
 
 #[test]
@@ -1510,7 +1524,7 @@ fn parser_rejects_a_where_clause_naming_an_undeclared_parameter() {
     let file = sources.add_file("main.paco", "fn f<T>(x: T) -> i64 where U: A { 0 }");
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    parse_module(&tokens, &mut reporter).unwrap();
+    parse_unplaced(&tokens, &mut reporter).unwrap();
     assert!(reporter.has_errors());
     assert!(reporter.emit_to_string(&sources).contains("PACO-E0114"));
 }
@@ -1521,7 +1535,7 @@ fn parser_accepts_but_flags_a_question_mark_bound_as_not_supported() {
     let file = sources.add_file("main.paco", "fn f<T: ?Sized>(x: T) {}");
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
     let Item::Fn(function) = &module.items[0] else { panic!("expected function item") };
     assert_eq!(bound_names(&function.generics[0].bounds), vec!["Sized".to_string()]);
     assert!(reporter.has_errors());
@@ -1626,7 +1640,7 @@ fn parser_keeps_the_trait_of_a_qualified_block() {
     );
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let module = parse_module(&tokens, &mut reporter).unwrap();
+    let module = parse_unplaced(&tokens, &mut reporter).unwrap();
 
     let [Item::Methods(qualified), Item::Methods(plain)] = &module.items[..] else {
         panic!("expected two methods blocks");
@@ -1644,7 +1658,7 @@ fn parser_rejects_pub_in_a_qualified_block() {
     let file = sources.add_file("main.paco", "methods A: Show { pub fn show(&self) -> i64 { 1 } }");
     let mut reporter = Reporter::new();
     let tokens = lex(sources.source(file).unwrap(), file, &mut reporter);
-    let _ = parse_module(&tokens, &mut reporter);
+    let _ = parse_unplaced(&tokens, &mut reporter);
 
     assert!(reporter.diagnostics().iter().any(|diagnostic| diagnostic.code() == "PACO-E0110"));
 }
@@ -1672,7 +1686,7 @@ fn a_struct_literal_in_a_header_parses_inside_any_brackets() {
         let source = format!("fn main() {{ {header} }}");
         let mut reporter = Reporter::new();
         let tokens = lex(&source, paco_span::FileId::ROOT, &mut reporter);
-        let parsed = parse_module(&tokens, &mut reporter);
+        let parsed = parse_unplaced(&tokens, &mut reporter);
         assert!(parsed.is_ok() && !reporter.has_errors(), "`{header}`: {:?}", reporter.diagnostics());
     }
 }
@@ -1682,11 +1696,11 @@ fn a_brace_after_a_name_in_a_header_opens_the_body() {
     for source in ["fn main() { if (a) == b { c } }", "fn main() { match f(S { n: 1 }) + s { s => {} } }"] {
         let mut reporter = Reporter::new();
         let tokens = lex(source, paco_span::FileId::ROOT, &mut reporter);
-        assert!(parse_module(&tokens, &mut reporter).is_ok() && !reporter.has_errors(), "{source}");
+        assert!(parse_unplaced(&tokens, &mut reporter).is_ok() && !reporter.has_errors(), "{source}");
     }
     let mut reporter = Reporter::new();
     let tokens = lex("fn main() { if s == S { n: 1 } { } }", paco_span::FileId::ROOT, &mut reporter);
-    assert!(parse_module(&tokens, &mut reporter).is_err() || reporter.has_errors());
+    assert!(parse_unplaced(&tokens, &mut reporter).is_err() || reporter.has_errors());
 }
 
 /// What parsing `main`'s body reports, on a stack that holds a deep tree in an
@@ -1696,7 +1710,7 @@ fn codes_of_body(body: &str) -> Vec<String> {
     let parse = move || {
         let mut reporter = Reporter::new();
         let tokens = lex(&source, paco_span::FileId::ROOT, &mut reporter);
-        let _ = parse_module(&tokens, &mut reporter);
+        let _ = parse_unplaced(&tokens, &mut reporter);
         reporter.diagnostics().iter().map(|diagnostic| diagnostic.code().to_string()).collect()
     };
     let thread = std::thread::Builder::new().stack_size(256 << 20).spawn(parse).expect("a thread");
@@ -1756,7 +1770,7 @@ fn a_chain_has_a_limit_and_siblings_do_not_add_up() {
 fn codes(source: &str) -> Vec<String> {
     let mut reporter = Reporter::new();
     let tokens = lex(source, paco_span::FileId::ROOT, &mut reporter);
-    let _ = parse_module(&tokens, &mut reporter);
+    let _ = parse_unplaced(&tokens, &mut reporter);
     let at = |span: paco_span::Span| &source[span.start()..span.end()];
     reporter.diagnostics().iter().map(|d| format!("{} {}", d.code(), at(d.primary().span))).collect()
 }

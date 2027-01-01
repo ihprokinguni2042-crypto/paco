@@ -1,0 +1,47 @@
+make one
+make two
+drop one
+make three
+drop two
+make four
+drop three
+b! a!
+b!+ a!
+new b!+! a!!
+3
+1
+2
+6
+4
+5
+6
+4
+5
+4
+5
+6
+second!+ 2!
+first!+ 1!
+0!parsed! whole!parsed!parsed!
+too big!
+nothing! here!
+skipped! it!!
+one! it!
+y! 2!
+deep! in!
+none! here!
+make before
+make kept
+fails! now!
+drop kept
+drop before
+panicked
+make before
+make kept
+works! now!
+drop kept
+works! now!
+drop before
+finished
+end
+drop four

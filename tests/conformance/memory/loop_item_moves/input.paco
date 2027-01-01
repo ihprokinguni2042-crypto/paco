@@ -1,0 +1,28 @@
+module main;
+
+struct Cell {
+    row: i64,
+}
+
+fn structs() {
+    for cell in (1..=2).map(|row| Cell { row }) {
+        let pair = (cell, 1);
+        print(cell.row);
+    }
+}
+
+fn options() {
+    for text in (1..=2).map(|x| Some(x.display())) {
+        let both = [text, None];
+        print(text.is_some());
+    }
+}
+
+fn generic<T>(items: Vec<T>) {
+    for item in items.into_iter().map(|item| item) {
+        let pair = (item, 1);
+        let again = item;
+    }
+}
+
+fn main() {}

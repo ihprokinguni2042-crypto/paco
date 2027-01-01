@@ -1,0 +1,46 @@
+-- in_loop
+pullback
+3
+6
+pullback
+3
+6
+add
+3
+pullback
+3
+6
+add
+3
+3
+-- anonymous
+pullback
+3
+6
+pullback
+3
+6
+add
+3
+2
+-- fixed
+pullback
+3
+6
+pullback
+3
+6
+add
+3
+2
+-- named_inside
+pullback
+3
+6
+pullback
+3
+6
+add
+3
+2
+ok

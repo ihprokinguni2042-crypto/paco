@@ -21,8 +21,8 @@ use crate::codegen::Generator;
 
 pub(crate) fn build(generator: &mut Generator<'_, '_, '_>, bodies: &[(String, Body)], imports: &[(String, Body)]) {
     let all_bodies: Vec<(String, Body)> = bodies.iter().chain(imports).cloned().collect();
-    let user_drops = user_drop_fns(&all_bodies, generator.layouts);
-    let owning = owning_types(bodies, generator.layouts, &user_drops);
+    let user_drops = user_drop_fns(all_bodies.iter().map(|(name, body)| (name.as_str(), body)), generator.layouts);
+    let owning = owning_types(bodies.iter().map(|(_, body)| body), generator.layouts, &user_drops);
     let glue_type = generator.context.void_type().fn_type(&[generator.ptr().into()], false);
     for (index, ty) in owning.iter().enumerate() {
         let drop = generator.module.add_function(&format!("__paco_drop_{index}"), glue_type, Some(Linkage::Internal));

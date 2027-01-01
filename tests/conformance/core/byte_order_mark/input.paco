@@ -1,0 +1,9 @@
+﻿use stdlib::string;
+
+/// Doubles `n`.
+fn twice(n: i64) -> i64 { n * 2 }
+
+fn main() {
+    print(twice(21));
+    print("﻿".len());
+}

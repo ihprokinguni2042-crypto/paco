@@ -1,0 +1,124 @@
+module matching;
+
+use pacoc/lex;
+
+/// The positions from `first` to `last`, both in it.
+#[derive(Copy, Clone, Eq)]
+struct Piece {
+    first: Position,
+    last: Position,
+
+    /// Whether every position of `other` is in this piece.
+    fn holds(&self, other: &Piece) -> bool {
+        self.first.at_most(&other.first) && other.last.at_most(&self.last)
+    }
+
+    /// How a diagnostic shows the values of a piece of `positions`. One too
+    /// wide to be worth spelling out, such as every `i64` below zero, is `_`.
+    fn pattern(&self, positions: &Vec<Piece>, is_chars: bool) -> Pt {
+        if positions.contains(&self) || !self.is_narrow() {
+            return Pt::Wild;
+        }
+        let start = scalar_at(self.first, is_chars);
+        Pt::Range(ScalarRange { start, end: scalar_at(self.last, is_chars), inclusive: true })
+    }
+
+    /// Whether `last - first` is below `WIDEST_SHOWN`.
+    fn is_narrow(&self) -> bool {
+        let first = self.first.magnitude;
+        let last = self.last.magnitude;
+        if self.first.negative == self.last.negative {
+            let width = if first < last { last - first } else { first - last };
+            return width < WIDEST_SHOWN;
+        }
+        first < WIDEST_SHOWN && last < WIDEST_SHOWN && first + last < WIDEST_SHOWN
+    }
+}
+
+const WIDEST_SHOWN: u64 = 0xFFFF;
+
+fn scalar_at(position: Position, is_chars: bool) -> Scalar {
+    if is_chars {
+        if let Some(value) = char::from_u32(position.magnitude as u32) {
+            return Scalar::Char(value);
+        }
+    }
+    Scalar::Int(position)
+}
+
+/// Cuts `parts`, spans of positions, where a range of the first column starts
+/// or ends, so that each row matches all of a piece or none of it. The pieces
+/// no range holds are all alike to the rows, so only the first of them is kept.
+fn split(rows: &Vec<Vec<Pt>>, parts: &Vec<Piece>) -> Vec<Piece> {
+    let mut ranges: Vec<Piece> = Vec::new();
+    for row in rows {
+        if let Pt::Range(range) = &row[0] {
+            if let Some(ends) = range.ends() {
+                ranges.push(ends);
+            }
+        }
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut gap_kept = false;
+    for part in parts {
+        let starts = starts_in(part, &ranges);
+        for index in 0..starts.len() {
+            let last = if index + 1 < starts.len() { starts[index + 1].previous() } else { part.last };
+            let piece = Piece { first: starts[index], last };
+            let mut is_gap = true;
+            for range in &ranges {
+                if range.holds(&piece) {
+                    is_gap = false;
+                    break;
+                }
+            }
+            if !(is_gap && gap_kept) {
+                pieces.push(piece);
+            }
+            gap_kept = gap_kept || is_gap;
+        }
+    }
+    pieces
+}
+
+/// Where the pieces of `part` start, in order and without repetition.
+fn starts_in(part: &Piece, ranges: &Vec<Piece>) -> Vec<Position> {
+    let mut starts: Vec<Position> = Vec::new();
+    for range in ranges {
+        if part.first.below(&range.first) && range.first.at_most(&part.last) {
+            starts.push(range.first);
+        }
+        if part.first.at_most(&range.last) && range.last.below(&part.last) {
+            starts.push(range.last.next());
+        }
+    }
+    starts.sort_by(|a: &Position, b: &Position| if a.below(b) { -1 } else { 1 });
+    let mut distinct: Vec<Position> = Vec::new();
+    distinct.push(part.first);
+    for start in starts {
+        if start != distinct[distinct.len() - 1] {
+            distinct.push(start);
+        }
+    }
+    distinct
+}
+
+/// The rows that match the values of `piece`, one of `split`, without their
+/// first column.
+fn rows_over(rows: &Vec<Vec<Pt>>, piece: &Piece) -> Vec<Vec<Pt>> {
+    let mut kept: Vec<Vec<Pt>> = Vec::new();
+    for row in rows {
+        let matches = match &row[0] {
+            Pt::Wild => true,
+            Pt::Range(range) => match range.ends() {
+                Some(ends) => ends.holds(piece),
+                None => false,
+            },
+            _ => false,
+        };
+        if matches {
+            kept.push(rest_of(row));
+        }
+    }
+    kept
+}

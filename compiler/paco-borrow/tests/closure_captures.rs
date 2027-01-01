@@ -51,7 +51,7 @@ fn a_closure_changes_the_local_it_captured() {
 
         fn push(&mut self, x: i64) { self.n = self.n + x; }
     }
-    fn add(v: &mut Vec<i64>) { v.push(1); }
+    fn add(log: &mut Log) { log.push(1); }
     fn main() {
         let mut n = 0;
         let bump = || n = n + 1;
@@ -61,10 +61,10 @@ fn a_closure_changes_the_local_it_captured() {
         let write = |x: i64| log.push(x);
         write(1);
         print(log.n);
-        let mut items: Vec<i64> = Vec::new();
-        let grow = || add(&mut items);
+        let mut other = Log { n: 0 };
+        let grow = || add(&mut other);
         grow();
-        print(items.len());
+        print(other.n);
     }
     "#;
     assert_eq!(check_source(source), None);

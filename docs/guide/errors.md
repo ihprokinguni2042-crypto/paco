@@ -102,7 +102,9 @@ Without the block, `?` is `PACO-E0324`. For a single use, `map_err` is shorter:
 | `unwrap_or_else(\|\| ..)` | `unwrap_or_else(\|error\| ..)` |
 | `map(\|value\| ..)` | `map(\|value\| ..)` |
 | `and_then(\|value\| option)` | `and_then(\|value\| result)` |
-| `ok_or(error)`, `ok_or_else(\|\| error)` | `map_err(\|error\| ..)`, `ok()` |
+| `or(option)`, `or_else(\|\| option)` | `or_else(\|error\| result)` |
+| `filter(\|value\| bool)`, `is_some_and(\|value\| bool)` | |
+| `ok_or(error)`, `ok_or_else(\|\| error)` | `map_err(\|error\| ..)`, `ok()`, `err()` |
 | `take()` moves it out of a `&mut` place and leaves `None` | |
 
 They consume the value. To look inside without consuming, `match` on a borrow.
@@ -112,6 +114,16 @@ They consume the value. To look inside without consuming, `match` on a borrow.
 `panic("message")` is for a bug, a state the program should never reach. It is not
 a way to report an expected failure. An index out of bounds, a division by zero and
 an integer overflow in a debug build panic too.
+
+`todo()` stands for code that is not written yet, wherever a value is expected. The
+program compiles and runs, reaching it panics, and `paco check` warns about each one
+with the type that belongs there. `paco build --release` refuses it.
+
+```paco,warning=L0004
+fn parse(line: &string) -> Option<i64> {
+    todo("read the number after the colon")
+}
+```
 
 A panic prints `panic at <file>:<line>:<column>: <message>`, and a debug build adds
 the calls that led there. In `main` it ends the program with status 101. In a task it

@@ -45,14 +45,14 @@ them is a reason to keep a specific type in `stdlib`.
 
 | Module | Path | Reasons | Notes |
 |--------|------|---------|-------|
-| `core` | `stdlib/core/` | 2 | The prelude itself (spec §13): `Option`/`Result`, the operator and conversion traits, `Vec`/`Map`/`Set`/`StringBuf` (over the compiler-resolved slice builtins `slice_of_zeros`, `slice_take`, `slice_sort_native` and `hash_of`), and the comptime-reflection types (`FieldInfo`/`FieldIter`) behind the compiler-resolved `fields_of`/`type_name`/`splice_field`/`code_to_string` builtins. `paco-driver` also loads this one module implicitly, before any `use`. |
+| `core` | `stdlib/core/` | 2 | The prelude itself (spec §13): `Option`/`Result`, the operator and conversion traits, `Vec`/`Map`/`Set`/`StringBuf` (over the compiler-resolved slice builtins `slice_of_zeros`, `slice_take` and `slice_sort_native`), and the comptime-reflection types (`FieldInfo`/`FieldIter`) behind the compiler-resolved `fields_of`/`type_name`/`splice_field`/`code_to_string` builtins. `paco-driver` also loads this one module implicitly, before any `use`. |
 | `string` | `stdlib/string.paco` | 3 | `methods string { ... }` wraps the runtime-intrinsic string functions (`string_char_at`, `string_slice_utf8`, `string_to_bytes`, `string_from_bytes`, `string_len_bytes`, `string_byte_at`, `string_next_char_boundary`, `string_parse_float`) that `paco-resolve` resolves by name. Not in the prelude — `use stdlib::string;` is required (spec §13). |
 | `io` | `stdlib/io.paco` | 3 | `read_file`/`write_file`/`read_stdin`/`read_line`/`print_err` wrap the runtime intrinsics `fs_read_to_string`/`fs_write_string`/`stdin_read_to_string`/`stdin_read_line`/`stderr_write`, and `write`/`write_bytes`/`flush`/`write_err` wrap `stdout_write_string`/`stdout_write_bytes`/`stdout_flush`/`stderr_write_string`. On Unix, reading stdin from a pipe, socket or terminal suspends the task, not its worker. |
 | `fs` | `stdlib/fs.paco` | 3 | Files as bytes, directories, renaming and metadata, over the runtime intrinsics `rt_fs_*`. Every operation returns a `Result` with an `io::IoError`. |
 | `process` | `stdlib/process.paco` | 3 | `Command`, `ExitStatus` and `Output` wrap the runtime intrinsics `rt_process_run`, which waits on the blocking pool, and `rt_process_replace`. |
 | `time` | `stdlib/time.paco` | 3 | `Duration`/`Instant`/`SystemTime`/`sleep` wrap the runtime intrinsics `rt_sleep_ns`/`rt_monotonic_ns`/`rt_wall_ns`, and `Scope::deadline` wraps `rt_scope_deadline`. |
 | `mem` | `stdlib/mem.paco` | 2 | `replace` wraps the compiler-resolved builtin `value_replace`, which `Option::take` in the prelude uses too. |
-| `task` | `stdlib/task.paco` | 3 | `cancelled()` wraps the runtime intrinsic `rt_cancelled`. `scope` and `Scope` are in the prelude (`stdlib/core/scope.paco`). |
+| `task` | `stdlib/task.paco` | 3 | `cancelled()` wraps the runtime intrinsic `rt_cancelled`, and `with_stack` starts a task with a stack of a chosen size. `scope` and `Scope` are in the prelude (`stdlib/core/scope.paco`). |
 | `env` | `stdlib/env.paco` | 3 | `args()` wraps the runtime intrinsics `arg_count`/`arg_at`; `exit(code)` wraps `rt_exit`, which flushes buffered stdout and ends the process with `code`; `var`, `current_dir`, `current_exe`, `os` and `arch` wrap `rt_env_*`. |
 | `path` | `stdlib/path.paco` | 3 | Joining paths and taking them apart, over the runtime intrinsics `rt_path_*`, which know the drive and share prefixes of a Windows target. |
 | `net` | `stdlib/net.paco` | 3 | `listen`/`listen_on`/`Listener`/`Stream`/`connect`/`connect_timeout` wrap the runtime intrinsics `rt_tcp_listen`, `rt_tcp_port`, `rt_tcp_connect`, `rt_tcp_accept`, `rt_tcp_read`, `rt_tcp_read_string`, `rt_tcp_write`, `rt_tcp_set_deadline`, `rt_tcp_close`, `rt_tcp_stop_listening` and `rt_tls_start`. TLS is here because a library could only offer it by linking OpenSSL, which gives up the static executable: the runtime carries rustls, and a Linux program that never calls `start_tls` links none of it. `connect` takes an IPv4 or IPv6 literal or a DNS name, resolves names on the blocking pool and tries every address in order. Every operation returns a `Result` whose `NetError` carries the OS error's kind and message; none prints anything. |
@@ -132,8 +132,8 @@ them, and because a library can release a breaking version to fix its API while
   bug is known in it.
 - An official library that depends on another one at a candidate stays a candidate.
 - A published tag never moves and is never deleted.
-- `paco get` never chooses a version, so a candidate is used only by a `paco.mod`
-  that names it ([RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md)).
+- `paco get` only uses a version that some `paco.mod` names, so a candidate is used
+  only by a project that names it or whose dependencies do ([RFC 0014, packages](https://github.com/pacolang/rfcs/blob/main/text/0014-packages.md)).
 - Each official library's `paco.mod` states the range of core versions it
   supports; `paco` checks a dependency's declared range against the core's own
   version before compiling.

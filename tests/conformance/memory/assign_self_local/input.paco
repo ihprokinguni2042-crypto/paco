@@ -1,0 +1,40 @@
+module main;
+
+// `self = value` in a `&mut self` method stores `value` in what the caller has.
+
+struct View {
+    text: &string,
+
+    fn replace(&mut self) {
+        let s = "a" + "b";
+        self = View { text: &s };
+    }
+
+    // The block gives a value that got the borrow in one of its statements.
+    fn replace_by_block(&mut self, other: &string) {
+        let s = "a" + "b";
+        self = {
+            let mut next = View { text: other };
+            next.text = &s;
+            next
+        };
+    }
+
+    fn replace_field(&mut self, other: &string) {
+        let s = "a" + "b";
+        self.text = {
+            let mut next = other;
+            next = &s;
+            next
+        };
+    }
+}
+
+fn main() {
+    let initial = "initial" + " value";
+    let mut view = View { text: &initial };
+    view.replace();
+    view.replace_by_block(&initial);
+    view.replace_field(&initial);
+    print(view.text);
+}

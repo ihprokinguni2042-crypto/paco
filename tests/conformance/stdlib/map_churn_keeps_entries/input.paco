@@ -1,0 +1,22 @@
+// Entries that stay are found after others came and went many times over.
+fn main() {
+    let mut m: Map<string, string> = Map::new();
+    for i in 0..300 {
+        m.insert("stays " + i.to_string(), "value " + i.to_string());
+    }
+    for i in 0..5000 {
+        m.insert("passes " + i.to_string(), "gone " + i.to_string());
+        if m.remove(&("passes " + i.to_string())).unwrap() != ("gone " + i.to_string()) {
+            print("wrong value");
+        }
+    }
+    print(m.len());
+    let mut found = 0;
+    for i in 0..300 {
+        if *m.get(&("stays " + i.to_string())).unwrap() == ("value " + i.to_string()) {
+            found += 1;
+        }
+    }
+    print(found);
+    print(m.contains_key(&"passes 4999"));
+}

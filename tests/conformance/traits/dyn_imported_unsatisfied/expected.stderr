@@ -1,4 +1,4 @@
 error[PACO-E0363] input.paco:9:27: `Q` does not satisfy `shapes::Show`, so `&Q` cannot coerce to `&dyn shapes::Show`
   note: it has no method `show`
-error[PACO-E0302] input.paco:10:11: type mismatch: expected &dyn shapes::Show, found i64
+error[PACO-E0302] input.paco:10:27: type mismatch: expected &dyn shapes::Show, found i64
 
