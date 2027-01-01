@@ -1,0 +1,40 @@
+use stdlib::string;
+
+fn strip(text: string, prefix: string) {
+    match text.strip_prefix(&prefix) {
+        Some(rest) => print("[" + rest + "]"),
+        None => print("none"),
+    }
+}
+
+fn main() {
+    strip("version 2", "version ");
+    strip("ação", "aç");
+    strip("ação", "ção");
+    strip("a", "a");
+    strip("a", "ab");
+    strip("a", "");
+
+    print("aaa".replace(&"aa", &"b"));
+    print("a, b, c".replace(&", ", &"/"));
+    print("não é não".replace(&"não", &"sim"));
+    print("é→é".replace(&"→", &""));
+    print("abab".replace(&"ab", &"abab"));
+    print("abc".replace(&"x", &"y"));
+    print("abc".replace(&"", &"y"));
+    print("[" + "".replace(&"a", &"b") + "]");
+
+    print("ab".repeat(3));
+    print("é".repeat(4));
+    print("[" + "ab".repeat(0) + "]");
+    print("[" + "".repeat(5) + "]");
+    print("[" + "".repeat(9223372036854775807) + "]");
+    print("-".repeat(100000).len());
+
+    print((spawn repeated(0 - 1)).join().is_err());
+    print((spawn repeated(9223372036854775807)).join().is_err());
+}
+
+fn repeated(count: i64) -> string {
+    "ab".repeat(count)
+}

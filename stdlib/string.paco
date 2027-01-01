@@ -168,6 +168,34 @@ pub methods string {
         matches_at(text, pattern, text.len() - pattern.len())
     }
 
+    /// What follows `prefix`, without copying it: `"v1.2".strip_prefix(&"v")` is
+    /// `Some("1.2")`. `None` when the text does not start with `prefix`.
+    pub fn strip_prefix(&self, prefix: &string) -> Option<&string> {
+        if self.starts_with(prefix) { self.get(prefix.len()..self.len()) } else { Option::None }
+    }
+
+    /// With each `from` turned into `to`, from left to right and without overlap:
+    /// `"aaa".replace(&"aa", &"b")` is `"ba"`. An empty `from` is found nowhere.
+    pub fn replace(&self, from: &string, to: &string) -> string {
+        self.split(from).collect<Vec<&string>>().join(to)
+    }
+
+    /// The text `count` times in a row. Panics when `count` is negative.
+    pub fn repeat(&self, count: i64) -> string {
+        if count < 0 {
+            panic("cannot repeat a string " + count.to_string() + " times");
+        }
+        let len = self.len().checked_mul(count).expect("the repeated string is too long");
+        if len == 0 {
+            return "";
+        }
+        let mut bytes: []u8 = slice_of_zeros<u8>(len);
+        for i in 0..count {
+            let _ = bytes_write_string(&mut bytes, i * self.len(), &self);
+        }
+        text_of(&bytes)
+    }
+
     /// The byte offset of the first occurrence of `needle`, which is always
     /// a character boundary; an empty `needle` is found at 0.
     pub fn find(&self, needle: &string) -> Option<i64> {
