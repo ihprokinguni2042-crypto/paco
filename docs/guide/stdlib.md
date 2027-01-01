@@ -87,6 +87,8 @@ fn main() {
   remove spaces. All of them give a `&string`, a view of the text that copies
   nothing. Call `.clone()` on it to keep it as a `string`. `contains`, `starts_with` and `ends_with` test.
   `find(&text)` gives the byte where it starts.
+- `strip_prefix(&prefix)` is an `Option` with a view of what follows the prefix.
+  `replace(&from, &to)` and `repeat(count)` make a new `string`.
 - `parse_int`, `parse_uint` and `parse_float` return an `Option`. With `_radix(16)`,
   the integer ones read another base.
 - `get(start..end)` is a view of a part, by bytes, and is `None` when it cuts a
