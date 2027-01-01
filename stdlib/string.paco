@@ -107,6 +107,10 @@ pub methods string {
         string_len_bytes(&self)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn chars(&self) -> CharsIter {
         CharsIter { source: &self, pos: 0 }
     }
