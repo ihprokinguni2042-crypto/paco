@@ -1,7 +1,8 @@
 module main;
 
+// The division comes after the call, so a release build can't make this a loop.
 fn deep(n: i64) -> i64 {
-    if n == 0 { 0 } else { 1 + deep(n - 1) }
+    if n == 0 { 0 } else { deep(n - 1) / 2 + n }
 }
 
 fn main() {

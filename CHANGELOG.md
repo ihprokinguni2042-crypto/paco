@@ -85,6 +85,9 @@ prints it.
   writes its result where it is needed, and an argument that owns something is used
   where the caller has it. The parser in `selfhost/` takes a quarter less time
   ([#540](https://github.com/pacolang/paco/issues/540)).
+- A release build asks whether a task unwinds only after a call that can panic or wait.
+  `fib(42)` takes 454 ms in place of 791
+  ([#721](https://github.com/pacolang/paco/issues/721)).
 
 ### Added
 

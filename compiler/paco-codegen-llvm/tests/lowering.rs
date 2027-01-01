@@ -157,3 +157,31 @@ fn allocations_go_through_the_runtime_allocator_not_libc() {
         assert!(ir.contains("@paco_free("), "{case}");
     }
 }
+
+fn release_ir(source: &str) -> String {
+    let module = parse(source);
+    let layouts = TypeLayouts::from_module(&module);
+    backend(&lower(&module, Profile::Release), &layouts)
+        .ir(&Target { triple: None, profile: Profile::Release })
+        .expect("the module should compile")
+}
+
+#[test]
+fn a_call_that_cannot_unwind_is_not_checked() {
+    let ir = release_ir(
+        "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+        fn main() { let n = fib(30); }",
+    );
+    assert!(!ir.contains("load atomic"), "{ir}");
+}
+
+#[test]
+fn a_call_that_can_unwind_is_checked_through_its_callers() {
+    let ir = release_ir(
+        "fn first(n: i64) -> i64 { if n > 0 { first(n - 1) + 1 } else { panic(\"end\"); 0 } }
+        fn second(n: i64) -> i64 { if n > 0 { second(n - 1) + 1 } else { first(3) } }
+        fn main() { print(second(2)); }",
+    );
+    assert!(ir.contains("load atomic"), "{ir}");
+    assert!(ir.contains("!\"branch_weights\""), "{ir}");
+}
