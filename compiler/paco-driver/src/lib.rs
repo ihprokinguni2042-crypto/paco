@@ -4710,6 +4710,41 @@ fn synthesize_test_main(names: &[String], should_panic: &[String], bench: bool) 
     source
 }
 
+/// Reports each function `paco test` would call that it can't: a `#[test]`
+/// takes nothing and a `#[bench]` one `&mut Bencher`. Left to the generated
+/// entry, the error would point at a call in a file that doesn't exist.
+fn check_test_signatures(module: &Module, bench: bool, reporter: &mut Reporter) {
+    let attribute = if bench { "bench" } else { "test" };
+    for item in &module.items {
+        let Item::Fn(function) = item else { continue };
+        if !has_attribute(function, attribute) {
+            continue;
+        }
+        let (valid, parameters) = if bench {
+            (matches!(function.params.as_slice(), [param] if is_mut_bencher(&param.ty)), "b: &mut Bencher")
+        } else {
+            (function.params.is_empty(), "")
+        };
+        if !valid {
+            let message = format!("a `#[{attribute}]` function must be `fn {}({parameters})`", function.name);
+            reporter.push(Diagnostic::error("PACO-E0305", function.span, message));
+        }
+    }
+}
+
+/// Whether `ty` is written as a `&mut` of a `Bencher`. Only the last name is
+/// compared: this runs before imports are resolved, and `core` may have any
+/// alias. Which `Bencher` it names is for the type checker to say.
+fn is_mut_bencher(ty: &Ty) -> bool {
+    let Ty::Borrow { mutable: true, ty, .. } = ty else { return false };
+    let path = match &**ty {
+        Ty::Path(path, _) => path,
+        Ty::Generic { path, args, .. } if args.is_empty() => path,
+        _ => return false,
+    };
+    path.last().is_some_and(|name| name == "Bencher")
+}
+
 /// The binary of one test file and the functions it can run, by index:
 /// every `#[test]` of the file, or every `#[bench]` with `bench`. It comes
 /// from `cache` when nothing it was built from changed. Which functions to
@@ -4725,6 +4760,10 @@ pub fn build_test_binary(
     let mut sources = SourceMap::new();
     let mut reporter = Reporter::new();
     let ParsedFile { module, qualified_heads: heads, .. } = parse_file(test_file, &mut sources, &mut reporter)?;
+    check_test_signatures(&module, bench, &mut reporter);
+    if reporter.has_errors() {
+        return Err(emit(&reporter, &sources));
+    }
     let names = test_function_names(&module, if bench { "bench" } else { "test" });
 
     let root = project_root(parent_dir(test_file)).unwrap_or_else(|| searched.to_path_buf());

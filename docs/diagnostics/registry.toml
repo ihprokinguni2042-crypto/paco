@@ -1207,7 +1207,7 @@ lint = false
 message_template = "wrong number of fields or arguments: expected {expected}, found {found}"
 severity = "error"
 explanation = """
-A pattern or built-in call must supply exactly the fields or arguments its target declares: a tuple variant pattern lists every field, a pattern of a struct or of a variant with named fields mentions every field or ends in `..`, and `grad` takes a function and its inputs."""
+A pattern or built-in call must supply exactly the fields or arguments its target declares: a tuple variant pattern lists every field, a pattern of a struct or of a variant with named fields mentions every field or ends in `..`, and `grad` takes a function and its inputs. A `#[test]` function takes no parameters, and a `#[bench]` function takes one `&mut Bencher`."""
 cause = "The count of fields or arguments differs from the declaration."
 fix = "List every field (or add `..` in a pattern with named fields), or pass the declared number of arguments."
 spec_ref = "docs/design/spec.md#5-pattern-matching-and-strong-enums"
