@@ -21,7 +21,7 @@ pub(super) struct OpenScope {
 
 impl OpenScope {
     fn is_outlived_by(&self, origin: &BorrowOrigin) -> bool {
-        !origin.local_escape && (origin.owner.is_given() || self.frame.outer.binding_by_id(origin.owner.id).is_some())
+        origin.owner.is_given() || self.frame.outer.binding_by_id(origin.owner.id).is_some()
     }
 }
 
@@ -136,13 +136,8 @@ pub(super) fn check_task(
                 reporter.push(borrows_inside_scope(&origin, *span, &scope));
                 return;
             }
-            let borrow = BorrowOrigin {
-                owner: origin.owner,
-                mutable: origin.mutable,
-                created_at: *span,
-                local_escape: false,
-                field_path: None,
-            };
+            let borrow =
+                BorrowOrigin { owner: origin.owner, mutable: origin.mutable, created_at: *span, field_path: None };
             state.lend_to_tasks(scope.tasks, borrow);
         }
     }
@@ -161,13 +156,12 @@ pub(super) fn captured_origins(
         if matches!(mode, CaptureMode::Ref | CaptureMode::RefMut) {
             let owner = Owner::local(Some(*id), binding.name.clone());
             let mutable = *mode == CaptureMode::RefMut;
-            origins.push(BorrowOrigin { owner, mutable, created_at, local_escape: false, field_path: None });
+            origins.push(BorrowOrigin { owner, mutable, created_at, field_path: None });
         }
         origins.extend(binding.borrows.iter().map(|borrow| BorrowOrigin {
             owner: borrow.owner.clone(),
             mutable: borrow.mutable && *mode != CaptureMode::Ref,
             created_at: borrow.created_at,
-            local_escape: borrow.local_escape,
             field_path: None,
         }));
     }

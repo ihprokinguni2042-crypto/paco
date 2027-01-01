@@ -1,5 +1,6 @@
 error[PACO-E0604] input.paco:11:5: cannot borrow `words` as mutable because it is already borrowed by `first`
   note at input.paco:10:23: first borrow is here
   note at input.paco:12:11: borrow is still used here
-error[PACO-E0601] input.paco:13:26: borrow of local `inside` cannot outlive its owner
+error[PACO-E0601] input.paco:15:9: borrow of local `inside` cannot outlive its owner
+  note at input.paco:16:5: `inside` is dropped here
 

@@ -1,0 +1,126 @@
+module main;
+
+// A temporary may borrow the locals of its block, so the ones of the last
+// expression, of a `return` and of a `break` are dropped before them.
+
+use stdlib::string;
+
+struct Log {
+    text: &string,
+
+    pub fn size(&self) -> i64 {
+        self.text.len()
+    }
+
+    pub fn check(&self, ok: bool) -> Result<i64, string> {
+        if ok { Ok(self.size()) } else { Err("refused " + self.text.clone()) }
+    }
+
+    fn drop(&mut self) {
+        print("drop " + self.text.clone());
+    }
+}
+
+struct Noisy {
+    name: string,
+
+    fn drop(&mut self) {
+        print("drop " + self.name.clone());
+    }
+}
+
+fn logged(text: &string) -> Log {
+    Log { text: text }
+}
+
+fn noisy(name: &string) -> Noisy {
+    Noisy { name: name.clone() }
+}
+
+fn last() -> i64 {
+    let text = "la" + "st";
+    let _local = noisy(&"local of last");
+    logged(&text).size()
+}
+
+fn returned() -> i64 {
+    let text = "retu" + "rned";
+    let _local = noisy(&"local of returned");
+    return logged(&text).size();
+}
+
+fn nested(early: bool) -> i64 {
+    let text = "nes" + "ted";
+    let sum = logged(&text).size() + {
+        let inner = "in" + "ner";
+        if early {
+            return logged(&inner).size();
+        }
+        logged(&inner).size()
+    };
+    sum
+}
+
+fn tried(ok: bool) -> Result<i64, string> {
+    let text = "tr" + "ied";
+    Ok(logged(&text).check(ok)? + logged(&text).size())
+}
+
+fn second(first: Noisy, second: i64) -> i64 {
+    second
+}
+
+// The first argument is ready when the second one returns.
+fn argument_dropped_by_return(early: bool) -> i64 {
+    second(noisy(&"argument"), {
+        if early {
+            return 0;
+        }
+        1
+    })
+}
+
+fn guarded(n: i64) -> string {
+    match n {
+        n if noisy(&"guard").name.len() == n => "equal",
+        _ => "other",
+    }
+}
+
+fn main() {
+    print(last());
+    print(returned());
+    print(nested(false));
+    print(nested(true));
+    print(tried(true).unwrap());
+    match tried(false) {
+        Ok(n) => print(n),
+        Err(message) => print(message),
+    }
+    print(argument_dropped_by_return(false));
+    print(argument_dropped_by_return(true));
+    print(guarded(5));
+    print(guarded(6));
+
+    print(loop {
+        let text = "bro" + "ken";
+        break logged(&text).size();
+    });
+    let call = || {
+        let text = "clo" + "sure";
+        logged(&text).size()
+    };
+    print(call());
+    print(match 1 {
+        1 => noisy(&"arm").name.len(),
+        _ => 0,
+    });
+    // A reborrow of a temporary that outlives the block may leave it.
+    match &("mat" + "ched") {
+        text => print({ &*text }),
+    };
+    // A value that the block gives is not dropped with it.
+    let kept = { noisy(&"kept") };
+    print({ noisy(&"moved on") }.name.len());
+    print("end");
+}

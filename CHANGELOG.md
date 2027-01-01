@@ -31,6 +31,13 @@ prints it.
 - A function with a long row of `if` or `match` compiles faster. One with 4,000 `match`
   takes 1.7 s in place of 24 s in a debug build
   ([#738](https://github.com/pacolang/paco/issues/738)).
+- **Breaking:** the value of a block or of a `match` arm can't borrow one of its locals or
+  temporaries. `show({ let s = make(); s.name() })` read freed memory and is now
+  `PACO-E0601`; only a `let` or a `return` of such a value was an error before
+  ([#821](https://github.com/pacolang/paco/issues/821)).
+- The temporaries of the last expression of a block, and those of a `return` or a `break`,
+  are dropped before the locals of the block. Their `drop` could read a local that was
+  gone ([#821](https://github.com/pacolang/paco/issues/821)).
 - After an edit in the body of a function, `paco build` and `paco run` check and compile
   only that function and the ones that share its machine code file. With 4,000
   functions, a build takes about 210 ms instead of 780
@@ -169,12 +176,13 @@ prints it.
 
 ### Fixed
 
-- A value can be moved or changed in a branch that returns, breaks or continues, when a
-  borrow of it is used only after the branch. It was `PACO-E0606` or `PACO-E0607`
+- A value can be moved or changed in a branch that returns, breaks or continues, when no
+  path from there reaches a use of a borrow of it. It was `PACO-E0606` or `PACO-E0607`
   ([#573](https://github.com/pacolang/paco/issues/573)).
 - A `break`, `continue`, `return` or `?` can't leave a block while a variable outside it
-  borrows one of the block's: what used the variable next, or its `drop`, read freed
-  memory. It is `PACO-E0602` ([#720](https://github.com/pacolang/paco/issues/720)).
+  borrows one of the block's and is used next, or has a `drop` that uses the borrow: both
+  read freed memory. It is `PACO-E0602`
+  ([#720](https://github.com/pacolang/paco/issues/720)).
 - In `(view, { text = "x"; 1 })`, the block can't change what `view` borrows: the tuple
   read freed memory ([#720](https://github.com/pacolang/paco/issues/720)).
 - What an earlier part of a literal borrows is held while the later ones run, as with call

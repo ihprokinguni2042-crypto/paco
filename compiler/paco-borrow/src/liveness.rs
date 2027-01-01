@@ -5,7 +5,7 @@
 //! to its start follows them: each jump takes what is used where it goes, and a
 //! loop takes what its next turn uses.
 
-use paco_syntax::ast::{BinaryOp, UnaryOp};
+use paco_syntax::ast::{BinaryOp, QuoteBody, UnaryOp};
 
 use super::*;
 
@@ -292,6 +292,21 @@ impl Walk<'_, '_> {
         named.map(|id| ((node, id), expr_span(operand))).collect()
     }
 
+    /// The splices of a quote run in order, so the walk takes the last one first.
+    fn splices(&mut self, body: &QuoteBody) {
+        let mut count = 0;
+        visit_splices(body, &mut |_| count += 1);
+        for next in (0..count).rev() {
+            let mut at = 0;
+            visit_splices(body, &mut |splice| {
+                if at == next {
+                    self.expr(splice);
+                }
+                at += 1;
+            });
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Ident(_, span) => {
@@ -392,7 +407,7 @@ impl Walk<'_, '_> {
             | Expr::Splice(expr, _)
             | Expr::Field { base: expr, .. }
             | Expr::ArrayRepeat { value: expr, .. } => self.expr(expr),
-            Expr::Quote(body, _) => visit_splices(body, &mut |splice| self.expr(splice)),
+            Expr::Quote(body, _) => self.splices(body),
             Expr::Literal(..) => {}
         }
     }

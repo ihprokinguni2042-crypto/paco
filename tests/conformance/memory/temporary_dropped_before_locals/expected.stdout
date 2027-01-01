@@ -1,0 +1,36 @@
+drop last
+drop local of last
+4
+drop returned
+drop local of returned
+8
+drop inner
+drop nested
+11
+drop inner
+drop nested
+5
+drop tried
+drop tried
+10
+drop tried
+refused tried
+drop argument
+1
+drop argument
+0
+drop guard
+equal
+drop guard
+other
+drop broken
+6
+drop closure
+7
+drop arm
+3
+matched
+8
+drop moved on
+end
+drop kept

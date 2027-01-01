@@ -172,7 +172,10 @@ is evaluated: `f(x, bump(&mut x))` passes the value `x` had before `bump` ran.
    order of creation. A temporary lives until the end of the statement that
    created it; a condition temporary is dropped before the body runs, and a
    `match` scrutinee temporary lives until the end of the `match`, and one in
-   the header of a `for` until the end of the loop.
+   the header of a `for` until the end of the loop. The last expression of a
+   block and the body of an arm are a statement of that block or arm: their
+   temporaries are dropped when it ends, before its locals, which they may borrow.
+   `return`, `break`, `continue` and `?` drop in the same order.
 8. A borrow that stays live while a later operand runs is the ordinary borrow
    conflict (`PACO-E0604`).
 
@@ -837,7 +840,9 @@ owning it:
   `for` creates lives until the loop ends, so `for line in read()?.lines()` works.
 
 A borrow of a temporary can't be kept past that statement: `let r = &(a + b)` and
-`fn f() -> &string { &make() }` are `PACO-E0601`. A string literal, and a
+`fn f() -> &string { &make() }` are `PACO-E0601`. Neither can the value of a block
+or of an arm borrow one of its locals or temporaries, even if the next call is all
+that reads it: `show({ make().name() })` is `PACO-E0601` too. A string literal, and a
 constant that is one, is not a temporary: it lives as long as the program, so
 `&"text"` may be bound, stored and returned.
 
