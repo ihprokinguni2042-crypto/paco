@@ -24,7 +24,10 @@ pub struct Origin {
     pub instance: Instance,
     /// The definition that its body is in.
     pub definition: Definition,
-    /// The function, then what was outlined from it.
+    /// The program has its code whatever calls it.
+    pub is_root: bool,
+    /// The function, then what was outlined from it. Empty when no root reaches
+    /// it: it was lowered only for the errors in it.
     pub symbols: Vec<Symbol>,
     /// The instances it needs, by their place in [`Plan::origins`].
     pub requests: Vec<usize>,
@@ -66,11 +69,61 @@ pub enum Source {
     Kept(usize),
 }
 
+/// A function of an [`Outline`]: an [`Origin`] with the place of its symbols.
+pub struct Traced {
+    pub instance: Instance,
+    pub definition: Definition,
+    pub is_root: bool,
+    pub requests: Vec<usize>,
+    pub source: Source,
+}
+
 /// The functions of a program that was lowered, or some of them.
 pub struct Outline {
-    pub origins: Vec<(Instance, Definition, Vec<usize>, Source)>,
+    pub origins: Vec<Traced>,
     /// The groups to generate, unless it is all of them.
     pub affected: Option<BTreeSet<u32>>,
+}
+
+impl Outline {
+    /// Takes the code from the functions that no root reaches. Says which of
+    /// the `count` bodies are left.
+    pub fn leave_out(&mut self, count: usize) -> Vec<bool> {
+        let roots = (0..self.origins.len()).filter(|place| self.origins[*place].is_root);
+        let is_reached = reached(self.origins.len(), roots, |place| &self.origins[place].requests);
+        let mut is_left = vec![true; count];
+        for (origin, _) in self.origins.iter_mut().zip(is_reached).filter(|(_, is_reached)| !is_reached) {
+            if let Source::Lowered(range) = std::mem::replace(&mut origin.source, Source::Lowered(0..0)) {
+                is_left[range].fill(false);
+            }
+        }
+        let mut places = vec![0];
+        for is_left in &is_left {
+            places.push(places[places.len() - 1] + usize::from(*is_left));
+        }
+        for origin in &mut self.origins {
+            if let Source::Lowered(range) = &mut origin.source {
+                *range = places[range.start]..places[range.end];
+            }
+        }
+        is_left
+    }
+}
+
+/// Which of `count` functions `roots` reach, by what each requests.
+pub fn reached<'r>(
+    count: usize,
+    roots: impl Iterator<Item = usize>,
+    requests: impl Fn(usize) -> &'r [usize],
+) -> Vec<bool> {
+    let mut is_reached = vec![false; count];
+    let mut pending: Vec<usize> = roots.collect();
+    while let Some(place) = pending.pop() {
+        if !std::mem::replace(&mut is_reached[place], true) {
+            pending.extend(requests(place));
+        }
+    }
+    is_reached
 }
 
 impl Plan {
@@ -87,9 +140,9 @@ impl Plan {
         let origins: Vec<Origin> = outline
             .origins
             .into_iter()
-            .map(|(instance, definition, requests, source)| {
+            .map(|Traced { instance, definition, is_root, requests, source }| {
                 let symbols = symbols(&source);
-                Origin { instance, definition, symbols, requests }
+                Origin { instance, definition, is_root, symbols, requests }
             })
             .collect();
         let mut names = HashSet::new();
@@ -150,6 +203,7 @@ impl Plan {
             out.text(&origin.instance.0);
             out.list(origin.instance.1.iter(), Writer::ty);
             out.definition(origin.definition);
+            out.number(u32::from(origin.is_root));
             out.list(origin.symbols.iter(), |out, symbol| {
                 out.text(&symbol.name);
                 out.list(symbol.spans.iter(), |out, span| {
@@ -176,6 +230,7 @@ impl Plan {
             Some(Origin {
                 instance: (read.text()?, read.list(Reader::ty)?),
                 definition: read.definition()?,
+                is_root: read.number()? != 0,
                 symbols: read.list(|read| {
                     let name = read.text()?;
                     let spans = read.list(|read| Some(Span::at(read.definition()?, read.number()? as usize)))?;
@@ -191,7 +246,7 @@ impl Plan {
         let known = origins.len();
         let is_whole = read.0.is_empty()
             && count.is_power_of_two()
-            && origins.iter().all(|origin| !origin.symbols.is_empty() && origin.requests.iter().all(|at| *at < known));
+            && origins.iter().all(|origin| origin.requests.iter().all(|at| *at < known));
         is_whole.then(|| Self { count, keys: keys.into_iter().collect(), origins, texts })
     }
 }
@@ -433,7 +488,8 @@ mod tests {
         assert!(types.iter().all(can_encode));
         let definition = Definition::new(FileId::new(3), 9);
         let symbols = vec![Symbol { name: "é".to_string(), spans: vec![Span::at(definition, 70)] }];
-        let origin = Origin { instance: ("keep".to_string(), types), definition, symbols, requests: vec![0] };
+        let instance = ("keep".to_string(), types);
+        let origin = Origin { instance, definition, is_root: true, symbols, requests: vec![0] };
         let plan = Plan {
             count: 4,
             keys: BTreeMap::from([(0, 1), (3, u128::MAX)]),

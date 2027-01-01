@@ -26,7 +26,7 @@ use crate::plan::Plan;
 use crate::{Compilation, DriverOutput};
 
 /// The first bytes of a file with the hashes.
-const HEADER: &[u8; 16] = b"paco-bodies 3\n\0\0";
+const HEADER: &[u8; 16] = b"paco-bodies 4\n\0\0";
 
 /// The hash of a body that [`can_skip`] doesn't accept.
 const NONE: u128 = 0;
