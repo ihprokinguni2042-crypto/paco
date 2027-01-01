@@ -66,28 +66,27 @@ struct Walk {
         match item {
             ast::Item::Fn(function) => self.function(function, &Vec::new(), &Scope::new()),
             ast::Item::Struct(decl) => {
-                let scope = scope_of(&decl.generics);
+                let scope = self.program.params_scope(&decl.generics);
                 self.fields(&decl.fields, &scope);
-                self.bounds(&decl.generics, &scope);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
+                self.header_bounds(&decl.generics, scope, self_ty.clone(), &decl.assoc_types);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.fns);
             }
             ast::Item::Enum(decl) => {
-                let scope = scope_of(&decl.generics);
+                let scope = self.program.params_scope(&decl.generics);
                 self.variants(&decl.variants, &scope);
-                self.bounds(&decl.generics, &scope);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
+                self.header_bounds(&decl.generics, scope, self_ty.clone(), &decl.assoc_types);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.fns);
             }
             ast::Item::Methods(block) => {
-                let scope = scope_of(&block.generics);
+                let scope = self.program.params_scope(&block.generics);
                 let target = self.ty(&block.target, &scope);
-                self.bounds(&block.generics, &scope);
+                self.header_bounds(&block.generics, scope, target.clone(), &block.assoc_types);
                 self.members(target, &block.generics, &block.assoc_types, &block.consts, &block.fns);
             }
             ast::Item::Trait(decl) => {
-                let mut scope = scope_of(&decl.generics);
-                scope.bind("Self", Type::Generic("Self"));
+                let mut scope = self.program.trait_scope(decl);
                 for assoc in &decl.assoc_types {
                     if let Some(default) = &assoc.default {
                         let _ = self.ty(default, &scope);
@@ -130,6 +129,19 @@ struct Walk {
         }
     }
 
+    /// The bounds of a header, which may name `Self` and what it declares.
+    fn header_bounds(
+        &mut self,
+        generics: &Vec<ast::GenericParam>,
+        scope: Scope,
+        self_ty: Type,
+        assoc_types: &Vec<ast::AssocTypeDecl>,
+    ) {
+        let mut header = scope;
+        self.program.bind_self(generics, self_ty, assoc_types, &mut header);
+        self.bounds(generics, &header);
+    }
+
     /// What a struct, an enum or a `methods` block has inside, with `Self`
     /// and the associated types it declares in scope.
     fn members(
@@ -140,12 +152,11 @@ struct Walk {
         consts: &Vec<ast::ConstDecl>,
         fns: &Vec<ast::FnDecl>,
     ) {
-        let mut outer = scope_of(generics);
-        outer.bind("Self", self_ty);
-        let mut scope = outer.clone();
+        let mut scope = self.program.params_scope(generics);
+        self.program.bind_self(generics, self_ty, assoc_types, &mut scope);
         for assoc in assoc_types {
             if let Some(ty) = &assoc.default {
-                scope.bind("Self::" + assoc.name, self.ty(ty, &outer));
+                let _ = self.ty(ty, &scope);
             }
         }
         for decl in consts {
@@ -172,7 +183,6 @@ struct Walk {
         let mut scope = outer.clone();
         scope.declare(generics);
         scope.declare_dims(generics);
-        let own = scope.clone();
         let mut in_scope: Vec<&ast::GenericParam> = Vec::new();
         for param in owner {
             in_scope.push(param);
@@ -187,12 +197,6 @@ struct Walk {
         if let Some(ty) = return_ty {
             let _ = self.ty(ty, &scope);
         }
-        self.bounds(generics, &own);
+        self.bounds(generics, &scope);
     }
-}
-
-fn scope_of(generics: &Vec<ast::GenericParam>) -> Scope {
-    let mut scope = Scope::new();
-    scope.declare(generics);
-    scope
 }

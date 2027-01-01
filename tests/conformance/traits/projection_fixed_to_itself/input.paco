@@ -1,0 +1,74 @@
+module main;
+
+trait Source {
+    type Item;
+}
+
+// A bound that fixes an associated type to itself is read once. Read once for
+// each projection, its type doubled each time, and the check ran out of memory.
+struct Held<
+    T: Source<Item = (T::Item, T::Item)>,
+    U0: Source,
+    U1: Source,
+    U2: Source,
+    U3: Source,
+    U4: Source,
+    U5: Source,
+    U6: Source,
+    U7: Source,
+    U8: Source,
+    U9: Source,
+    U10: Source,
+    U11: Source,
+    U12: Source,
+    U13: Source,
+    U14: Source,
+    U15: Source,
+    U16: Source,
+    U17: Source,
+    U18: Source,
+    U19: Source,
+    U20: Source,
+    U21: Source,
+    U22: Source,
+    U23: Source,
+    U24: Source,
+    U25: Source,
+> {}
+
+// A chain of bounds, each fixed to a pair of the next, doubles at every link.
+// The type of one projection has a limit.
+struct Chain<
+    P0: Source<Item = (P1::Item, P1::Item)>,
+    P1: Source<Item = (P2::Item, P2::Item)>,
+    P2: Source<Item = (P3::Item, P3::Item)>,
+    P3: Source<Item = (P4::Item, P4::Item)>,
+    P4: Source<Item = (P5::Item, P5::Item)>,
+    P5: Source<Item = (P6::Item, P6::Item)>,
+    P6: Source<Item = (P7::Item, P7::Item)>,
+    P7: Source<Item = (P8::Item, P8::Item)>,
+    P8: Source<Item = (P9::Item, P9::Item)>,
+    P9: Source<Item = (P10::Item, P10::Item)>,
+    P10: Source<Item = (P11::Item, P11::Item)>,
+    P11: Source<Item = (P12::Item, P12::Item)>,
+    P12: Source<Item = (P13::Item, P13::Item)>,
+    P13: Source<Item = (P14::Item, P14::Item)>,
+    P14: Source<Item = (P15::Item, P15::Item)>,
+    P15: Source<Item = (P16::Item, P16::Item)>,
+    P16: Source<Item = (P17::Item, P17::Item)>,
+    P17: Source<Item = (P18::Item, P18::Item)>,
+    P18: Source<Item = (P19::Item, P19::Item)>,
+    P19: Source<Item = (P20::Item, P20::Item)>,
+    P20: Source<Item = (P21::Item, P21::Item)>,
+    P21: Source<Item = (P22::Item, P22::Item)>,
+    P22: Source<Item = (P23::Item, P23::Item)>,
+    P23: Source<Item = (P24::Item, P24::Item)>,
+    P24: Source<Item = (P25::Item, P25::Item)>,
+    P25: Source<Item = (P26::Item, P26::Item)>,
+    P26: Source<Item = (P27::Item, P27::Item)>,
+    P27: Source<Item = i64>,
+> {}
+
+fn main() {
+    print("ok");
+}

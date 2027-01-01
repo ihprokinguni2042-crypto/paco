@@ -21,6 +21,20 @@ pub struct Scope {
         self.names.insert(name, ty);
     }
 
+    /// Whether `ty` may be what `name` stands for. A definition that holds its
+    /// own name, as `T::Item = (T::Item, T::Item)`, is followed once: each
+    /// time after would double its size.
+    pub fn may_bind(&self, name: &string, ty: &Type) -> bool {
+        if size_of_type(ty) > 4096 {
+            return false;
+        }
+        match self.names.get(name) {
+            None => true,
+            Some(Type::Generic(own)) if *own == *name => true,
+            Some(_) => !mentions(ty, name),
+        }
+    }
+
     /// Declares `params`, each standing for itself.
     pub fn declare(&mut self, params: &Vec<ast::GenericParam>) {
         for name in ast::generic_names(params) {
@@ -175,11 +189,11 @@ pub methods Program {
                 return ty.clone();
             }
         }
-        // An associated-type projection (`Self::Output`, `T::Item`) on a
-        // generic/`Self` parameter already in scope: not resolved to a
-        // concrete binding here (that happens at instantiation), just a
-        // distinct, stable name.
+        // The projections that the bounds in scope allow are in `scope`.
         if path.len() == 2 && scope.names.contains_key(&path[0]) {
+            let message = "`" + path[0] + "` has no associated type `" + path[1] + "`";
+            reporter.push(diag::Diagnostic::error("PACO-E0349", span, message));
+            // A signature is also read without its scope, and its names bound later.
             return Type::Generic(name);
         }
         let key = self.resolve_type_key(path);

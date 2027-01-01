@@ -14,8 +14,8 @@ use paco_span::{Node, NodeId, Span};
 use paco_syntax::ast::{self, Expr, FnDecl, Item, MethodsBlock, Module, Ty};
 
 use super::{
-    Dim, FunctionContext, FunctionSig, ParamKind, Program, TraitInfo, Type, generic_substitutions, instantiate_ty,
-    is_copy_type, is_open_var, param_kinds, substitute_generics, target_type_name, ty_span,
+    Dim, FunctionContext, FunctionSig, ParamKind, Program, TraitInfo, Type, instantiate_ty, is_copy_type, is_open_var,
+    param_kinds, substitute_generics, target_type_name, ty_span,
 };
 
 /// The traits `satisfies` decides without a declaration, so a bound naming
@@ -701,7 +701,7 @@ impl Program {
                     let name = format!("{param}::{assoc}");
                     let fixed = bound.assoc.iter().find(|(fixed, _)| fixed == assoc).map(|(_, ty)| ty.clone());
                     let ty = match (fixed, substitutions.get(param)) {
-                        (Some(fixed), _) => Some(substitute_generics(&fixed, substitutions)),
+                        (Some(fixed), _) => Some(substitute_once(&fixed, substitutions)),
                         (None, None) => Some(Type::Generic(name.clone())),
                         (None, Some(ty)) => self.assoc_type(ty, &bound.substituted(substitutions), assoc, context),
                     };
@@ -970,7 +970,7 @@ impl Program {
     /// valid or overlaps a block already recorded.
     pub(crate) fn impl_header(&self, block: &MethodsBlock, own: bool, reporter: &mut Reporter) -> Option<ImplInfo> {
         let trait_ref = block.trait_ref.as_ref()?;
-        let mut env = generic_substitutions(&ast::generic_names(&block.generics));
+        let mut env = self.params_env(&block.generics);
         let target = self.ty_from_ast(&block.target, &env, reporter);
         let is_default = paco_syntax::defaults::is_default_block(block);
         if target_type_name(&target).is_none() && !is_default {
@@ -989,7 +989,7 @@ impl Program {
             }
             return None;
         }
-        env.insert("Self".to_string(), target.clone());
+        self.declare_self(&mut env, &block.generics, target.clone(), &block.assoc_types);
         let (path, args, span): (_, &[Ty], _) = match trait_ref {
             Ty::Path(path, span) => (path, &[], *span),
             Ty::Generic { path, args, span } => (path, args, *span),
@@ -1015,7 +1015,6 @@ impl Program {
             return None;
         }
         let bounds = self.resolve_bounds(&block.generics, &env);
-        env.extend(self.projections(&bounds, &env, None));
         let mut assoc = Vec::new();
         for decl in &block.assoc_types {
             if let Some(ty) = &decl.default {

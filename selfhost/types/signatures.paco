@@ -144,8 +144,7 @@ pub methods Program {
         for declared in &decl.assoc_types {
             assoc.push(declared.name.clone());
         }
-        let mut scope = scope_of(&decl.generics);
-        scope.bind("Self", Type::Generic("Self"));
+        let scope = self.trait_scope(decl);
         let mut fns: Vec<TraitMethod> = Vec::new();
         for method in &decl.fns {
             let mut signature = self.signature(&method.params, &method.return_ty, &method.generics, &scope);
@@ -194,16 +193,11 @@ pub methods Program {
 
     /// Records the signature of each method of `block`, whose header is `info`.
     fn collect_impl_methods(&mut self, block: &ast::MethodsBlock, info: &ImplInfo) {
-        let mut scope = scope_of(&block.generics);
-        scope.bind("Self", info.target.clone());
+        let mut scope = self.params_scope(&block.generics);
+        self.bind_self(&block.generics, info.target.clone(), &block.assoc_types, &mut scope);
         for (name, ty) in &info.bound.assoc {
             scope.bind("Self::" + *name, ty.clone());
         }
-        let mut params: Vec<&ast::GenericParam> = Vec::new();
-        for param in &block.generics {
-            params.push(param);
-        }
-        self.bind_projections(&params, &mut scope);
         scope.declare_dims(&block.generics);
         for method in &block.fns {
             let key = method_key(&info.target, &method.name);
@@ -476,6 +470,26 @@ fn substitute_pack(items: &Vec<Type>, bound: &Map<string, Type>) -> Vec<Type> {
 }
 
 /// Whether `ty` has the parameter or the associated type `name`.
+/// How many types `ty` is made of.
+fn size_of_type(ty: &Type) -> i64 {
+    match ty {
+        Type::Struct(_, args) | Type::Enum(_, args) => sizes(args) + 1,
+        Type::Pack(args) | Type::Tuple(args) | Type::Array(args) => sizes(args) + 1,
+        Type::Borrow { ty, .. } | Type::RawPointer { ty, .. } => size_of_type(ty) + 1,
+        Type::Slice(ty) => size_of_type(ty) + 1,
+        Type::Fn { params, return_ty, .. } => sizes(params) + size_of_type(return_ty) + 1,
+        _ => 1,
+    }
+}
+
+fn sizes(types: &Vec<Type>) -> i64 {
+    let mut total = 0;
+    for ty in types {
+        total = total + size_of_type(ty);
+    }
+    total
+}
+
 fn mentions(ty: &Type, name: &string) -> bool {
     match ty {
         Type::Generic(other) | Type::Spread(other) => *other == *name,

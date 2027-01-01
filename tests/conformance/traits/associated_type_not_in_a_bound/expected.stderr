@@ -1,0 +1,16 @@
+error[PACO-E0349] input.paco:5:40: `Self` has no associated type `Nope`
+error[PACO-E0349] input.paco:11:28: `Self` has no associated type `Nope`
+error[PACO-E0349] input.paco:14:27: `T` has no associated type `Nope`
+error[PACO-E0349] input.paco:15:25: `T` has no associated type `Nope`
+error[PACO-E0349] input.paco:21:42: `T` has no associated type `Nope`
+error[PACO-E0349] input.paco:27:28: `T` has no associated type `Nope`
+error[PACO-E0349] input.paco:29:40: `T` has no associated type `Nope`
+error[PACO-E0340] input.paco:29:48: `methods Pair<T, T>: Into<T::Nope>`: `into` is `fn(&self) -> i64`, but `Into` declares `fn(&self) -> T::Nope`
+error[PACO-E0349] input.paco:31:22: `T` has no associated type `Nope`
+error[PACO-E0349] input.paco:32:32: `T` has no associated type `Nope`
+error[PACO-E0302] input.paco:33:35: type mismatch: expected T::Nope, found T::Item
+error[PACO-E0349] input.paco:33:45: `T` has no associated type `Nope`
+error[PACO-E0340] input.paco:45:27: `methods Num: Sink<Echo>`: `put` is `fn(&self, string)`, but `Sink` declares `fn(&self, Num)`
+error[PACO-E0340] input.paco:49:73: `methods Held2<T>: Give`: `give` is `fn(&self) -> string`, but `Give` declares `fn(&self) -> Held2<T>`
+error[PACO-E0340] input.paco:52:133: `methods Chain<T, U, V>: Give`: `give` is `fn(&self) -> string`, but `Give` declares `fn(&self) -> Chain<T, U, V>`
+

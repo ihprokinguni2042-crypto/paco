@@ -130,14 +130,14 @@ impl Walk<'_> {
         match item {
             Item::Fn(function) => self.function(function, &[], &HashMap::new()),
             Item::Struct(decl) => {
-                let env = generic_substitutions(&ast::generic_names(&decl.generics));
+                let env = self.program.params_env(&decl.generics);
                 self.fields(&decl.fields, &env);
-                self.bounds(&decl.generics, &env);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, false);
+                self.header_bounds(&decl.generics, env, self_ty.clone(), &decl.assoc_types);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.methods);
             }
             Item::Enum(decl) => {
-                let env = generic_substitutions(&ast::generic_names(&decl.generics));
+                let env = self.program.params_env(&decl.generics);
                 for variant in &decl.variants {
                     match &variant.fields {
                         VariantFields::Unit => {}
@@ -145,19 +145,18 @@ impl Walk<'_> {
                         VariantFields::Struct(fields) => self.fields(fields, &env),
                     }
                 }
-                self.bounds(&decl.generics, &env);
                 let self_ty = nominal_self_type(&decl.name, &decl.generics, true);
+                self.header_bounds(&decl.generics, env, self_ty.clone(), &decl.assoc_types);
                 self.members(self_ty, &decl.generics, &decl.assoc_types, &decl.consts, &decl.methods);
             }
             Item::Methods(block) => {
-                let env = generic_substitutions(&ast::generic_names(&block.generics));
+                let env = self.program.params_env(&block.generics);
                 let target = self.ty(&block.target, &env);
-                self.bounds(&block.generics, &env);
+                self.header_bounds(&block.generics, env, target.clone(), &block.assoc_types);
                 self.members(target, &block.generics, &block.assoc_types, &block.consts, &block.methods);
             }
             Item::Trait(decl) => {
-                let mut env = generic_substitutions(&ast::generic_names(&decl.generics));
-                env.insert("Self".to_string(), Type::Generic("Self".to_string()));
+                let env = self.program.trait_env(decl);
                 for assoc in &decl.assoc_types {
                     if let Some(default) = &assoc.default {
                         self.ty(default, &env);
@@ -186,6 +185,18 @@ impl Walk<'_> {
         }
     }
 
+    /// The bounds of a header, which may name `Self` and what it declares.
+    fn header_bounds(
+        &mut self,
+        generics: &[GenericParam],
+        mut env: HashMap<String, Type>,
+        self_ty: Type,
+        assoc_types: &[AssocTypeDecl],
+    ) {
+        self.program.declare_self(&mut env, generics, self_ty, assoc_types);
+        self.bounds(generics, &env);
+    }
+
     /// What a struct, an enum or a `methods` block has inside, with `Self`
     /// and the associated types it declares in scope.
     fn members(
@@ -196,15 +207,12 @@ impl Walk<'_> {
         consts: &[ConstDecl],
         methods: &[FnDecl],
     ) {
-        let mut env = generic_substitutions(&ast::generic_names(generics));
-        env.insert("Self".to_string(), self_ty);
-        let mut own = Vec::new();
+        let env = self.program.self_env(generics, self_ty, assoc_types);
         for assoc in assoc_types {
             if let Some(ty) = &assoc.default {
-                own.push((format!("Self::{}", assoc.name), self.ty(ty, &env)));
+                self.ty(ty, &env);
             }
         }
-        env.extend(own);
         for decl in consts {
             self.ty(&decl.ty, &HashMap::new());
         }
@@ -227,14 +235,12 @@ impl Walk<'_> {
     ) {
         let mut env = env.clone();
         env.extend(generic_substitutions(&ast::generic_names(generics)));
-        let bounds = self.program.resolve_bounds(owner.iter().chain(generics), &env);
-        let own = env.clone();
-        env.extend(self.program.projections(&bounds, &env, None));
+        self.program.declare_projections(owner.iter().chain(generics), &mut env);
         let previous = named::set_rigid(named::dim_param_names(owner.iter().chain(generics)));
         for ty in params.iter().map(|param| &param.ty).chain(return_ty) {
             self.ty(ty, &env);
         }
-        self.bounds(generics, &own);
+        self.bounds(generics, &env);
         named::set_rigid(previous);
     }
 }

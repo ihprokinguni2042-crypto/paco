@@ -222,25 +222,105 @@ pub methods Program {
         }
     }
 
+    /// What each parameter, and each `P::Name` that its bounds give it, is in a
+    /// declaration with `generics`.
+    pub fn params_scope(&self, generics: &Vec<ast::GenericParam>) -> Scope {
+        let mut scope = Scope::new();
+        scope.declare(generics);
+        let mut params: Vec<&ast::GenericParam> = Vec::new();
+        for param in generics {
+            params.push(param);
+        }
+        self.bind_projections(&params, &mut scope);
+        scope
+    }
+
+    /// The same in the trait `decl`, with `Self` and its associated types.
+    pub fn trait_scope(&self, decl: &ast::TraitDecl) -> Scope {
+        let mut scope = Scope::new();
+        scope.declare(&decl.generics);
+        scope.bind("Self", Type::Generic("Self"));
+        for assoc in &decl.assoc_types {
+            let name = "Self::" + assoc.name;
+            scope.bind(name.clone(), Type::Generic(name));
+        }
+        let mut params: Vec<&ast::GenericParam> = Vec::new();
+        for param in &decl.generics {
+            params.push(param);
+        }
+        self.bind_projections(&params, &mut scope);
+        scope
+    }
+
+    /// Binds in `scope`, which has the parameters, `Self` and each `Self::Name`
+    /// that `assoc_types` define, and the projections of `generics` again, since
+    /// a bound may name any of them. A definition may name another, wherever it
+    /// is.
+    pub fn bind_self(
+        &self,
+        generics: &Vec<ast::GenericParam>,
+        self_ty: Type,
+        assoc_types: &Vec<ast::AssocTypeDecl>,
+        scope: &mut Scope,
+    ) {
+        scope.bind("Self", self_ty);
+        let mut params: Vec<&ast::GenericParam> = Vec::new();
+        for param in generics {
+            params.push(param);
+        }
+        for decl in assoc_types {
+            if decl.default.is_some() {
+                let name = "Self::" + decl.name;
+                scope.bind(name.clone(), Type::Generic(name));
+            }
+        }
+        self.bind_projections(&params, scope);
+        // Each round follows one more definition that names another.
+        for _ in 0..assoc_types.len() {
+            for decl in assoc_types {
+                if let Some(ty) = &decl.default {
+                    let mut quiet = diag::Reporter::new();
+                    let resolved = self.ty_from_ast(ty, scope, &mut quiet);
+                    let name = "Self::" + decl.name;
+                    if scope.may_bind(&name, &resolved) {
+                        scope.bind(name, resolved);
+                    }
+                }
+            }
+            self.bind_projections(&params, scope);
+        }
+    }
+
     /// Binds `P::Name` in `scope` for each associated type that the bounds of
     /// `params` give a parameter: what a bound fixes it to, or itself.
     pub fn bind_projections(&self, params: &Vec<&ast::GenericParam>, scope: &mut Scope) {
         // shortcut: #551, a parameter stands for itself wherever a declaration
         // is read, so a fixed type needs no substitution; an instance of the
         // declaration will.
-        let mut found: Vec<(string, Type)> = Vec::new();
-        for (param, bounds) in self.resolve_bounds(params, scope) {
-            for bound in bounds {
-                if let Some(head) = self.trait_heads.get(&bound.id) {
-                    for assoc in &head.assoc {
-                        let name = param + "::" + *assoc;
-                        found.push((name.clone(), bound.fixed(assoc).unwrap_or(Type::Generic(name))));
+        let mut rounds = 0;
+        loop {
+            let mut found: Vec<(string, Type)> = Vec::new();
+            for (param, bounds) in self.resolve_bounds(params, scope) {
+                for bound in bounds {
+                    if let Some(head) = self.trait_heads.get(&bound.id) {
+                        for assoc in &head.assoc {
+                            let name = param + "::" + *assoc;
+                            found.push((name.clone(), bound.fixed(assoc).unwrap_or(Type::Generic(name))));
+                        }
                     }
                 }
             }
-        }
-        for (name, ty) in found {
-            scope.bind(name, ty);
+            // A bound may fix one projection to another, which a round later reads.
+            let chain = found.len();
+            for (name, ty) in found {
+                if scope.may_bind(&name, &ty) {
+                    scope.bind(name, ty);
+                }
+            }
+            rounds += 1;
+            if rounds > chain {
+                break;
+            }
         }
     }
 }
