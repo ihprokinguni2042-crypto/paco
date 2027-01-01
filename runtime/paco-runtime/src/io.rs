@@ -170,21 +170,15 @@ impl IoDriver {
         let added = unsafe { self.poller.add(source, event_for(key)) };
         let wake = added.map(|()| {
             let timer = deadline.map(|at| self.add_timer(at, notify.clone()));
-            let wake = loop {
-                if let Err(Cancelled) = notify.park() {
-                    break Wake::Cancelled;
-                }
+            let wake = if let Err(Cancelled) = notify.park() {
+                Wake::Cancelled
+            } else if !self.waiters().contains_key(&key) {
                 // The poll loop takes the waiter out when it reports an event.
-                if !self.waiters().contains_key(&key) {
-                    break Wake::Ready;
-                }
-                if stop.is_some_and(Signal::fired) {
-                    break Wake::Stopped;
-                }
-                if deadline.is_some_and(|at| at <= Instant::now()) {
-                    break Wake::TimedOut;
-                }
-                // A thread can be unparked by an earlier wait's late wakeup.
+                Wake::Ready
+            } else if stop.is_some_and(Signal::fired) {
+                Wake::Stopped
+            } else {
+                Wake::TimedOut
             };
             if let Some(timer) = timer {
                 self.cancel_timer(&timer);
@@ -216,16 +210,12 @@ impl IoDriver {
             return Wake::Ready;
         }
         let timer = deadline.map(|at| self.add_timer(at, notify.clone()));
-        let wake = loop {
-            if let Err(Cancelled) = notify.park() {
-                break Wake::Cancelled;
-            }
-            if signal.fired() {
-                break Wake::Ready;
-            }
-            if deadline.is_some_and(|at| at <= Instant::now()) {
-                break Wake::TimedOut;
-            }
+        let wake = if let Err(Cancelled) = notify.park() {
+            Wake::Cancelled
+        } else if signal.fired() {
+            Wake::Ready
+        } else {
+            Wake::TimedOut
         };
         if let Some(timer) = timer {
             self.cancel_timer(&timer);
@@ -244,15 +234,9 @@ impl IoDriver {
         }
         let notify = Notify::current(scheduler);
         let key = self.add_timer(deadline, notify.clone());
-        loop {
-            if let Err(cancelled) = notify.park() {
-                self.cancel_timer(&key);
-                return cancelled.unwind();
-            }
-            // A thread can be unparked by an earlier wait's late wakeup.
-            if !self.timers().contains_key(&key) {
-                return;
-            }
+        if let Err(cancelled) = notify.park() {
+            self.cancel_timer(&key);
+            cancelled.unwind();
         }
     }
 

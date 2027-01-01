@@ -36,6 +36,13 @@ impl Arm<'_> {
             Arm::Send(sender, _) => sender.stop_waiting(waiter),
         }
     }
+
+    fn pass_on(&self) {
+        match self {
+            Arm::Recv(receiver, _) => receiver.pass_on(),
+            Arm::Send(sender, _) => sender.pass_on(),
+        }
+    }
 }
 
 /// How long a `select` may wait.
@@ -68,12 +75,21 @@ pub unsafe fn select(runtime: &Runtime, arms: &[Arm<'_>], limit: Limit) -> Optio
         Limit::None | Limit::TryOnce => None,
     };
     let mut order: Vec<usize> = (0..arms.len()).collect();
+    // A channel wakes one waiter for each change. The arms that don't run may
+    // have been woken for one that another waiter can use.
+    let pass_on = |chosen: Option<usize>| {
+        arms.iter().enumerate().filter(|(index, _)| Some(*index) != chosen).for_each(|(_, arm)| arm.pass_on());
+    };
+    let mut waited = false;
     loop {
         // Read before the arms are tried, so that they get a last chance.
         let expired = matches!(limit, Limit::TryOnce) || deadline.is_some_and(|deadline| deadline <= Instant::now());
         // SAFETY: the caller's guarantee; so for the call below.
         let chosen = unsafe { attempt_any(arms, &mut order, None) };
         if chosen.is_some() || expired {
+            if waited {
+                pass_on(chosen.map(|(index, _)| index));
+            }
             return chosen;
         }
 
@@ -83,19 +99,22 @@ pub unsafe fn select(runtime: &Runtime, arms: &[Arm<'_>], limit: Limit) -> Optio
         let timer =
             deadline.filter(|_| chosen.is_none()).map(|deadline| runtime.io().add_timer(deadline, notify.clone()));
         let parked = chosen.is_none();
-        let waited = if parked { notify.park() } else { Ok(()) };
+        let wait = if parked { notify.park() } else { Ok(()) };
         arms.iter().for_each(|arm| arm.stop_waiting(&notify));
         if let Some(timer) = timer {
             runtime.io().cancel_timer(&timer);
         }
         notify.finish(parked);
-        if let Err(cancelled) = waited {
+        if let Err(cancelled) = wait {
+            pass_on(None);
             cancelled.unwind();
             return None;
         }
-        if chosen.is_some() {
+        if let Some((index, _)) = chosen {
+            pass_on(Some(index));
             return chosen;
         }
+        waited = true;
     }
 }
 
