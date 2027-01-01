@@ -183,6 +183,9 @@ prints it.
 - When a program and a module it imports have a type of the same name, a method of the
   imported one can't return a borrow unseen: the program compiled and read freed memory
   ([#812](https://github.com/pacolang/paco/issues/812)).
+- `T::name()`, a call of a static method through a type parameter, is accepted where a type
+  is expected, as in the tail of a function that returns `i64`. It was `PACO-E0340`
+  ([#845](https://github.com/pacolang/paco/issues/845)).
 - An error in the place of `place += value` is reported once, not twice, and when the name
   isn't there the compiler no longer stops with an internal error
   ([#816](https://github.com/pacolang/paco/issues/816)).

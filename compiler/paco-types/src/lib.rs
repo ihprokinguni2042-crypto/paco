@@ -9374,8 +9374,10 @@ fn infer_keyed_call(
     }
     // A nested call whose own type arguments were omitted, such as
     // `Mutex::new(Map::new())`, takes the owner's type arguments from the
-    // expected type before its arguments are inferred.
-    if let Some(hint) = named::peek_hint(call, context)
+    // expected type before its arguments are inferred. The target of `T::get()`
+    // is a type parameter, which the call can't infer.
+    if !matches!(target_ty, Type::Generic(_))
+        && let Some(hint) = named::peek_hint(call, context)
         && !type_has_foreign_generic(&hint, &context.generics)
     {
         unify_type(&target_ty, &hint, &mut substitutions);
